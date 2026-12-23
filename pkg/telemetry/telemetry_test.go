@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -247,5 +248,27 @@ func TestPrometheusExpositionAndBusinessSLOGauges(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("metrics output missing %q:\n%s", want, body)
 		}
+	}
+}
+
+func TestRenderExposesProcessStartTime(t *testing.T) {
+	before := float64(time.Now().Add(-time.Hour).Unix())
+	body := NewRegistry("cart-service").Render(context.Background())
+
+	const prefix = `commercelab_process_start_time_seconds{service="cart-service"} `
+	_, rest, found := strings.Cut(body, prefix)
+	if !found {
+		t.Fatalf("metrics output missing %q:\n%s", prefix, body)
+	}
+	line, _, _ := strings.Cut(rest, "\n")
+	got, err := strconv.ParseFloat(line, 64)
+	if err != nil {
+		t.Fatalf("start time %q is not a number: %v", line, err)
+	}
+	if got < before || got > float64(time.Now().Unix())+1 {
+		t.Fatalf("start time = %v, want the time this process started", got)
+	}
+	if again := NewRegistry("cart-service").Render(context.Background()); !strings.Contains(again, prefix+line) {
+		t.Fatalf("start time changed between renders")
 	}
 }

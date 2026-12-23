@@ -15,9 +15,10 @@ import { ObservabilityController } from './modules/observability/observability.c
 import { ObservabilityService } from './modules/observability/observability.service';
 import { ReliabilityController } from './modules/reliability/reliability.controller';
 import { ReliabilityService } from './modules/reliability/reliability.service';
+import { MonitoringModule } from './modules/monitoring/monitoring.module';
 
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, MonitoringModule],
   controllers: [AppController, ObservabilityController, ReliabilityController],
   providers: [
     MakerCheckerPolicyService,

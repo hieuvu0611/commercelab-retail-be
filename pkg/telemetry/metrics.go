@@ -15,6 +15,8 @@ import (
 
 var defaultHTTPBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}
 
+var processStartTime = time.Now()
+
 type GaugeSample struct {
 	Name   string
 	Help   string
@@ -197,6 +199,11 @@ func (r *Registry) Render(ctx context.Context) string {
 	b.WriteString("# HELP commercelab_service_up Service liveness indicator (1 = up).\n")
 	b.WriteString("# TYPE commercelab_service_up gauge\n")
 	fmt.Fprintf(&b, "commercelab_service_up{service=\"%s\"} 1\n", escapeLabelValue(svc))
+
+	b.WriteString("# HELP commercelab_process_start_time_seconds Unix time at which this process started.\n")
+	b.WriteString("# TYPE commercelab_process_start_time_seconds gauge\n")
+	startSeconds := float64(processStartTime.UnixMilli()) / 1000
+	fmt.Fprintf(&b, "commercelab_process_start_time_seconds{service=\"%s\"} %s\n", escapeLabelValue(svc), formatFloat(startSeconds))
 
 	b.WriteString("# HELP commercelab_http_requests_total Total HTTP requests handled.\n")
 	b.WriteString("# TYPE commercelab_http_requests_total counter\n")
