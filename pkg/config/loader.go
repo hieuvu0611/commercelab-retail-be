@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -36,6 +37,19 @@ func (l *Loader) Required(name string) string {
 // Optional returns the value of name or fallback when it is empty.
 func (l *Loader) Optional(name, fallback string) string {
 	return EnvOrDefault(name, fallback)
+}
+
+func (l *Loader) Count(name string, fallback int) int {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		l.problems = append(l.problems, name+" must be a whole number of 0 or more")
+		return 0
+	}
+	return value
 }
 
 // Secret returns a secret that must be at least minBytes long. Outside APP_ENV=dev there is no default:

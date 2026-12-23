@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
@@ -12,13 +14,18 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/ratelimit"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/redact"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/telemetry"
 	"github.com/hieuvu0611/commercelab-retail-be/services/api-gateway/internal/proxy"
 )
 
-func NewServer(proxyRouter *proxy.Router, redisConnected bool) http.Handler {
+type Options struct {
+	SearchLimit ratelimit.Limiter
+}
+
+func NewServer(proxyRouter *proxy.Router, redisConnected bool, options ...Options) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.Handle("GET /metrics", telemetry.DefaultRegistry().Handler())
@@ -42,14 +49,20 @@ func NewServer(proxyRouter *proxy.Router, redisConnected bool) http.Handler {
 		authenticatedProxy.ServeHTTP(w, r)
 	})
 
-	return middleware.Chain(mux)
+	var selected Options
+	for _, option := range options {
+		selected = option
+	}
+	return middleware.Chain(withSearchLimit(selected.SearchLimit, mux))
 }
 
 // Config is the typed start-up configuration of the API gateway.
 type Config struct {
-	Port      string
-	RedisAddr string
-	RedisPass string
+	Port            string
+	RedisAddr       string
+	RedisPass       string
+	TrustedProxies  []netip.Prefix
+	SearchPerMinute int
 }
 
 // loadConfig reads and validates the environment, including the mandatory JWT secrets.
@@ -58,11 +71,14 @@ func loadConfig() (Config, error) {
 	l := config.NewLoader()
 	auth.LoadSecrets(l)
 	cfg := Config{
-		Port:      l.Optional("API_GATEWAY_PORT", "8080"),
-		RedisAddr: l.Optional("REDIS_ADDR", "localhost:6379"),
-		RedisPass: l.Optional("REDIS_PASSWORD", ""),
+		Port:            l.Optional("API_GATEWAY_PORT", "8080"),
+		RedisAddr:       l.Optional("REDIS_ADDR", "localhost:6379"),
+		RedisPass:       l.Optional("REDIS_PASSWORD", ""),
+		SearchPerMinute: l.Count("SEARCH_RATE_LIMIT_PER_MINUTE", defaultSearchPerMinute),
 	}
-	return cfg, l.Err()
+	trusted, trustedErr := parseTrustedProxies(l.Optional("TRUSTED_PROXY_CIDRS", ""))
+	cfg.TrustedProxies = trusted
+	return cfg, errors.Join(l.Err(), trustedErr)
 }
 
 func main() {
@@ -86,7 +102,8 @@ func main() {
 	proxyRouter := proxy.NewRouter(proxy.DefaultTargetsFromEnv())
 
 	log.Printf("[api-gateway] listening on :%s (redisConnected: %v)", port, redisClient != nil)
-	if err := httpserver.ListenAndServe(":"+port, NewServer(proxyRouter, redisClient != nil)); err != nil {
+	if err := httpserver.ListenAndServe(":"+port, withClientAddress(cfg.TrustedProxies, NewServer(proxyRouter, redisClient != nil,
+		Options{SearchLimit: newSearchLimiter(redisClient, cfg.SearchPerMinute)}))); err != nil {
 		log.Fatal(err)
 	}
 }

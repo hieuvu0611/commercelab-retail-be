@@ -161,7 +161,7 @@ func ParseRefreshToken(tokenStr string) (*Claims, error) {
 func parseWithSecret(tokenStr, secret, expectedType string) (*Claims, error) {
 	tok, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, errors.New("thuật toán ký không hợp lệ")
+			return nil, errors.New("unexpected signing method")
 		}
 		return []byte(secret), nil
 	})
@@ -170,7 +170,7 @@ func parseWithSecret(tokenStr, secret, expectedType string) (*Claims, error) {
 	}
 	claims, ok := tok.Claims.(*Claims)
 	if !ok || !tok.Valid || claims.TokenType != expectedType {
-		return nil, errors.New("token không hợp lệ")
+		return nil, errors.New("invalid token")
 	}
 	return claims, nil
 }

@@ -210,6 +210,8 @@ services:
       LEDGER_SERVICE_URL: http://ledger-reconciliation-service:8086
       BACKOFFICE_SERVICE_URL: http://backoffice-support-service:8088
       NOTIFICATION_SERVICE_URL: http://notification-service:8089
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+      SEARCH_RATE_LIMIT_PER_MINUTE: ${SEARCH_RATE_LIMIT_PER_MINUTE:-60}
     ports:
       - "${API_GATEWAY_HOST_PORT:-8080}:8080"
     depends_on:
@@ -406,6 +408,7 @@ services:
       DATABASE_URL_IAM: postgres://iam_svc_user:iam_secret@postgres:5432/commerce_lab?sslmode=disable&search_path=iam
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
       MFA_REQUIRED: ${MFA_REQUIRED:-}
+      AUTH_REGISTER_LIMIT: ${AUTH_REGISTER_LIMIT:-20}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       MIGRATE_ON_START: "true"

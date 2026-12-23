@@ -83,3 +83,20 @@ func TestDevModeUsesALabelledDevelopmentSecret(t *testing.T) {
 		t.Fatal("IsDev must be true for APP_ENV=dev")
 	}
 }
+
+func TestCountReadsAWholeNumberAndReportsAnythingElse(t *testing.T) {
+	l := NewLoader()
+	t.Setenv("SOME_COUNT", "")
+	if got := l.Count("SOME_COUNT", 20); got != 20 {
+		t.Fatalf("unset = %d, want the fallback", got)
+	}
+	t.Setenv("SOME_COUNT", "0")
+	if got := l.Count("SOME_COUNT", 20); got != 0 || l.Err() != nil {
+		t.Fatalf("zero = %d, err = %v", got, l.Err())
+	}
+	t.Setenv("SOME_COUNT", "-1")
+	l.Count("SOME_COUNT", 20)
+	if err := l.Err(); err == nil || !strings.Contains(err.Error(), "SOME_COUNT") {
+		t.Fatalf("err = %v", err)
+	}
+}

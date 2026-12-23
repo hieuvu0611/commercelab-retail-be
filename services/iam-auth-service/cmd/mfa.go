@@ -11,11 +11,11 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/ratelimit"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/request"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/audit"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/mfa"
-	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/ratelimit"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/repository"
 )
 

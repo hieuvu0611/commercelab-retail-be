@@ -66,7 +66,7 @@ func CalculateQuote(quoteID, userID, voucherCode string, discountPct int64, inpu
 // CalculateQuoteWithPromotions applies both voucher percent and B08 campaign fixed/capped VND discounts atomically using SC10 whole-VND distribution.
 func CalculateQuoteWithPromotions(quoteID, userID, voucherCode string, discountPct int64, extraCampaignDiscountVND int64, campaigns []AppliedCampaign, inputs []QuoteLineInput, now time.Time) (*Quote, error) {
 	if len(inputs) == 0 {
-		return nil, errors.New("giỏ hàng trống")
+		return nil, errors.New("the cart is empty")
 	}
 
 	sorted := make([]QuoteLineInput, len(inputs))
@@ -78,7 +78,7 @@ func CalculateQuoteWithPromotions(quoteID, userID, voucherCode string, discountP
 	var subtotal int64
 	for _, in := range sorted {
 		if in.Quantity <= 0 || in.UnitPriceVND < 0 {
-			return nil, errors.New("số lượng hoặc đơn giá không hợp lệ")
+			return nil, errors.New("invalid quantity or unit price")
 		}
 		subtotal += in.Quantity * in.UnitPriceVND
 	}

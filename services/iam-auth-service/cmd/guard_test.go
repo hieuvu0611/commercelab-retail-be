@@ -13,8 +13,8 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth/authtest"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/ratelimit"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/audit"
-	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/ratelimit"
 )
 
 type recordingAudit struct {
