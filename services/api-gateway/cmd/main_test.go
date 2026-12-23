@@ -95,6 +95,7 @@ func TestLoadConfigAcceptsStrongSecrets(t *testing.T) {
 }
 
 func TestProxiedResponseHasExactlyOneSetOfCORSHeaders(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
 	authtest.Configure(t)
 	rt := proxy.NewRouter(proxy.DefaultTargetsFromEnv())
 	rt.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

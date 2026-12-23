@@ -144,6 +144,7 @@ func TestAccessLogAndRecoveryRedactPII(t *testing.T) {
 }
 
 func TestTraceparentPropagationAccessLogTraceIDAndMetrics(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
 	var buf bytes.Buffer
 	prevOut := log.Writer()
 	log.SetOutput(&buf)
@@ -181,5 +182,47 @@ func TestTraceparentPropagationAccessLogTraceIDAndMetrics(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), metricsReq)
 	if buf.Len() != 0 {
 		t.Fatalf("expected healthy /metrics scrape to be skipped from access log, got %q", buf.String())
+	}
+}
+
+func TestCORSAllowsOnlyConfiguredOrigins(t *testing.T) {
+	tests := []struct {
+		name, allowed, appEnv, origin, wantOrigin, wantVary string
+	}{
+		{"listed origin is echoed", "http://localhost:3000, http://localhost:3100", "production", "http://localhost:3100", "http://localhost:3100", "Origin"},
+		{"unlisted origin gets nothing", "http://localhost:3000", "dev", "http://evil.test", "", "Origin"},
+		{"unset list in dev allows any", "", "dev", "http://evil.test", "*", ""},
+		{"unset list in staging allows any", "", "staging", "http://evil.test", "*", ""},
+		{"unset list in production allows none", "", "production", "http://evil.test", "", ""},
+		{"unset list without environment allows none", "", "", "http://evil.test", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CORS_ALLOWED_ORIGINS", tt.allowed)
+			t.Setenv("APP_ENV", tt.appEnv)
+			handler := CORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			for _, method := range []string{http.MethodGet, http.MethodOptions} {
+				req := httptest.NewRequest(method, "/x", nil)
+				req.Header.Set("Origin", tt.origin)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+
+				wantStatus := http.StatusOK
+				if method == http.MethodOptions {
+					wantStatus = http.StatusNoContent
+				}
+				if rec.Code != wantStatus {
+					t.Errorf("%s status = %d, want %d", method, rec.Code, wantStatus)
+				}
+				if got := rec.Header().Get("Access-Control-Allow-Origin"); got != tt.wantOrigin {
+					t.Errorf("%s allow-origin = %q, want %q", method, got, tt.wantOrigin)
+				}
+				if got := rec.Header().Get("Vary"); got != tt.wantVary {
+					t.Errorf("%s vary = %q, want %q", method, got, tt.wantVary)
+				}
+			}
+		})
 	}
 }

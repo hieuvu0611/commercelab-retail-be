@@ -79,6 +79,7 @@ describe('AuditLogsService', () => {
           actor_user_id: 'lead-binh',
           target_id: 'RMA-1',
           reason: 'called lan.nguyen@example.com on 0901234567',
+          outcome: 'SUCCESS',
           at: new Date('2026-12-01T08:00:00Z'),
         },
       ],
@@ -119,7 +120,7 @@ describe('AuditLogsService', () => {
 
   it('pages and filters the history of exception cases', async () => {
     const { service, queries } = databaseWith(
-      [{ id: 'CASE-1-2', event: 'CASE_UPDATE', actor_user_id: 'lead-binh', target_id: 'CASE-1', reason: 'Called 0901234567', at: new Date('2026-12-01T08:00:00Z') }],
+      [{ id: 'CASE-1-2', event: 'CASE_UPDATE', actor_user_id: 'lead-binh', target_id: 'CASE-1', reason: 'Called 0901234567', outcome: 'SUCCESS', at: new Date('2026-12-01T08:00:00Z') }],
       7,
     );
 
@@ -133,6 +134,24 @@ describe('AuditLogsService', () => {
     expect(rows?.text).toContain('jsonb_array_elements(c.timeline_json) WITH ORDINALITY');
     expect(rows?.text).toContain('c.case_id DESC, t.position DESC');
     expect(rows?.params).toEqual(['lead-binh', '', null, null, 5, 5]);
+  });
+
+  it.each([
+    ['APPROVAL', 'REJECTED', `CASE status WHEN 'REJECTED' THEN 'REJECTED' WHEN 'PENDING' THEN 'PENDING' ELSE 'SUCCESS' END AS outcome`],
+    ['APPROVAL', 'PENDING', `CASE status WHEN 'REJECTED' THEN 'REJECTED' WHEN 'PENDING' THEN 'PENDING' ELSE 'SUCCESS' END AS outcome`],
+    ['RETURNS', 'REJECTED', `WHEN status = 'REJECTED' THEN 'REJECTED'`],
+    ['RETURNS', 'PENDING', `r.rma_id = rma_timeline.rma_id AND r.status = 'REQUESTED') THEN 'PENDING' ELSE 'SUCCESS' END AS outcome`],
+    ['CASES', 'SUCCESS', `'SUCCESS' AS outcome`],
+  ])('reports the outcome the %s row has (%s)', async (source, outcome, selected) => {
+    const { service, queries } = databaseWith(
+      [{ id: '1', event: 'E', actor_user_id: 'lead-binh', target_id: 'T', reason: '', outcome, at: new Date('2026-12-01T08:00:00Z') }],
+      1,
+    );
+
+    const page = await service.listAuditLogs({ source }, undefined);
+
+    expect(page.items[0].outcome).toBe(outcome);
+    expect(queries.find((entry) => !entry.text.includes('count(*)'))?.text).toContain(selected);
   });
 
   it('answers 503 when the support database cannot be read', async () => {

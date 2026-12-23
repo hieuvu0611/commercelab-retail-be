@@ -15,6 +15,8 @@ data:
     global:
       scrape_interval: 5s
       evaluation_interval: 5s
+    rule_files:
+      - rules.yml
     scrape_configs:
       - job_name: commercelab-services
         metrics_path: /metrics
@@ -30,6 +32,48 @@ data:
               - iam-auth-service.commercelab-retail.svc.cluster.local:8087
               - backoffice-support-service.commercelab-retail.svc.cluster.local:8088
               - notification-service.commercelab-retail.svc.cluster.local:8089
+  rules.yml: |
+    groups:
+      - name: commercelab
+        rules:
+          - alert: ServiceDown
+            expr: up == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: '{{ $labels.instance }} is down'
+          - alert: HighServerErrorRate
+            expr: >-
+              sum by (service) (rate(commercelab_http_requests_total{status=~"5.."}[5m]))
+              / sum by (service) (rate(commercelab_http_requests_total[5m])) > 0.05
+            for: 5m
+            labels:
+              severity: critical
+            annotations:
+              summary: '{{ $labels.service }} answers more than 5% server errors'
+          - alert: SlowResponses
+            expr: >-
+              histogram_quantile(0.95, sum by (service, le)
+              (rate(commercelab_http_request_duration_seconds_bucket{path!~".*/stream"}[5m]))) > 1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: '{{ $labels.service }} p95 latency is above 1 second'
+          - alert: TracesDropped
+            expr: increase(commercelab_telemetry_dropped_spans_total[5m]) > 0
+            labels:
+              severity: warning
+            annotations:
+              summary: '{{ $labels.service }} drops trace spans ({{ $labels.reason }})'
+          - alert: ExceptionCasesOverdue
+            expr: commercelab_overdue_exception_cases > 0
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: 'Exception cases are past their assignment deadline'
 ---
 apiVersion: apps/v1
 kind: Deployment

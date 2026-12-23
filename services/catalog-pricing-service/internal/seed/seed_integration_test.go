@@ -43,10 +43,13 @@ func TestSeedIsIdempotentAndTheStorefrontListsIt(t *testing.T) {
 			codes = append(codes, k.Code)
 		}
 	}
+	var alreadyPriced []string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(array_agg(sku_id), '{}') FROM sku_prices WHERE sku_id = ANY($1)`, codes).Scan(&alreadyPriced); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
-		// SC01 rows belong to the migration; everything else was created by this test.
-		_, _ = pool.Exec(context.Background(), `DELETE FROM sku_price_history WHERE sku_id = ANY($1) AND changed_by = 'seed'`, codes)
-		_, _ = pool.Exec(context.Background(), `DELETE FROM sku_prices WHERE sku_id = ANY($1) AND sku_id NOT IN ('SKU-BALO-BLACK-20L','SKU-BOTTLE-BLUE-500ML')`, codes)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM sku_price_history WHERE sku_id = ANY($1) AND NOT sku_id = ANY($2)`, codes, alreadyPriced)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM sku_prices WHERE sku_id = ANY($1) AND NOT sku_id = ANY($2)`, codes, alreadyPriced)
 	})
 
 	first, err := Run(ctx, mongoStore, repo)

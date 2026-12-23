@@ -41,26 +41,26 @@ type MatchResult struct {
 
 // BatchMatchSummary summarizes the reconciliation outcome of a settlement batch
 type BatchMatchSummary struct {
-	BatchID                string        `json:"batchId"`
-	TotalLines             int           `json:"totalLines"`
-	MatchedLines           int           `json:"matchedLines"`
-	DiscrepancyLines       int           `json:"discrepancyLines"`
-	TotalGrossVND          int64         `json:"totalGrossVnd"`
-	TotalFeeVND            int64         `json:"totalFeeVnd"`
-	TotalNetVND            int64         `json:"totalNetVnd"`
-	TotalDiscrepancyVND    int64         `json:"totalDiscrepancyVnd"`
-	JournalEntriesCreated  int           `json:"journalEntriesCreated"`
-	BatchStatus            string        `json:"batchStatus"`
-	Results                []MatchResult `json:"results"`
+	BatchID               string        `json:"batchId"`
+	TotalLines            int           `json:"totalLines"`
+	MatchedLines          int           `json:"matchedLines"`
+	DiscrepancyLines      int           `json:"discrepancyLines"`
+	TotalGrossVND         int64         `json:"totalGrossVnd"`
+	TotalFeeVND           int64         `json:"totalFeeVnd"`
+	TotalNetVND           int64         `json:"totalNetVnd"`
+	TotalDiscrepancyVND   int64         `json:"totalDiscrepancyVnd"`
+	JournalEntriesCreated int           `json:"journalEntriesCreated"`
+	BatchStatus           string        `json:"batchStatus"`
+	Results               []MatchResult `json:"results"`
 }
 
 // ReconciliationOverview provides aggregate metrics for backoffice finance
 type ReconciliationOverview struct {
-	TotalBatches           int   `json:"totalBatches"`
-	ReconciledBatches      int   `json:"reconciledBatches"`
-	PendingBatches         int   `json:"pendingBatches"`
-	TotalLinesProcessed    int   `json:"totalLinesProcessed"`
-	MatchedLines           int   `json:"matchedLines"`
-	OpenDiscrepancies      int   `json:"openDiscrepancies"`
-	TotalDiscrepancyVND    int64 `json:"totalDiscrepancyVnd"`
+	TotalBatches        int   `json:"totalBatches"`
+	ReconciledBatches   int   `json:"reconciledBatches"`
+	PendingBatches      int   `json:"pendingBatches"`
+	TotalLinesProcessed int   `json:"totalLinesProcessed"`
+	MatchedLines        int   `json:"matchedLines"`
+	OpenDiscrepancies   int   `json:"openDiscrepancies"`
+	TotalDiscrepancyVND int64 `json:"totalDiscrepancyVnd"`
 }

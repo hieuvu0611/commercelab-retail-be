@@ -401,10 +401,10 @@ func formatFloat(v float64) string {
 }
 
 var (
-	uuidSegmentRe  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	numSegmentRe   = regexp.MustCompile(`^[0-9]+$`)
-	hexSegmentRe   = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
-	idPrefixSegRe  = regexp.MustCompile(`^(O|ord|PAY|SHP|RMA|RET|CASE|SKU|PO|NOTI|WH|user|addr|req|fam|rt)-.+$`)
+	uuidSegmentRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	numSegmentRe  = regexp.MustCompile(`^[0-9]+$`)
+	hexSegmentRe  = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
+	idPrefixSegRe = regexp.MustCompile(`^(O|ord|PAY|SHP|RMA|RET|CASE|SKU|PO|NOTI|WH|user|addr|req|fam|rt)-.+$`)
 )
 
 func NormalizePath(rawPath string) string {

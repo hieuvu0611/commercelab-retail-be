@@ -56,7 +56,6 @@ func TestStockSeedIsIdempotentAndLedgered(t *testing.T) {
 		SELECT 1 FROM inventory.stock_movements m WHERE m.sku_id = s.sku_id AND m.warehouse_id = s.warehouse_id AND m.type = 'OPENING')`); missing != 0 {
 		t.Fatalf("%d stocked rows have no OPENING movement", missing)
 	}
-	// The SC01 SKUs keep the migration stock (10 on hand).
 	if n := count(`SELECT on_hand FROM inventory.stock_items WHERE sku_id = 'SKU-BALO-BLACK-20L' AND warehouse_id = 'WH-HCM-01' AND $1::text[] IS NOT NULL`); n != 10 {
 		t.Fatalf("SC01 backpack on hand = %d, want 10", n)
 	}

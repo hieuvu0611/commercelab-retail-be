@@ -45,6 +45,7 @@ func get(handler http.Handler, path, peer string) *httptest.ResponseRecorder {
 }
 
 func TestSearchIsLimitedPerAddress(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
 	gateway := searchGateway(t, ratelimit.NewMemory(60, time.Minute, time.Now))
 
 	for n := 1; n <= 60; n++ {

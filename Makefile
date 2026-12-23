@@ -35,6 +35,7 @@ test:
 seed: seed-accounts
 	$(GO_ENV) go run ./services/catalog-pricing-service/cmd/seed
 	$(GO_ENV) go run ./services/catalog-pricing-service/cmd/seed-stock
+	APP_ENV=$${APP_ENV:-dev} $(GO_ENV) go run ./services/order-checkout-service/cmd/seed-demo
 
 seed-accounts:
 	APP_ENV=$${APP_ENV:-dev} DEV_SEED_PASSWORD=$${DEV_SEED_PASSWORD:-Dev-Passw0rd-2026} $(GO_ENV) go run ./services/iam-auth-service/cmd/seed-demo

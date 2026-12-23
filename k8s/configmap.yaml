@@ -5,6 +5,7 @@ metadata:
   namespace: commercelab-retail
 data:
   APP_ENV: "staging"
+  CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://localhost:3100"
   SHUTDOWN_DRAIN_SECONDS: "5"
   GOMAXPROCS: "1"
   GOMEMLIMIT: "220MiB"

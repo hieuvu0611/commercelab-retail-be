@@ -1,0 +1,82 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  namespace: commercelab-retail
+  labels:
+    app: db-migrate
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app: db-migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: db-migrate
+          image: commercelab/db-migrate:local
+          env:
+            - name: DATABASE_URL_IAM
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_IAM
+            - name: DATABASE_URL_PRICING
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_PRICING
+            - name: DATABASE_URL_INVENTORY
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_INVENTORY
+            - name: DATABASE_URL_ORDERS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_ORDERS
+            - name: DATABASE_URL_PAYMENTS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_PAYMENTS
+            - name: DATABASE_URL_FULFILLMENT
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_FULFILLMENT
+            - name: DATABASE_URL_LEDGER
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_LEDGER
+            - name: DATABASE_URL_SUPPORT
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_SUPPORT
+            - name: DATABASE_URL_NOTIFICATIONS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: DATABASE_URL_NOTIFICATIONS
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 250Mi

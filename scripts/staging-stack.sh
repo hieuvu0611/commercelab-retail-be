@@ -91,6 +91,9 @@ init_env() {
     if ! grep -q '^CONTAINER_APP_ENV=' "${ENV_FILE}"; then
       printf 'CONTAINER_APP_ENV=staging\n' >> "${ENV_FILE}"
     fi
+    if ! grep -q '^CORS_ALLOWED_ORIGINS=' "${ENV_FILE}"; then
+      printf 'CORS_ALLOWED_ORIGINS=%s\n' "${PUBLIC_WEB_URL:-http://localhost:3100}" >> "${ENV_FILE}"
+    fi
     return
   fi
   local pg_port mongo_port redis_port s3_port rp_kafka_port rp_admin_port os_port ch_port gw_port bo_port noti_port
@@ -109,11 +112,21 @@ init_env() {
   cat > "${ENV_FILE}" <<EOF
 APP_ENV=staging
 CONTAINER_APP_ENV=staging
+CORS_ALLOWED_ORIGINS=${PUBLIC_WEB_URL:-http://localhost:3100}
 PAYMENT_SIMULATOR_ENABLED=true
 MFA_REQUIRED=${MFA_REQUIRED:-false}
 SEARCH_RATE_LIMIT_PER_MINUTE=${SEARCH_RATE_LIMIT_PER_MINUTE:-0}
 ORDER_ADMISSION_PER_MINUTE=${ORDER_ADMISSION_PER_MINUTE:-0}
 AUTH_REGISTER_LIMIT=${AUTH_REGISTER_LIMIT:-0}
+IAM_DB_PASSWORD=${IAM_DB_PASSWORD:-$(openssl rand -hex 16)}
+PRICING_DB_PASSWORD=${PRICING_DB_PASSWORD:-$(openssl rand -hex 16)}
+INVENTORY_DB_PASSWORD=${INVENTORY_DB_PASSWORD:-$(openssl rand -hex 16)}
+ORDER_DB_PASSWORD=${ORDER_DB_PASSWORD:-$(openssl rand -hex 16)}
+PAYMENT_DB_PASSWORD=${PAYMENT_DB_PASSWORD:-$(openssl rand -hex 16)}
+FULFILLMENT_DB_PASSWORD=${FULFILLMENT_DB_PASSWORD:-$(openssl rand -hex 16)}
+LEDGER_DB_PASSWORD=${LEDGER_DB_PASSWORD:-$(openssl rand -hex 16)}
+SUPPORT_DB_PASSWORD=${SUPPORT_DB_PASSWORD:-$(openssl rand -hex 16)}
+NOTIFY_DB_PASSWORD=${NOTIFY_DB_PASSWORD:-$(openssl rand -hex 16)}
 MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)
 JWT_ACCESS_SECRET=$(openssl rand -hex 32)
 JWT_REFRESH_SECRET=$(openssl rand -hex 32)
@@ -163,15 +176,15 @@ load_env() {
   # shellcheck disable=SC1090
   source "${ENV_FILE}"
   set +a
-  export DATABASE_URL_IAM="postgres://iam_svc_user:iam_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=iam"
-  export DATABASE_URL_PRICING="postgres://pricing_svc_user:pricing_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=pricing"
-  export DATABASE_URL_INVENTORY="postgres://inventory_svc_user:inventory_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=inventory"
-  export DATABASE_URL_ORDERS="postgres://order_svc_user:order_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=orders"
-  export DATABASE_URL_PAYMENTS="postgres://payment_svc_user:payment_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=payments"
-  export DATABASE_URL_FULFILLMENT="postgres://fulfillment_svc_user:fulfillment_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=fulfillment"
-  export DATABASE_URL_LEDGER="postgres://ledger_svc_user:ledger_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=ledger"
-  export DATABASE_URL_SUPPORT="postgres://support_svc_user:support_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=support"
-  export DATABASE_URL_NOTIFICATIONS="postgres://notify_svc_user:notify_secret@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=notifications"
+  export DATABASE_URL_IAM="postgres://iam_svc_user:${IAM_DB_PASSWORD:-iam_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=iam"
+  export DATABASE_URL_PRICING="postgres://pricing_svc_user:${PRICING_DB_PASSWORD:-pricing_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=pricing"
+  export DATABASE_URL_INVENTORY="postgres://inventory_svc_user:${INVENTORY_DB_PASSWORD:-inventory_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=inventory"
+  export DATABASE_URL_ORDERS="postgres://order_svc_user:${ORDER_DB_PASSWORD:-order_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=orders"
+  export DATABASE_URL_PAYMENTS="postgres://payment_svc_user:${PAYMENT_DB_PASSWORD:-payment_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=payments"
+  export DATABASE_URL_FULFILLMENT="postgres://fulfillment_svc_user:${FULFILLMENT_DB_PASSWORD:-fulfillment_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=fulfillment"
+  export DATABASE_URL_LEDGER="postgres://ledger_svc_user:${LEDGER_DB_PASSWORD:-ledger_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=ledger"
+  export DATABASE_URL_SUPPORT="postgres://support_svc_user:${SUPPORT_DB_PASSWORD:-support_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=support"
+  export DATABASE_URL_NOTIFICATIONS="postgres://notify_svc_user:${NOTIFY_DB_PASSWORD:-notify_secret}@127.0.0.1:${POSTGRES_HOST_PORT}/commerce_lab?sslmode=disable&search_path=notifications"
   export MONGO_URI="mongodb://mongo_admin:mongo_password@127.0.0.1:${MONGO_HOST_PORT}/commerce_lab_doc?authSource=admin"
   export MONGO_DATABASE="commerce_lab_doc"
 }
@@ -185,7 +198,7 @@ compose_cmd() {
 # Build services sequentially so Go toolchains share GOCACHE without triggering BuildKit OOM on 8 GiB hosts.
 build_app_services() {
   local dir="$1"
-  for svc in "${APP_SERVICES[@]}"; do
+  for svc in migrate "${APP_SERVICES[@]}"; do
     echo "Building ${svc} from ${dir}..."
     COMPOSE_PARALLEL_LIMIT=1 compose_cmd "${dir}" build "${svc}"
   done
@@ -336,7 +349,7 @@ case "${CMD}" in
     echo "Starting infrastructure for ${PROJECT}..."
     compose_cmd "${TARGET_BE_DIR}" up -d --wait --wait-timeout 300 "${INFRA_SERVICES[@]}"
     echo "Applying migrations across all 9 schemas..."
-    make -C "${TARGET_BE_DIR}" migrate
+    compose_cmd "${TARGET_BE_DIR}" --profile app run --rm migrate
     echo "Seeding demo catalog and inventory..."
     make -C "${TARGET_BE_DIR}" seed
     echo "Starting all 10 microservices..."
@@ -349,7 +362,7 @@ case "${CMD}" in
     ;;
   migrate)
     load_env
-    make -C "${TARGET_BE_DIR}" migrate
+    compose_cmd "${TARGET_BE_DIR}" --profile app run --rm migrate
     ;;
   redeploy)
     load_env
@@ -357,6 +370,7 @@ case "${CMD}" in
     compose_cmd "${TARGET_BE_DIR}" --profile app stop -t 2 "${APP_SERVICES[@]}"
     echo "Building and redeploying 10 application containers from ${TARGET_BE_DIR} into ${PROJECT}..."
     build_app_services "${TARGET_BE_DIR}"
+    compose_cmd "${TARGET_BE_DIR}" --profile app run --rm migrate
     compose_cmd "${TARGET_BE_DIR}" --profile app up -d --no-build --no-deps --wait --wait-timeout 600 "${APP_SERVICES[@]}"
     run_smoke
     ;;

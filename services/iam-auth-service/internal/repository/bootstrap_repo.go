@@ -18,9 +18,24 @@ const (
 
 var ErrBootstrapEmailTaken = errors.New("the bootstrap email belongs to an account that is not an administrator")
 
-var demoUserIDs = []string{
-	"user-lan", "staff-wh-hcm", "staff-wh-hn", "staff-cskh", "staff-finance", "mgr-ops", "staff-admin",
-	"staff-product", "staff-marketing", "staff-whm-hcm", "staff-whm-all", "staff-delivery-coord",
+type demoUser struct {
+	id, email, fullName, role, warehouseScope string
+	grant                                     RoleGrant
+}
+
+var demoUsers = []demoUser{
+	{"user-lan", "lan@example.com", "Khách hàng Lan", "CUSTOMER", "NONE", RoleGrant{Role: "CUSTOMER"}},
+	{"staff-wh-hcm", "wh.hcm@commercelab.vn", "Nhân viên Kho HCM", "WAREHOUSE_STAFF", "WH-HCM-01", RoleGrant{Role: "WAREHOUSE_STAFF", WarehouseID: "WH-HCM-01"}},
+	{"staff-wh-hn", "wh.hn@commercelab.vn", "Nhân viên Kho HN", "WAREHOUSE_STAFF", "WH-HN-01", RoleGrant{Role: "WAREHOUSE_STAFF", WarehouseID: "WH-HN-01"}},
+	{"staff-cskh", "cskh@commercelab.vn", "Chuyên viên CSKH", "CSKH", "ALL", RoleGrant{Role: "SUPPORT_AGENT"}},
+	{"staff-finance", "finance@commercelab.vn", "Kế toán Đối soát", "FINANCE", "ALL", RoleGrant{Role: "FINANCE"}},
+	{"mgr-ops", "ops.mgr@commercelab.vn", "Quản lý Vận hành", "OPS_MGR", "ALL", RoleGrant{Role: "OPS_MGR"}},
+	{"staff-admin", "admin@commercelab.vn", "Access Administrator", "ACCESS_ADMIN", "ALL", RoleGrant{Role: "ACCESS_ADMIN"}},
+	{"staff-product", "product@commercelab.vn", "Product Staff", "PRODUCT_STAFF", "ALL", RoleGrant{Role: "PRODUCT_STAFF"}},
+	{"staff-marketing", "marketing@commercelab.vn", "Marketing Staff", "MARKETING", "ALL", RoleGrant{Role: "MARKETING"}},
+	{"staff-whm-hcm", "whmgr.hcm@commercelab.vn", "Warehouse Manager HCM", "WAREHOUSE_MGR", "WH-HCM-01", RoleGrant{Role: "WAREHOUSE_MGR", WarehouseID: "WH-HCM-01"}},
+	{"staff-whm-all", "whmgr.all@commercelab.vn", "Warehouse Manager All", "WAREHOUSE_MGR", "ALL", RoleGrant{Role: "WAREHOUSE_MGR"}},
+	{"staff-delivery-coord", "delivery.coord@commercelab.vn", "Delivery Coordinator", "DELIVERY_COORD", "ALL", RoleGrant{Role: "DELIVERY_COORD"}},
 }
 
 func isPublishedHash(hash string) bool {
@@ -88,11 +103,38 @@ func (r *AdminRepository) ActivateDemoUsers(ctx context.Context, plain string) (
 	if err != nil {
 		return 0, err
 	}
-	tag, err := r.users.pool.Exec(ctx, `
+	tx, err := r.users.pool.Begin(ctx)
+	if err != nil {
+		return 0, dependency.Wrap(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ids := make([]string, 0, len(demoUsers))
+	for _, user := range demoUsers {
+		ids = append(ids, user.id)
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO users (id, email, full_name, password_hash, role, warehouse_scope, is_active)
+			VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+			ON CONFLICT DO NOTHING
+		`, user.id, user.email, user.fullName, hash, user.role, user.warehouseScope)
+		if err != nil {
+			return 0, dependency.Wrap(err)
+		}
+		if tag.RowsAffected() == 0 {
+			continue
+		}
+		if err := insertGrants(ctx, tx, user.id, []RoleGrant{user.grant}); err != nil {
+			return 0, err
+		}
+	}
+	tag, err := tx.Exec(ctx, `
 		UPDATE users SET password_hash = $1, is_active = TRUE
 		WHERE id = ANY($2) AND deleted_at IS NULL
-	`, hash, demoUserIDs)
+	`, hash, ids)
 	if err != nil {
+		return 0, dependency.Wrap(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return 0, dependency.Wrap(err)
 	}
 	return tag.RowsAffected(), nil
