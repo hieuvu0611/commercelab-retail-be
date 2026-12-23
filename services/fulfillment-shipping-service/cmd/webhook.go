@@ -24,6 +24,8 @@ const (
 	maxIDLength     = 64
 	maxStaleRetries = 5
 	maxNoticeItems  = 100
+
+	reasonPartialWithoutCash = "PARTIAL_DELIVERY_NO_CASH"
 )
 
 // Carrier notice types.
@@ -45,6 +47,8 @@ type noticeBody struct {
 		Quantity int64  `json:"quantity"`
 	} `json:"items"`
 	OccurredAt string `json:"occurredAt"` // informational; the service uses its own clock
+
+	CodCollectedVND *int64 `json:"codCollectedVnd"`
 }
 
 // noticeResult is the webhook answer. Applied=false with Duplicate=true means the notice changed nothing: its
@@ -118,7 +122,12 @@ func applyNotice(w http.ResponseWriter, r *http.Request, d Deps, n noticeBody) {
 			response.JSON(w, http.StatusOK, "Notice ignored", noticeResult{ShipmentID: s.ShipmentID, Status: string(s.Status), Duplicate: true}, nil)
 			return
 		}
-		opts := changeOptions(next, d)
+		cash, ok := partialCash(s, n)
+		if !ok {
+			response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "codCollectedVnd is required for a partly delivered cash order and cannot exceed the amount due", nil)
+			return
+		}
+		opts := changeOptions(next, d, cash)
 		opts.CarrierEventID = n.EventID
 		err = d.Shipments.SaveWith(r.Context(), next, s.Version, opts)
 		switch {
@@ -160,26 +169,19 @@ func transition(s shipment.Shipment, n noticeBody, now time.Time) (shipment.Ship
 
 // changeOptions lists what a status change stores besides the shipment: the delivered event, or the exception
 // case (and its event) for a failed or partial delivery.
-func changeOptions(next shipment.Shipment, d Deps) shipment.SaveOptions {
+func changeOptions(next shipment.Shipment, d Deps, partialCashVND int64) shipment.SaveOptions {
 	var o shipment.SaveOptions
 	switch next.Status {
 	case shipment.StatusDelivered:
 		o.Events = append(o.Events, deliveredEvent(next, d))
 		if next.PaymentMethod == "COD" {
-			o.Events = append(o.Events, outbox.NewEvent(events.EventPaymentCODCollected, aggregateShipment, next.ShipmentID, d.now(), map[string]any{
-				"orderId": next.OrderID, "shipmentId": next.ShipmentID, "amountVnd": next.CodAmountToCollect, "totalParcels": max(1, next.TotalParcels),
-			}))
+			o.Events = append(o.Events, codCollectedEvent(next, d, next.CodAmountToCollect))
 		}
 	case shipment.StatusDeliveryFailed:
 		c := shipment.NewCase(next, shipment.CaseDeliveryFailed, "", 0, next.FailureReason, d.now())
 		o.Case, o.Events = &c, append(o.Events, caseOpenedEvent(c, d))
 		if next.PaymentMethod == "COD" {
-			o.Events = append(o.Events, outbox.NewEvent(events.EventPaymentCODCancelled, aggregateShipment, next.ShipmentID, d.now(), map[string]any{
-				"orderId":      next.OrderID,
-				"shipmentId":   next.ShipmentID,
-				"reason":       next.FailureReason,
-				"totalParcels": max(1, next.TotalParcels),
-			}))
+			o.Events = append(o.Events, codCancelledEvent(next, d, next.FailureReason))
 		}
 	case shipment.StatusPartiallyDelivered:
 		var missing, total int64
@@ -188,8 +190,37 @@ func changeOptions(next shipment.Shipment, d Deps) shipment.SaveOptions {
 		}
 		c := shipment.NewCase(next, shipment.CasePartialDelivery, "", missing, fmt.Sprintf("%d of %d units were not delivered", missing, total), d.now())
 		o.Case, o.Events = &c, append(o.Events, caseOpenedEvent(c, d))
+		if next.PaymentMethod == "COD" {
+			if partialCashVND > 0 {
+				o.Events = append(o.Events, codCollectedEvent(next, d, partialCashVND))
+			} else {
+				o.Events = append(o.Events, codCancelledEvent(next, d, reasonPartialWithoutCash))
+			}
+		}
 	}
 	return o
+}
+
+func partialCash(s shipment.Shipment, n noticeBody) (int64, bool) {
+	if n.Type != noticePartial || s.PaymentMethod != "COD" {
+		return 0, n.CodCollectedVND == nil
+	}
+	if n.CodCollectedVND == nil || *n.CodCollectedVND < 0 || *n.CodCollectedVND > s.CodAmountToCollect {
+		return 0, false
+	}
+	return *n.CodCollectedVND, true
+}
+
+func codCollectedEvent(s shipment.Shipment, d Deps, amountVND int64) events.DomainEvent {
+	return outbox.NewEvent(events.EventPaymentCODCollected, aggregateShipment, s.ShipmentID, d.now(), map[string]any{
+		"orderId": s.OrderID, "shipmentId": s.ShipmentID, "amountVnd": amountVND, "totalParcels": max(1, s.TotalParcels),
+	})
+}
+
+func codCancelledEvent(s shipment.Shipment, d Deps, reason string) events.DomainEvent {
+	return outbox.NewEvent(events.EventPaymentCODCancelled, aggregateShipment, s.ShipmentID, d.now(), map[string]any{
+		"orderId": s.OrderID, "shipmentId": s.ShipmentID, "reason": reason, "totalParcels": max(1, s.TotalParcels),
+	})
 }
 
 func caseOpenedEvent(c shipment.Case, d Deps) events.DomainEvent {

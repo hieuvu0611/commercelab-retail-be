@@ -21,6 +21,10 @@ func registerCaseRoutes(
 		return auth.RequireAuth(auth.RequireRole("FINANCE", "FINANCE_MGR", "OPS_MGR", "ADMIN")(h))
 	}
 
+	approverAuth := func(h http.HandlerFunc) http.Handler {
+		return auth.RequireAuth(auth.RequireRole("FINANCE_MGR", "OPS_MGR", "ADMIN")(h))
+	}
+
 	// GET /api/v1/admin/ledger/discrepancies - List discrepancy cases
 	mux.Handle("GET /api/v1/admin/ledger/discrepancies", financeAuth(func(w http.ResponseWriter, r *http.Request) {
 		status := r.URL.Query().Get("status")
@@ -54,51 +58,85 @@ func registerCaseRoutes(
 		response.JSON(w, http.StatusOK, "Discrepancy case retrieved", c, nil)
 	}))
 
-	// POST /api/v1/admin/ledger/discrepancies/{id}/resolve - Resolve case with root cause classification & compensating ledger entry
-	mux.Handle("POST /api/v1/admin/ledger/discrepancies/{id}/resolve", financeAuth(func(w http.ResponseWriter, r *http.Request) {
-		caseID := r.PathValue("id")
-		claims, _ := auth.ClaimsFrom(r.Context())
-		actor := "FINANCE_MGR"
-		if claims != nil {
-			if claims.UserID != "" {
-				actor = claims.UserID
-			} else if claims.Subject != "" {
-				actor = claims.Subject
-			}
+	mux.Handle("POST /api/v1/admin/ledger/discrepancies/{id}/propose", financeAuth(func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := caseActor(w, r)
+		if !ok {
+			return
 		}
-
-		var req domain.ResolveCaseRequest
+		var req domain.ProposeResolutionRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "Invalid JSON payload", nil)
 			return
 		}
-
-		if req.CauseCategory == "" {
-			response.Error(w, r, http.StatusBadRequest, "CATEGORY_REQUIRED", "Cause category is required", nil)
-			return
-		}
-		if req.ResolutionNotes == "" {
-			response.Error(w, r, http.StatusBadRequest, "NOTES_REQUIRED", "Resolution notes are required", nil)
-			return
-		}
-
-		resolvedCase, journalEntry, err := caseRepo.ResolveCase(r.Context(), caseID, req, actor, ledgerRepo, settleRepo)
+		proposed, err := caseRepo.ProposeCase(r.Context(), r.PathValue("id"), req, actor)
 		if err != nil {
-			if errors.Is(err, repository.ErrCaseNotFound) {
-				response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Discrepancy case not found", nil)
-				return
-			}
-			if errors.Is(err, repository.ErrCaseAlreadyResolved) {
-				response.Error(w, r, http.StatusConflict, "ALREADY_RESOLVED", "Discrepancy case is already resolved", nil)
-				return
-			}
-			response.Error(w, r, http.StatusInternalServerError, "RESOLVE_FAILED", err.Error(), nil)
+			writeCaseError(w, r, err)
 			return
 		}
+		response.JSON(w, http.StatusOK, "Resolution submitted for approval", proposed, nil)
+	}))
 
-		response.JSON(w, http.StatusOK, "Discrepancy case resolved with compensating journal entry", map[string]any{
-			"case":         resolvedCase,
-			"journalEntry": journalEntry,
+	mux.Handle("POST /api/v1/admin/ledger/discrepancies/{id}/approve", approverAuth(func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := caseActor(w, r)
+		if !ok {
+			return
+		}
+		approved, entry, err := caseRepo.ApproveCase(r.Context(), r.PathValue("id"), actor, ledgerRepo, settleRepo)
+		if err != nil {
+			writeCaseError(w, r, err)
+			return
+		}
+		response.JSON(w, http.StatusOK, "Discrepancy case resolved", map[string]any{
+			"case":         approved,
+			"journalEntry": entry,
 		}, nil)
 	}))
+
+	mux.Handle("POST /api/v1/admin/ledger/discrepancies/{id}/reject", approverAuth(func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := caseActor(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			Notes string `json:"notes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "Invalid JSON payload", nil)
+			return
+		}
+		rejected, err := caseRepo.RejectCase(r.Context(), r.PathValue("id"), req.Notes, actor)
+		if err != nil {
+			writeCaseError(w, r, err)
+			return
+		}
+		response.JSON(w, http.StatusOK, "Resolution rejected", rejected, nil)
+	}))
+}
+
+func caseActor(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if claims, ok := auth.ClaimsFrom(r.Context()); ok {
+		if claims.UserID != "" {
+			return claims.UserID, true
+		}
+		if claims.Subject != "" {
+			return claims.Subject, true
+		}
+	}
+	response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "The signed-in user could not be identified", nil)
+	return "", false
+}
+
+func writeCaseError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, repository.ErrCaseNotFound):
+		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Discrepancy case not found", nil)
+	case errors.Is(err, domain.ErrSelfApproval):
+		response.Error(w, r, http.StatusForbidden, "SELF_APPROVAL", err.Error(), nil)
+	case errors.Is(err, domain.ErrCaseState):
+		response.Error(w, r, http.StatusConflict, "INVALID_CASE_STATE", err.Error(), nil)
+	case errors.Is(err, domain.ErrInvalidResolution):
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error(), nil)
+	default:
+		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update the discrepancy case", nil)
+	}
 }

@@ -263,7 +263,7 @@ func (s *MemoryStore) CompleteRefund(_ context.Context, attemptID, providerRef s
 		list[i] = o
 		sum.RefundPending -= o.AmountVND
 		sum.RefundedVND += o.AmountVND
-		s.outbox = append(s.outbox, RefundedEvent(o, *sum, at))
+		s.outbox = append(s.outbox, RefundedEvent(o, *sum, s.byID[attemptID].Method(), at))
 		return o, *sum, true, nil
 	}
 	return Obligation{}, Summary{}, false, ErrNotFound
@@ -322,7 +322,7 @@ func (s *MemoryStore) CompleteRefundReservation(_ context.Context, orderID, rese
 	}
 	at := s.now()
 	o := Obligation{OrderID: orderID, AttemptID: "PAY-" + orderID, AmountVND: amountVND, Reason: "RMA_REFUND", Status: ObligationDone, ProviderRef: providerRef, RefundedAt: &at}
-	s.outbox = append(s.outbox, RefundedEvent(o, *sum, at))
+	s.outbox = append(s.outbox, RefundedEvent(o, *sum, s.byID[s.byOrder[orderID]].Method(), at))
 	return *sum, nil
 }
 

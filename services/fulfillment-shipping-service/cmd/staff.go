@@ -374,7 +374,7 @@ func markDeliveredStaff(d Deps) func(http.ResponseWriter, *http.Request, shipmen
 			writeStepError(w, r, err)
 			return
 		}
-		opts := changeOptions(next, d)
+		opts := changeOptions(next, d, 0)
 		if err := d.Shipments.SaveWith(r.Context(), next, s.Version, opts); err != nil {
 			writeStoreError(w, r, err)
 			return
@@ -413,7 +413,7 @@ func markDeliveryFailedStaff(d Deps) func(http.ResponseWriter, *http.Request, sh
 			writeStepError(w, r, err)
 			return
 		}
-		opts := changeOptions(next, d)
+		opts := changeOptions(next, d, 0)
 		if err := d.Shipments.SaveWith(r.Context(), next, s.Version, opts); err != nil {
 			writeStoreError(w, r, err)
 			return

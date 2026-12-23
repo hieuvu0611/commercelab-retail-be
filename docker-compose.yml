@@ -378,6 +378,7 @@ services:
     environment:
       <<: [*go-env, *jwt-env, *internal-env]
       LEDGER_RECONCILIATION_PORT: 8086
+      REDPANDA_BROKERS: redpanda:9092
       DATABASE_URL_LEDGER: postgres://ledger_svc_user:ledger_secret@postgres:5432/commerce_lab?sslmode=disable&search_path=ledger
       MIGRATE_ON_START: "true"
       S3_ENDPOINT: http://object-storage:9000

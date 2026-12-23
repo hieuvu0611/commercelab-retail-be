@@ -2,6 +2,15 @@ package domain
 
 import "time"
 
+type CaseKind string
+
+const (
+	CaseAmountMismatch CaseKind = "AMOUNT_MISMATCH"
+	CaseExtra          CaseKind = "EXTRA"
+	CaseDuplicate      CaseKind = "DUPLICATE"
+	CaseMissing        CaseKind = "MISSING"
+)
+
 // ReconciliationCase represents an open financial discrepancy requiring investigation (SC11)
 type ReconciliationCase struct {
 	CaseID            string     `json:"caseId"`
@@ -20,11 +29,22 @@ type ReconciliationCase struct {
 	ResolvedAt        *time.Time `json:"resolvedAt,omitempty"`
 	CreatedAt         time.Time  `json:"createdAt"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
+
+	Kind       CaseKind `json:"kind"`
+	MovementID string   `json:"movementId"`
+
+	ProposedBy          string     `json:"proposedBy"`
+	ProposedAt          *time.Time `json:"proposedAt,omitempty"`
+	EvidenceReference   string     `json:"evidenceReference"`
+	CompensatingAccount string     `json:"compensatingAccount"`
+	WriteOff            bool       `json:"writeOff"`
+	RejectionNotes      string     `json:"rejectionNotes"`
 }
 
-// ResolveCaseRequest is the payload from backoffice finance manager to resolve a discrepancy
-type ResolveCaseRequest struct {
-	CauseCategory           string `json:"causeCategory"`           // e.g. "FEE_ADJUSTMENT"
-	ResolutionNotes         string `json:"resolutionNotes"`         // Explanation of root cause and action taken
-	CompensatingAccountCode string `json:"compensatingAccountCode"` // Optional debit account (default "6410")
+type ProposeResolutionRequest struct {
+	CauseCategory           string `json:"causeCategory"`
+	ResolutionNotes         string `json:"resolutionNotes"`
+	EvidenceReference       string `json:"evidenceReference"`
+	CompensatingAccountCode string `json:"compensatingAccountCode"`
+	WriteOff                bool   `json:"writeOff"`
 }

@@ -104,6 +104,23 @@ func main() {
 		}
 	}()
 
+	paymentConsumer := &consumer.PaymentHandler{Repo: repo}
+	for group, aggregate := range map[string]string{
+		"ledger-reconciliation-service-payments":         "Payment",
+		"ledger-reconciliation-service-payment-backfill": "PaymentBackfill",
+	} {
+		go func() {
+			err := eventconsumer.Run(ctx, eventconsumer.Config{
+				Brokers: config.EnvOrDefault("REDPANDA_BROKERS", "localhost:19092"),
+				Group:   group,
+				Topic:   outbox.TopicFor(aggregate),
+			}, paymentConsumer.Handle)
+			if err != nil {
+				log.Printf("[ledger-reconciliation-service] %s consumer stopped: %v", aggregate, err)
+			}
+		}()
+	}
+
 	server := NewServer(repo, settleRepo, caseRepo, s3Client, pgPool != nil)
 
 	log.Printf("[ledger-reconciliation-service] listening on :%s (schema: ledger, S3 bucket: %s)", port, s3Client.Bucket)

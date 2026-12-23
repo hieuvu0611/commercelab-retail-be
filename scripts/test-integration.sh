@@ -63,4 +63,4 @@ make seed-accounts
 
 echo "Running integration tests..."
 GO_ENV_PATH="$(GOTOOLCHAIN=local go env GOROOT)/bin"
-PATH="${GO_ENV_PATH}:${PATH}" GOTOOLCHAIN=local go test -tags=integration -count=1 -v ./...
+PATH="${GO_ENV_PATH}:${PATH}" GOTOOLCHAIN=local go test -tags=integration -count=1 -v "${@:-./...}"

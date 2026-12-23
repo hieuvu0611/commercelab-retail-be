@@ -3,10 +3,14 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth/authtest"
+	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
 
@@ -15,6 +19,9 @@ func TestSettlementImportAPI(t *testing.T) {
 	repo := repository.NewLedgerRepository(nil)
 	settleRepo := repository.NewSettlementRepository(nil)
 	srv := NewServer(repo, settleRepo, nil, nil, false)
+
+	recordCollection(t, repo, "O-660K", 660000)
+	recordCollection(t, repo, "O-100K", 100000)
 
 	financeStaff := auth.Identity{UserID: "fin-01", Roles: []string{"FINANCE"}, WarehouseScopes: []string{"ALL"}}
 
@@ -243,4 +250,55 @@ TX-VNPAY-002,O-100K,COLLECTION,100000,1000,99000,2026-11-16T16:00:00+07:00`
 			t.Fatalf("expected 3400 discrepancy VND, got %d", resp.Data.TotalDiscrepancyVND)
 		}
 	})
+}
+
+func recordCollection(t *testing.T, repo *repository.LedgerRepository, orderID string, amountVND int64) {
+	t.Helper()
+	movement, entry, err := domain.PostMoneyEvent(domain.MoneyEvent{
+		EventID: "evt-" + orderID, Kind: domain.KindCollection, Method: "PREPAID", OrderID: orderID, AmountVND: amountVND,
+		OccurredAt: time.Date(2026, 11, 16, 8, 0, 0, 0, time.UTC),
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RecordMovement(t.Context(), movement, entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSettlementImportSourceAndRepeatedMatch(t *testing.T) {
+	authtest.Configure(t)
+	repo := repository.NewLedgerRepository(nil)
+	srv := NewServer(repo, repository.NewSettlementRepository(nil), nil, nil, false)
+	finance := auth.Identity{UserID: "fin-01", Roles: []string{"FINANCE"}, WarehouseScopes: []string{"ALL"}}
+	csv := "transaction_ref,order_id,type,gross_amount_vnd,fee_amount_vnd,net_amount_vnd,transacted_at\nTX-1,O-1,COLLECTION,100000,1000,99000,2026-11-16\nTX-2,O-1,REFUND,100000,0,100000,2026-11-16"
+	send := func(source string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"content": csv, "source": source})
+		return call(t, srv, http.MethodPost, "/api/v1/admin/ledger/settlements/import", string(body), &finance)
+	}
+
+	if rec := send("CARRIER"); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "line 2") {
+		t.Fatalf("carrier refund = %d %s", rec.Code, rec.Body)
+	}
+	rec := send("")
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"source":"GATEWAY"`) {
+		t.Fatalf("default source = %d %s", rec.Code, rec.Body)
+	}
+	var imported struct {
+		Data struct {
+			Batch struct {
+				BatchID string `json:"batchId"`
+			} `json:"batch"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	match := "/api/v1/admin/ledger/settlements/batches/" + imported.Data.Batch.BatchID + "/match"
+	if rec := call(t, srv, http.MethodPost, match, "", &finance); rec.Code != http.StatusOK {
+		t.Fatalf("match = %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(t, srv, http.MethodPost, match, "", &finance); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "ALREADY_MATCHED") {
+		t.Fatalf("second match = %d %s", rec.Code, rec.Body)
+	}
 }

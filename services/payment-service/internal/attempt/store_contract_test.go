@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -299,4 +300,132 @@ func TestMemoryStoreLateCapture_SC05(t *testing.T) {
 	clock := time.Date(2026, 11, 15, 10, 1, 0, 0, time.UTC)
 	store := NewMemoryStore().WithClock(func() time.Time { return clock })
 	runLateCaptureContract(t, store, uniq, func(string) { clock = time.Date(2026, 11, 15, 10, 40, 0, 0, time.UTC) })
+}
+
+func runCODParcelContract(t *testing.T, store Store, uniq func(string) string, capturedAmounts func(orderID string) []int64) {
+	t.Helper()
+	ctx := context.Background()
+	open := func(amount int64) Attempt {
+		order := uniq("O")
+		a := Attempt{AttemptID: "PAY-" + order, OrderID: order, UserID: uniq("u"), IdempotencyKey: "pay-" + order, PaymentMethod: MethodCOD, AmountVND: amount}
+		if _, _, err := store.Create(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	report := func(a Attempt, shipment string, parcels int, collected bool, amount int64) (Attempt, Change, error) {
+		return store.ApplyCODParcel(ctx, a.AttemptID, CODParcel{ShipmentID: shipment, TotalParcels: parcels, Collected: collected, AmountVND: amount})
+	}
+	money := func(a Attempt, status string, captured int64, events ...int64) {
+		t.Helper()
+		got, err := store.GetByOrder(ctx, a.OrderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := store.Summary(ctx, a.OrderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != status || got.CapturedAmountVND != captured || sum.CapturedVND != captured {
+			t.Fatalf("status %s, attempt %d, summary %d; want %s %d", got.Status, got.CapturedAmountVND, sum.CapturedVND, status, captured)
+		}
+		if amounts := capturedAmounts(a.OrderID); fmt.Sprint(amounts) != fmt.Sprint(events) {
+			t.Fatalf("captured events = %v, want %v", amounts, events)
+		}
+	}
+
+	t.Run("a higher total for one parcel records only the difference once", func(t *testing.T) {
+		a := open(300000)
+		for _, total := range []int64{100000, 100000, 300000, 300000} {
+			if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, total); err != nil {
+				t.Fatalf("report %d: %v", total, err)
+			}
+		}
+		money(a, StatusCOLLECTED, 300000, 100000, 200000)
+	})
+
+	t.Run("a lower total for one parcel is refused and changes nothing", func(t *testing.T) {
+		a := open(300000)
+		if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, 300000); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, 100000); !errors.Is(err, ErrCODTotalDecreased) {
+			t.Fatalf("lower total = %v", err)
+		}
+		money(a, StatusCOLLECTED, 300000, 300000)
+	})
+
+	t.Run("a parcel without cash can still be collected later", func(t *testing.T) {
+		a := open(300000)
+		if _, _, err := report(a, "SHP-"+a.OrderID, 1, false, 0); err != nil {
+			t.Fatal(err)
+		}
+		money(a, StatusCODCancelled, 0)
+		if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, 300000); err != nil {
+			t.Fatal(err)
+		}
+		money(a, StatusCOLLECTED, 300000, 300000)
+	})
+
+	t.Run("one of two parcels is completed after the other was collected", func(t *testing.T) {
+		a := open(500000)
+		first, second := "SHP-"+a.OrderID+"-1", "SHP-"+a.OrderID+"-2"
+		if _, _, err := report(a, first, 2, true, 100000); err != nil {
+			t.Fatal(err)
+		}
+		money(a, StatusCODPending, 100000, 100000)
+		if _, _, err := report(a, second, 2, true, 200000); err != nil {
+			t.Fatal(err)
+		}
+		money(a, StatusCOLLECTED, 300000, 100000, 200000)
+		if _, _, err := report(a, first, 2, true, 300000); err != nil {
+			t.Fatal(err)
+		}
+		money(a, StatusCOLLECTED, 500000, 100000, 200000, 200000)
+	})
+
+	t.Run("a higher total above the amount due is refused", func(t *testing.T) {
+		a := open(300000)
+		if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, 100000); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, 300001); !errors.Is(err, ErrInvalidOutcome) {
+			t.Fatalf("above the amount due = %v", err)
+		}
+		money(a, StatusCOLLECTED, 100000, 100000)
+	})
+
+	t.Run("concurrent copies of the higher total record the difference once", func(t *testing.T) {
+		a := open(300000)
+		if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, 100000); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, _, err := report(a, "SHP-"+a.OrderID, 1, true, 300000); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		money(a, StatusCOLLECTED, 300000, 100000, 200000)
+	})
+}
+
+func TestMemoryStoreCODParcels(t *testing.T) {
+	var n atomic.Int64
+	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, n.Add(1)) }
+	store := NewMemoryStore()
+	runCODParcelContract(t, store, uniq, func(orderID string) []int64 {
+		var out []int64
+		for _, e := range store.Outbox() {
+			if e.AggregateID == orderID && e.EventType == events.EventPaymentCaptured {
+				out = append(out, e.Payload["amountVnd"].(int64))
+			}
+		}
+		return out
+	})
 }

@@ -413,7 +413,8 @@ func writeCODOutcomeError(w http.ResponseWriter, r *http.Request, err error) boo
 		return false
 	case errors.Is(err, attempt.ErrCODAlreadyCollected):
 		response.Error(w, r, http.StatusConflict, "COD_ALREADY_COLLECTED", err.Error(), nil)
-	case errors.Is(err, attempt.ErrIdempotencyConflict), errors.Is(err, attempt.ErrFinalOutcome), errors.Is(err, attempt.ErrInvalidOutcome):
+	case errors.Is(err, attempt.ErrIdempotencyConflict), errors.Is(err, attempt.ErrFinalOutcome), errors.Is(err, attempt.ErrInvalidOutcome),
+		errors.Is(err, attempt.ErrCODTotalDecreased):
 		response.Error(w, r, http.StatusConflict, "INVALID_COD_OUTCOME", err.Error(), nil)
 	default:
 		writeStoreError(w, r, err)
