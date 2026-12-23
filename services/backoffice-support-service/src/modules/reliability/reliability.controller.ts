@@ -1,5 +1,6 @@
 import { Body, Controller, ForbiddenException, Get, Param, Put, Req, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { ApiResult } from '../../common/http/api-response.interceptor';
 import { Roles } from '../../common/guards/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { ReliabilityService, RunReport } from './reliability.service';
@@ -12,7 +13,7 @@ export class ReliabilityController {
   @Get()
   @Roles('OPS_MGR', 'ACCESS_ADMIN')
   async overview() {
-    return { message: 'Reliability scenarios retrieved', data: await this.reliability.overview() };
+    return new ApiResult(await this.reliability.overview(), 'Reliability scenarios retrieved');
   }
 
   @Put('/runs/:runId')
@@ -21,6 +22,6 @@ export class ReliabilityController {
       throw new ForbiddenException({ code: 'FORBIDDEN', message: 'Only the test runner can report results' });
     }
     await this.reliability.record(runId, report);
-    return { message: 'Run recorded', data: { runId } };
+    return new ApiResult({ runId }, 'Run recorded');
   }
 }

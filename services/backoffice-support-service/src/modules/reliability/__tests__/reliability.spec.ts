@@ -32,6 +32,12 @@ describe('reliability runs', () => {
     expect(overview.find((s) => s.id === 'soak')?.runs).toEqual([]);
   });
 
+  it('answers with the scenario list as the envelope data', async () => {
+    const result = await new ReliabilityController(serviceWith().service).overview();
+
+    expect(Array.isArray(result.data)).toBe(true);
+  });
+
   it('accepts reports only from the runner', async () => {
     const controller = new ReliabilityController(serviceWith().service);
 
