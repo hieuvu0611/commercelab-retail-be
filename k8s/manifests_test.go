@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -232,5 +233,55 @@ func TestNoSecretsCommittedInConfigMapOrDeployments(t *testing.T) {
 				t.Errorf("%s contains forbidden secret-like literal %q", file, match)
 			}
 		}
+	}
+}
+
+func TestResourceQuotaCoversAutoscalerCeilingPlusSurge(t *testing.T) {
+	replicasRe := regexp.MustCompile(`(?m)^  replicas:\s*(\d+)`)
+	surgeRe := regexp.MustCompile(`maxSurge:\s*(\d+)`)
+	limitsRe := regexp.MustCompile(`limits:\s*\n\s+cpu:\s*(\d+)m\s*\n\s+memory:\s*(\d+)Mi`)
+	targetRe := regexp.MustCompile(`scaleTargetRef:(?:\n\s+\w+:[^\n]+)*?\n\s+name:\s*(\S+)`)
+	ceilingRe := regexp.MustCompile(`maxReplicas:\s*(\d+)`)
+
+	number := func(re *regexp.Regexp, raw string, group int) int {
+		match := re.FindStringSubmatch(raw)
+		if match == nil {
+			t.Fatalf("%s not found in:\n%s", re, raw)
+		}
+		value, err := strconv.Atoi(match[group])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+
+	ceilings := map[string]int{}
+	for _, doc := range splitYAMLDocs(t, "hpa.yaml") {
+		ceilings[targetRe.FindStringSubmatch(doc.raw)[1]] = number(ceilingRe, doc.raw, 1)
+	}
+	var pods, cpu, memory int
+	for _, doc := range splitYAMLDocs(t, "deployments.yaml") {
+		replicas, ok := ceilings[doc.name]
+		if !ok {
+			replicas = number(replicasRe, doc.raw, 1)
+		}
+		replicas += number(surgeRe, doc.raw, 1)
+		pods += replicas
+		cpu += replicas * number(limitsRe, doc.raw, 1)
+		memory += replicas * number(limitsRe, doc.raw, 2)
+	}
+
+	var quota string
+	for _, doc := range splitYAMLDocs(t, "resource-quota.yaml") {
+		if doc.kind == "ResourceQuota" {
+			quota = doc.raw
+		}
+	}
+	allowedPods := number(regexp.MustCompile(`pods:\s*"(\d+)"`), quota, 1)
+	allowedCPU := number(regexp.MustCompile(`limits\.cpu:\s*"(\d+)"`), quota, 1) * 1000
+	allowedMemory := number(regexp.MustCompile(`limits\.memory:\s*(\d+)Gi`), quota, 1) * 1024
+	if pods > allowedPods || cpu > allowedCPU || memory > allowedMemory {
+		t.Fatalf("a full rollout needs %d pods, %dm CPU, %dMi; quota allows %d pods, %dm, %dMi",
+			pods, cpu, memory, allowedPods, allowedCPU, allowedMemory)
 	}
 }
