@@ -4,6 +4,7 @@ import { MakerCheckerPolicyService } from '../common/guards/maker-checker.guard'
 import { PaymentClient } from '../modules/returns-rma/payment.client';
 import { ReturnsRmaService } from '../modules/returns-rma/returns.service';
 import { CreateOrderReturnRequestDto, CreateReturnRequestDto } from '../modules/returns-rma/create-return.dto';
+import { seedSc01Order } from '../modules/returns-rma/__tests__/sc01-order.fixture';
 
 describe('AppController security & policy enforcement (BE-T2, BE-T3, BE-T4)', () => {
   let controller: AppController;
@@ -14,6 +15,7 @@ describe('AppController security & policy enforcement (BE-T2, BE-T3, BE-T4)', ()
     const paymentClient = new PaymentClient();
     makerChecker = new MakerCheckerPolicyService();
     returnsService = new ReturnsRmaService(undefined as any, paymentClient, makerChecker);
+    seedSc01Order(returnsService, paymentClient);
     controller = new AppController(
       makerChecker,
       returnsService,

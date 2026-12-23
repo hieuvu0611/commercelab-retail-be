@@ -42,7 +42,6 @@ export interface ExceptionCaseDoc {
 export class ExceptionCasesService {
   // In-memory store used only when DatabaseService is omitted (unit tests).
   private readonly cases = new Map<string, ExceptionCaseDoc>();
-  private seededDb = false;
 
   constructor(@Optional() private readonly db?: DatabaseService) {
     if (!this.db) {
@@ -127,39 +126,6 @@ export class ExceptionCasesService {
     };
   }
 
-  private async ensureSeededInDb(): Promise<void> {
-    if (!this.db || this.seededDb) return;
-    this.seededDb = true;
-    const countRes = await this.db.query<{ count: string }>('SELECT COUNT(*) AS count FROM support.exception_cases');
-    if (Number(countRes.rows[0]?.count || 0) > 0) return;
-
-    this.seedInMemory();
-    for (const c of this.cases.values()) {
-      await this.db.query(
-        `INSERT INTO support.exception_cases (
-          case_id, reference_id, category, status, owner_id,
-          sla_first_assign_due_at, next_action_deadline, summary,
-          resolution_evidence, timeline_json, created_at, updated_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12)
-        ON CONFLICT (case_id) DO NOTHING`,
-        [
-          c.caseId,
-          c.referenceId,
-          c.category,
-          c.status,
-          c.ownerId,
-          c.slaFirstAssignDueAt,
-          c.nextActionDeadline,
-          c.summary,
-          c.resolutionEvidence ?? null,
-          JSON.stringify(c.timeline),
-          c.createdAt,
-          c.updatedAt,
-        ],
-      );
-    }
-  }
-
   async createCase(data: {
     referenceId: string;
     category: CaseCategory;
@@ -203,7 +169,6 @@ export class ExceptionCasesService {
       return record;
     }
 
-    await this.ensureSeededInDb();
     await this.db.query(
       `INSERT INTO support.exception_cases (
         case_id, reference_id, category, status, owner_id,
@@ -330,7 +295,6 @@ export class ExceptionCasesService {
       return item;
     }
 
-    await this.ensureSeededInDb();
     const res = await this.db.query(
       'SELECT * FROM support.exception_cases WHERE case_id = $1',
       [caseId],
@@ -356,7 +320,6 @@ export class ExceptionCasesService {
         isSlaOverdue: c.status === 'OPEN_UNASSIGNED' && now > new Date(c.slaFirstAssignDueAt),
       }));
     } else {
-      await this.ensureSeededInDb();
       const res = await this.db.query(
         'SELECT * FROM support.exception_cases ORDER BY created_at DESC',
       );

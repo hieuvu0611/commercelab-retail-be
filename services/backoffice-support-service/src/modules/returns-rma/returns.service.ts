@@ -88,30 +88,7 @@ export class ReturnsRmaService implements OnModuleInit {
     private readonly db: DatabaseService,
     private readonly paymentClient: PaymentClient,
     private readonly makerChecker: MakerCheckerPolicyService,
-  ) {
-    // Seed standard SC01 / SC07 order ceilings for O-001 (delivered now)
-    const nowIso = new Date().toISOString();
-    this.seedCeiling({
-      orderId: 'O-001',
-      skuId: 'SKU-BALO-BLACK-20L',
-      deliveredQty: 2,
-      returnedAcceptedQty: 0,
-      returnOpenQty: 0,
-      allocatedUnitPaidVnd: 270_000,
-      shippingFeeVnd: 30_000,
-      deliveredAt: nowIso,
-    });
-    this.seedCeiling({
-      orderId: 'O-001',
-      skuId: 'SKU-BOTTLE-BLUE-500ML',
-      deliveredQty: 1,
-      returnedAcceptedQty: 0,
-      returnOpenQty: 0,
-      allocatedUnitPaidVnd: 90_000,
-      shippingFeeVnd: 30_000,
-      deliveredAt: nowIso,
-    });
-  }
+  ) {}
 
   async onModuleInit(): Promise<void> {
     await this.ensureHydrated();
