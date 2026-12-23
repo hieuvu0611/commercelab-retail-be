@@ -22,7 +22,7 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore { return &PostgresStore
 
 const orderColumns = `order_id, user_id, quote_id, address_id, warehouse_id, COALESCE(voucher_code, ''), applied_promotions_json, status, payment_method, payment_status,
 	failure_code, settling_to, subtotal_vnd, discount_vnd, shipping_fee_vnd, total_payable_vnd, captured_amount_vnd, refund_pending_vnd, refunded_amount_vnd, version, expires_at, created_at, updated_at,
-	channel, receipt_number, cash_received_vnd, change_due_vnd, customer_note`
+	channel, receipt_number, cash_received_vnd, change_due_vnd, customer_note, cancelled_by, cancel_reason`
 
 func orderScanDest(o *Order, promoRaw *[]byte) []any {
 	return []any{
@@ -31,7 +31,7 @@ func orderScanDest(o *Order, promoRaw *[]byte) []any {
 		&o.SubtotalVND, &o.DiscountVND, &o.ShippingFeeVND, &o.TotalPayableVND,
 		&o.CapturedVND, &o.RefundPendingVND, &o.RefundedVND,
 		&o.Version, &o.ExpiresAt, &o.CreatedAt, &o.UpdatedAt,
-		&o.Channel, &o.ReceiptNumber, &o.CashReceivedVND, &o.ChangeDueVND, &o.CustomerNote,
+		&o.Channel, &o.ReceiptNumber, &o.CashReceivedVND, &o.ChangeDueVND, &o.CustomerNote, &o.CancelledBy, &o.CancelReason,
 	}
 }
 
@@ -381,4 +381,15 @@ func (s *PostgresStore) MarkParcelDelivered(ctx context.Context, orderID, wareho
 		return true, nil
 	}
 	return pending == 0, nil
+}
+
+func (s *PostgresStore) RecordStaffCancel(ctx context.Context, orderID, actorID, reason string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE orders.orders SET cancelled_by = $2, cancel_reason = $3 WHERE order_id = $1`, orderID, actorID, reason)
+	if err != nil {
+		return dependency.Wrap(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

@@ -73,8 +73,6 @@ describe('AppController security & policy enforcement (BE-T2, BE-T3, BE-T4)', ()
       skuId: 'SKU-HN-1',
       warehouseId: 'WH-HN-01',
       deliveredQty: 1,
-      returnedAcceptedQty: 0,
-      returnOpenQty: 0,
       allocatedUnitPaidVnd: 100_000,
       shippingFeeVnd: 0,
       deliveredAt: new Date().toISOString(),

@@ -89,6 +89,8 @@ type Order struct {
 	CashReceivedVND   int64              `json:"cashReceivedVnd,omitempty"`
 	ChangeDueVND      int64              `json:"changeDueVnd,omitempty"`
 	CustomerNote      string             `json:"customerNote,omitempty"`
+	CancelledBy       string             `json:"-"`
+	CancelReason      string             `json:"-"`
 	ItemCount         int64              `json:"itemCount,omitempty"` // set by Query, which does not load items
 	Items             []Item             `json:"items"`
 	Parcels           []Parcel           `json:"parcels,omitempty"`
@@ -150,6 +152,7 @@ type Store interface {
 	// (absolute values, so repeating it changes nothing); ErrNotFound when the order does not exist.
 	RecordRefund(ctx context.Context, orderID string, refundedVND, refundPendingVND int64, paymentStatus string) error
 	Claim(ctx context.Context, orderID, from, prior, to, failureCode string) error
+	RecordStaffCancel(ctx context.Context, orderID, actorID, reason string) error
 	// Transition moves the order from one status to another (compare-and-set); ErrStaleState when the order
 	// is not in from, ErrNotFound when it does not exist.
 	// The events are written in the same transaction as the state change, and not at all when it is refused.

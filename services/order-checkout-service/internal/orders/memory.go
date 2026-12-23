@@ -308,3 +308,15 @@ func (s *MemoryStore) MarkParcelDelivered(_ context.Context, orderID, warehouseI
 	s.orders[orderID] = o
 	return all, nil
 }
+
+func (s *MemoryStore) RecordStaffCancel(_ context.Context, orderID, actorID, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[orderID]
+	if !ok {
+		return ErrNotFound
+	}
+	o.CancelledBy, o.CancelReason = actorID, reason
+	s.orders[orderID] = o
+	return nil
+}

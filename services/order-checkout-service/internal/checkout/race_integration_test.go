@@ -109,11 +109,11 @@ type gatedPayments struct {
 	onClose func()
 }
 
-func (g *gatedPayments) CloseAttemptForCancel(ctx context.Context, attemptID string) error {
+func (g *gatedPayments) CloseAttemptForCancel(ctx context.Context, attemptID string, keepVND int64) error {
 	if g.onClose != nil {
 		g.onClose()
 	}
-	return g.fakePayments.CloseAttemptForCancel(ctx, attemptID)
+	return g.fakePayments.CloseAttemptForCancel(ctx, attemptID, keepVND)
 }
 
 func raceSetup(t *testing.T) (context.Context, *pgxpool.Pool, string) {

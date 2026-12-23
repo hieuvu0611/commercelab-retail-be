@@ -59,6 +59,7 @@ onPostgres('refund against a second copy of the service', () => {
     await first.openRmaRequest({ rmaId, orderId: 'O-001', reason: 'CHANGED_MIND', lines: [{ skuId, quantity: 1 }] });
     await first.receiveRma(rmaId, 'warehouse');
     await first.submitQcResult(rmaId, [{ skuId, passedQuantity: 1, failedQuantity: 0 }], 'quality');
+    await first.decideRefund(rmaId, { lines: [{ skuId, acceptedQuantity: 1 }], sellerFault: false }, 'support');
     await second.ensureHydrated();
     return rmaId;
   }

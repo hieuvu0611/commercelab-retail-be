@@ -42,7 +42,7 @@ func runRefundContract(t *testing.T, store Store, uniq func(string) string, even
 	t.Run("closing for a cancellation owes the captured amount once with its reason", func(t *testing.T) {
 		a := paid()
 		for i := 0; i < 3; i++ {
-			if _, _, err := store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled); err != nil {
+			if _, _, err := store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled, 0); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -58,9 +58,24 @@ func runRefundContract(t *testing.T, store Store, uniq func(string) string, even
 		}
 	})
 
+	t.Run("closing for a cancellation keeps an amount and skips money already reserved", func(t *testing.T) {
+		a := paid()
+		if _, err := store.(ReservationStore).ReserveRefund(ctx, a.OrderID, uniq("res"), 100000); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled, 30000); err != nil {
+			t.Fatal(err)
+		}
+		obs, _ := store.Obligations(ctx, a.OrderID)
+		sum, _ := store.Summary(ctx, a.OrderID)
+		if len(obs) != 1 || obs[0].AmountVND != 530000 || sum.RefundPending != 630000 {
+			t.Fatalf("obligations = %+v summary = %+v", obs, sum)
+		}
+	})
+
 	t.Run("a payout moves pending to refunded once and writes one event", func(t *testing.T) {
 		a := paid()
-		_, _, _ = store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled)
+		_, _, _ = store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled, 0)
 		for i := 0; i < 3; i++ {
 			o, sum, done, err := store.CompleteRefund(ctx, a.AttemptID, "SIM-RF-1")
 			if err != nil || done != (i == 0) || o.Status != ObligationDone || o.ProviderRef != "SIM-RF-1" || o.RefundedAt == nil ||
@@ -75,7 +90,7 @@ func runRefundContract(t *testing.T, store Store, uniq func(string) string, even
 			t.Fatalf("events = %s", got)
 		}
 		// Closing again after the payout owes nothing more.
-		if _, _, err := store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled); err != nil {
+		if _, _, err := store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled, 0); err != nil {
 			t.Fatal(err)
 		}
 		if sum, _ := store.Summary(ctx, a.OrderID); sum.RefundPending != 0 || sum.RefundedVND != 660000 {
@@ -85,7 +100,7 @@ func runRefundContract(t *testing.T, store Store, uniq func(string) string, even
 
 	t.Run("concurrent completions pay out once", func(t *testing.T) {
 		a := paid()
-		_, _, _ = store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled)
+		_, _, _ = store.CloseFor(ctx, a.AttemptID, ReasonOrderCancelled, 0)
 		var wg sync.WaitGroup
 		var firsts atomic.Int64
 		for i := 0; i < 20; i++ {

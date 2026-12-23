@@ -1,6 +1,7 @@
 package shipment
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
@@ -36,6 +37,9 @@ func NewCase(s Shipment, caseType, skuID string, quantity int64, reason string, 
 	id := "CASE-" + s.ShipmentID + "-" + caseType
 	if skuID != "" {
 		id += "-" + skuID
+	}
+	if caseType == CaseDeliveryFailed && s.DeliveryAttempts > 1 {
+		id += "-" + strconv.Itoa(s.DeliveryAttempts)
 	}
 	return Case{CaseID: id, Type: caseType, Status: CaseOpen, ShipmentID: s.ShipmentID, OrderID: s.OrderID, WarehouseID: s.WarehouseID,
 		SkuID: skuID, Quantity: quantity, Reason: reason, SkuBlocked: caseType == CasePickShortage, CreatedAt: now.UTC()}

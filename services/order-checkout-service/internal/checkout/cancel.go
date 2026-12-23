@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/ids"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
@@ -31,8 +32,24 @@ const (
 	// StopRequested: the parcel is being picked or packed; the warehouse must confirm the stop (SC06).
 	StopRequested StopResult = "STOP_REQUESTED"
 	// StopTooLate: the parcel was handed to the carrier or is beyond.
-	StopTooLate StopResult = "TOO_LATE"
+	StopTooLate  StopResult = "TOO_LATE"
+	StopReturned StopResult = "RETURNED"
 )
+
+const reasonCustomerRefused = "CUSTOMER_REFUSED"
+
+type StaffCancellation struct {
+	ActorID    string
+	ReasonCode string
+	Note       string
+}
+
+func (c StaffCancellation) reason() string {
+	if note := strings.TrimSpace(c.Note); note != "" {
+		return c.ReasonCode + ": " + note
+	}
+	return c.ReasonCode
+}
 
 // StopRequest names the order's parcel. The lines and warehouse let fulfillment block a parcel that does not
 // exist yet (its order.confirmed event is still on its way).
@@ -65,7 +82,10 @@ func (s *Service) Cancel(ctx context.Context, userID, orderID string) (orders.Or
 		if o.UserID != userID {
 			return orders.Order{}, orders.ErrNotFound
 		}
-		moved, err := s.cancel(ctx, o)
+		if o.PaymentMethod == PaymentMethodExchange {
+			return o, ErrNotCancellable
+		}
+		moved, err := s.cancel(ctx, o, nil)
 		if errors.Is(err, orders.ErrStaleState) && attempt < maxCancelRetries {
 			continue
 		}
@@ -73,10 +93,32 @@ func (s *Service) Cancel(ctx context.Context, userID, orderID string) (orders.Or
 	}
 }
 
+func (s *Service) CancelByStaff(ctx context.Context, orderID string, c StaffCancellation) (orders.Order, error) {
+	defer s.locks.lock(orderID)()
+	for attempt := 0; ; attempt++ {
+		o, err := s.Orders.Get(ctx, orderID)
+		if err != nil {
+			return orders.Order{}, err
+		}
+		moved, err := s.cancel(ctx, o, &c)
+		if errors.Is(err, orders.ErrStaleState) && attempt < maxCancelRetries {
+			continue
+		}
+		if err != nil || o.Status == string(saga.StateCancelled) {
+			return moved, err
+		}
+		if err := s.Orders.RecordStaffCancel(ctx, orderID, c.ActorID, c.reason()); err != nil {
+			return moved, err
+		}
+		moved.CancelledBy, moved.CancelReason = c.ActorID, c.reason()
+		return moved, nil
+	}
+}
+
 // maxCancelRetries bounds how often a cancel re-reads an order that changed under it.
 const maxCancelRetries = 3
 
-func (s *Service) cancel(ctx context.Context, o orders.Order) (orders.Order, error) {
+func (s *Service) cancel(ctx context.Context, o orders.Order, by *StaffCancellation) (orders.Order, error) {
 	if o.SettlingTo == string(saga.StateFailedClosed) {
 		finished, err := s.finishClaimed(ctx, o)
 		if err != nil {
@@ -88,16 +130,16 @@ func (s *Service) cancel(ctx context.Context, o orders.Order) (orders.Order, err
 	case saga.StateCancelled:
 		return s.repairRefund(ctx, o)
 	case saga.StateReserved, saga.StateUnknownHold:
-		return s.cancelHeld(ctx, o)
+		return s.cancelHeld(ctx, o, by)
 	case saga.StateConfirmed, saga.StateInFulfillment, saga.StateCancelRequested:
-		return s.cancelPaid(ctx, o)
+		return s.cancelPaid(ctx, o, by)
 	}
 	return o, ErrNotCancellable
 }
 
 // repairRefund finishes a cancellation whose refund amount was not stored (a crash between two writes).
 func (s *Service) repairRefund(ctx context.Context, o orders.Order) (orders.Order, error) {
-	if o.PaymentStatus != PayRefundPending || o.CapturedVND == 0 || o.RefundPendingVND == o.CapturedVND {
+	if o.PaymentStatus != PayRefundPending || o.CapturedVND == 0 || o.RefundPendingVND != 0 {
 		return o, nil
 	}
 	if err := s.Orders.RecordCapture(ctx, o.OrderID, o.CapturedVND, o.CapturedVND); err != nil {
@@ -109,7 +151,7 @@ func (s *Service) repairRefund(ctx context.Context, o orders.Order) (orders.Orde
 
 // cancelHeld handles an order that waits for its payment (cases 1 and 5). The payment service is asked first:
 // a capture or an unknown outcome whose callback was lost changes which case applies.
-func (s *Service) cancelHeld(ctx context.Context, o orders.Order) (orders.Order, error) {
+func (s *Service) cancelHeld(ctx context.Context, o orders.Order, by *StaffCancellation) (orders.Order, error) {
 	if o.SettlingTo == string(saga.StateCancelled) {
 		return s.cancelUnpaid(ctx, o)
 	}
@@ -123,7 +165,7 @@ func (s *Service) cancelHeld(ctx context.Context, o orders.Order) (orders.Order,
 			return o, err
 		}
 		if moved.Status != o.Status {
-			return s.cancel(ctx, moved)
+			return s.cancel(ctx, moved, by)
 		}
 		o = moved
 	}
@@ -143,7 +185,7 @@ func (s *Service) cancelUnpaid(ctx context.Context, o orders.Order) (orders.Orde
 	if err := s.claim(ctx, &o, "", saga.StateCancelled, o.FailureCode); err != nil {
 		return o, err
 	}
-	if err := s.Payments.CloseAttemptForCancel(ctx, ids.PaymentAttemptID(o.OrderID)); err != nil {
+	if err := s.Payments.CloseAttemptForCancel(ctx, ids.PaymentAttemptID(o.OrderID), 0); err != nil {
 		return o, err
 	}
 	if err := s.apply(ctx, o, res.Effects); err != nil {
@@ -157,14 +199,14 @@ func (s *Service) cancelUnpaid(ctx context.Context, o orders.Order) (orders.Orde
 	if found && state.CapturedVND > 0 {
 		payStatus, owed = PayRefundPending, state.CapturedVND
 	}
-	return s.storeCancelled(ctx, o, payStatus, owed)
+	return s.storeCancelled(ctx, o, payStatus, owed, owed)
 }
 
 // cancelPaid is cases 2, 3 and 4: fulfillment decides whether the parcel can still be stopped. Stopped: the
 // committed stock goes back and the captured money is owed to the customer; the voucher use stays consumed.
 // Being picked or packed: the order waits as CANCEL_REQUESTED for the warehouse's answer. Handed over: the
 // cancellation is refused, and a waiting one is rejected (SC06 branch B).
-func (s *Service) cancelPaid(ctx context.Context, o orders.Order) (orders.Order, error) {
+func (s *Service) cancelPaid(ctx context.Context, o orders.Order, by *StaffCancellation) (orders.Order, error) {
 	res, err := saga.Next(saga.State(o.Status), saga.CustomerCancelled{})
 	if err != nil {
 		return o, err
@@ -182,6 +224,10 @@ func (s *Service) cancelPaid(ctx context.Context, o orders.Order) (orders.Order,
 	}
 	switch result {
 	case StopStopped:
+	case StopReturned:
+		if by == nil {
+			return o, ErrHandedOver
+		}
 	case StopRequested:
 		return s.awaitStop(ctx, o)
 	case StopTooLate:
@@ -196,39 +242,47 @@ func (s *Service) cancelPaid(ctx context.Context, o orders.Order) (orders.Order,
 	default:
 		return o, dependency.Wrap(errors.New("fulfillment answered an unknown stop result"))
 	}
-	if hasEffect(res.Effects, saga.ReleaseCommittedStock) {
+	if result != StopReturned && hasEffect(res.Effects, saga.ReleaseCommittedStock) {
 		if err := s.Stock.ReleaseCommitted(ctx, o.OrderID); errors.Is(err, ErrStockHandedOver) {
 			return o, ErrHandedOver
 		} else if err != nil {
 			return o, err
 		}
 	}
-	if err := s.Payments.CloseAttemptForCancel(ctx, ids.PaymentAttemptID(o.OrderID)); err != nil {
+	if o.PaymentMethod == PaymentMethodExchange {
+		return s.storeCancelled(ctx, o, saga.PayUnpaid, 0, 0)
+	}
+	cashNotTaken := o.PaymentMethod == PaymentMethodCOD && o.CapturedVND == 0
+	captured := o.CapturedVND
+	if captured == 0 && !cashNotTaken {
+		captured = o.TotalPayableVND
+	}
+	var keep int64
+	if result == StopReturned && by.ReasonCode == reasonCustomerRefused {
+		keep = min(o.ShippingFeeVND, captured)
+	}
+	if err := s.Payments.CloseAttemptForCancel(ctx, ids.PaymentAttemptID(o.OrderID), keep); err != nil {
 		return o, err
 	}
-	if o.PaymentMethod == PaymentMethodCOD && o.CapturedVND == 0 {
-		return s.storeCancelled(ctx, o, PayCODCancelled, 0)
+	if cashNotTaken {
+		return s.storeCancelled(ctx, o, PayCODCancelled, 0, 0)
 	}
-	owed := o.CapturedVND
-	if owed == 0 {
-		owed = o.TotalPayableVND // a confirmed order captured exactly its total (P04)
-	}
-	return s.storeCancelled(ctx, o, res.PaymentStatus, owed)
+	return s.storeCancelled(ctx, o, res.PaymentStatus, captured, max(captured-keep-o.RefundedVND, 0))
 }
 
 // storeCancelled stores the CANCELLED state with its event (compare-and-set on the current state) and then the
 // amount owed back.
-func (s *Service) storeCancelled(ctx context.Context, o orders.Order, payStatus string, owedVND int64) (orders.Order, error) {
+func (s *Service) storeCancelled(ctx context.Context, o orders.Order, payStatus string, capturedVND, owedVND int64) (orders.Order, error) {
 	moved, err := s.Orders.Transition(ctx, o.OrderID, o.Status, string(saga.StateCancelled), payStatus, o.FailureCode,
 		s.orderCancelled(o, payStatus, owedVND))
 	if err != nil {
 		return o, err
 	}
 	if owedVND > 0 {
-		if err := s.Orders.RecordCapture(ctx, o.OrderID, owedVND, owedVND); err != nil {
+		if err := s.Orders.RecordCapture(ctx, o.OrderID, capturedVND, owedVND); err != nil {
 			return moved, err
 		}
-		moved.CapturedVND, moved.RefundPendingVND = owedVND, owedVND
+		moved.CapturedVND, moved.RefundPendingVND = capturedVND, owedVND
 	}
 	return moved, nil
 }
@@ -276,7 +330,7 @@ func (s *Service) settleCancel(ctx context.Context, orderID string) (bool, error
 	if o.Status != string(saga.StateCancelRequested) {
 		return false, nil
 	}
-	moved, err := s.cancelPaid(ctx, o)
+	moved, err := s.cancelPaid(ctx, o, nil)
 	if errors.Is(err, ErrHandedOver) || errors.Is(err, orders.ErrStaleState) {
 		err = nil // the rejection is stored, or another instance already settled it
 	}

@@ -94,7 +94,7 @@ func (f *fakePayments) AttemptState(context.Context, string) (checkout.PaymentSt
 
 func (f *fakePayments) CloseAttempt(context.Context, string) error { f.closes.Add(1); return nil }
 
-func (f *fakePayments) CloseAttemptForCancel(context.Context, string) error {
+func (f *fakePayments) CloseAttemptForCancel(context.Context, string, int64) error {
 	f.closes.Add(1)
 	return nil
 }

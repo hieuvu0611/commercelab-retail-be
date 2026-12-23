@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,7 @@ type shipmentView struct {
 	DeliveredAt        *time.Time `json:"deliveredAt,omitempty"`
 	ReturnWindowEndsAt *time.Time `json:"returnWindowEndsAt,omitempty"`
 	FailureReason      string     `json:"failureReason,omitempty"`
+	StopAllowed        bool       `json:"stopAllowed,omitempty"`
 	CreatedAt          time.Time  `json:"createdAt"`
 	UpdatedAt          time.Time  `json:"updatedAt"`
 }
@@ -66,6 +68,7 @@ var knownStatuses = map[shipment.Status]bool{
 	shipment.StatusPendingPick: true, shipment.StatusPicking: true, shipment.StatusPacked: true, shipment.StatusPickBlocked: true,
 	shipment.StatusHandedOver: true, shipment.StatusInTransit: true, shipment.StatusDelivered: true,
 	shipment.StatusDeliveryFailed: true, shipment.StatusPartiallyDelivered: true, shipment.StatusStoppedForCancel: true,
+	shipment.StatusReturnToSender: true, shipment.StatusReturnedToWarehouse: true,
 }
 
 func badParam(w http.ResponseWriter, r *http.Request, name, msg string) {
@@ -82,14 +85,27 @@ func registerStaffRoutes(mux *http.ServeMux, d Deps) {
 	staff := func(h http.HandlerFunc) http.Handler {
 		return auth.RequireAuth(auth.RequireRole("WAREHOUSE_STAFF", "WAREHOUSE_MGR")(h))
 	}
-	mux.Handle("GET /api/v1/admin/shipments", staff(listShipments(d)))
+	shipmentReader := func(h http.HandlerFunc) http.Handler {
+		return auth.RequireAuth(auth.RequireRole("WAREHOUSE_STAFF", "WAREHOUSE_MGR", "DELIVERY_COORD", "OPS_MGR")(h))
+	}
+	mux.Handle("GET /api/v1/admin/shipments", shipmentReader(listShipments(d)))
 	mux.Handle("GET /api/v1/shipments/internal", internalauth.Require(listShipments(d)))
 	registerInternalCaseRoutes(mux, d.Shipments)
+	registerReturnRoutes(mux, d)
 	mux.Handle("GET /api/v1/shipments/internal/orders/{orderId}", internalauth.Require(listOrderShipments(d)))
 	mux.Handle("GET /api/v1/admin/orders/{orderId}/shipments", auth.RequireAuth(auth.RequireRole("WAREHOUSE_STAFF", "WAREHOUSE_MGR", "DELIVERY_COORD", "OPS_MGR", "CSKH", "SUPPORT_AGENT", "SUPPORT_LEAD", "FINANCE", "FINANCE_MGR")(listOrderShipments(d))))
 	mux.Handle("GET /api/v1/admin/fulfillment-cases", auth.RequireAuth(auth.RequireRole("WAREHOUSE_STAFF", "WAREHOUSE_MGR", "DELIVERY_COORD")(listCases(d))))
-	mux.Handle("GET /api/v1/admin/shipments/{shipmentId}", staff(withShipment(d, nil, func(w http.ResponseWriter, r *http.Request, s shipment.Shipment) {
-		response.JSON(w, http.StatusOK, "Shipment", viewOf(s), nil)
+	mux.Handle("GET /api/v1/admin/shipments/{shipmentId}", shipmentReader(withShipment(d, deliveryCrossRoles, func(w http.ResponseWriter, r *http.Request, s shipment.Shipment) {
+		view := viewOf(s)
+		if s.Status == shipment.StatusPickBlocked && s.TotalParcels > 1 {
+			sent, err := siblingSent(r, d, s)
+			if err != nil {
+				writeStoreError(w, r, err)
+				return
+			}
+			view.StopAllowed = sent
+		}
+		response.JSON(w, http.StatusOK, "Shipment", view, nil)
 	})))
 	mux.Handle("POST /api/v1/admin/shipments/{shipmentId}/scan", staff(withShipment(d, nil, scanLine(d))))
 	mux.Handle("POST /api/v1/admin/shipments/{shipmentId}/pack", staff(withShipment(d, nil, packParcel(d))))
@@ -99,10 +115,11 @@ func registerStaffRoutes(mux *http.ServeMux, d Deps) {
 	deliverStaff := func(h http.HandlerFunc) http.Handler {
 		return auth.RequireAuth(auth.RequireRole("WAREHOUSE_STAFF", "WAREHOUSE_MGR", "DELIVERY_COORD", "OPS_MGR")(h))
 	}
-	deliverCrossRoles := []string{"DELIVERY_COORD", "OPS_MGR"}
-	mux.Handle("POST /api/v1/admin/shipments/{shipmentId}/deliver", deliverStaff(withShipment(d, deliverCrossRoles, markDeliveredStaff(d))))
-	mux.Handle("POST /api/v1/admin/shipments/{shipmentId}/delivery-failed", deliverStaff(withShipment(d, deliverCrossRoles, markDeliveryFailedStaff(d))))
+	mux.Handle("POST /api/v1/admin/shipments/{shipmentId}/deliver", deliverStaff(withShipment(d, deliveryCrossRoles, markDeliveredStaff(d))))
+	mux.Handle("POST /api/v1/admin/shipments/{shipmentId}/delivery-failed", deliverStaff(withShipment(d, deliveryCrossRoles, markDeliveryFailedStaff(d))))
 }
+
+var deliveryCrossRoles = []string{"DELIVERY_COORD", "OPS_MGR"}
 
 func listShipments(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +136,9 @@ func listShipments(d Deps) http.HandlerFunc {
 			f.Warehouses = claims.WarehouseScopes
 			for _, scope := range claims.WarehouseScopes {
 				f.AllWarehouses = f.AllWarehouses || scope == auth.AllWarehouses
+			}
+			if !hasScopedWarehouseRole(claims) {
+				f.AllWarehouses = f.AllWarehouses || slices.ContainsFunc(deliveryCrossRoles, claims.HasRole)
 			}
 		}
 		page, limit := 1, defaultPageSize
@@ -331,6 +351,10 @@ func writeStepError(w http.ResponseWriter, r *http.Request, err error) {
 		response.Error(w, r, http.StatusConflict, "NO_STOP_REQUEST", err.Error(), nil)
 	case errors.Is(err, shipment.ErrAlreadyHandedOver):
 		response.Error(w, r, http.StatusConflict, "HANDOVER_ALREADY_DONE", err.Error(), nil)
+	case errors.Is(err, shipment.ErrNotReturning):
+		response.Error(w, r, http.StatusConflict, "SHIPMENT_NOT_RETURNING", err.Error(), nil)
+	case errors.Is(err, shipment.ErrNotDispatched):
+		response.Error(w, r, http.StatusConflict, "SHIPMENT_NOT_DISPATCHED", err.Error(), nil)
 	case errors.Is(err, shipment.ErrPickIncomplete):
 		response.Error(w, r, http.StatusConflict, "PICK_INCOMPLETE", err.Error(), nil)
 	default:
@@ -375,6 +399,10 @@ func markDeliveredStaff(d Deps) func(http.ResponseWriter, *http.Request, shipmen
 			writeStepError(w, r, err)
 			return
 		}
+		if next.Version == s.Version {
+			response.JSON(w, http.StatusOK, "Shipment unchanged", viewOf(s), nil)
+			return
+		}
 		opts := changeOptions(next, d, 0)
 		if err := d.Shipments.SaveWith(r.Context(), next, s.Version, opts); err != nil {
 			writeStoreError(w, r, err)
@@ -394,7 +422,7 @@ func markDeliveryFailedStaff(d Deps) func(http.ResponseWriter, *http.Request, sh
 		if !request.DecodeJSON(w, r, &req) {
 			return
 		}
-		if s.Status == shipment.StatusDeliveryFailed || s.Status == shipment.StatusReturnToSender {
+		if s.Status == shipment.StatusDeliveryFailed || s.Status == shipment.StatusReturnToSender || s.Status == shipment.StatusReturnedToWarehouse {
 			response.JSON(w, http.StatusOK, "Shipment delivery failure already recorded", viewOf(s), nil)
 			return
 		}
@@ -412,6 +440,10 @@ func markDeliveryFailedStaff(d Deps) func(http.ResponseWriter, *http.Request, sh
 		}
 		if err != nil {
 			writeStepError(w, r, err)
+			return
+		}
+		if next.Version == s.Version {
+			response.JSON(w, http.StatusOK, "Shipment unchanged", viewOf(s), nil)
 			return
 		}
 		opts := changeOptions(next, d, 0)

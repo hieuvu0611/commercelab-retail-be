@@ -52,7 +52,7 @@ type Store interface {
 	// Close ends the attempt because its order is closed (see the package-level Close). It is idempotent.
 	Close(ctx context.Context, attemptID string) (Attempt, Change, error)
 	// CloseFor is Close with the reason captured money is owed back (ReasonOrderCancelled for a cancellation).
-	CloseFor(ctx context.Context, attemptID, reason string) (Attempt, Change, error)
+	CloseFor(ctx context.Context, attemptID, reason string, keepVND int64) (Attempt, Change, error)
 	// PendingRefunds lists obligations that still have to be paid out, oldest first.
 	PendingRefunds(ctx context.Context, limit int) ([]Obligation, error)
 	// CompleteRefund records that the provider paid the obligation of attemptID (providerRef identifies the

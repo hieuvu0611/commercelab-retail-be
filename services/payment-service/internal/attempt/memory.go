@@ -185,19 +185,22 @@ func (s *MemoryStore) hasObligation(orderID, attemptID string) bool {
 }
 
 func (s *MemoryStore) Close(ctx context.Context, attemptID string) (Attempt, Change, error) {
-	return s.CloseFor(ctx, attemptID, ReasonLateCapture)
+	return s.CloseFor(ctx, attemptID, ReasonLateCapture, 0)
 }
 
-func (s *MemoryStore) CloseFor(_ context.Context, attemptID, reason string) (Attempt, Change, error) {
+func (s *MemoryStore) CloseFor(_ context.Context, attemptID, reason string, keepVND int64) (Attempt, Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.byID[attemptID]
 	if !ok {
 		return Attempt{}, Change{}, ErrNotFound
 	}
-	next, ch, err := CloseFor(cur, s.now(), reason)
+	next, ch, err := CloseFor(cur, s.now(), reason, keepVND)
 	if err != nil {
 		return cur, Change{}, err
+	}
+	if sum, ok := s.summaries[cur.OrderID]; ok {
+		ch = ch.withoutAlreadyRefunded(*sum)
 	}
 	if !ch.Replay {
 		s.store(cur, next, ch)

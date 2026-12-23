@@ -103,6 +103,11 @@ type Change struct {
 	RefundReason string
 }
 
+func (c Change) withoutAlreadyRefunded(sum Summary) Change {
+	c.LateRefundVND = max(c.LateRefundVND-sum.RefundedVND-sum.RefundPending, 0)
+	return c
+}
+
 // Apply applies a reported outcome. amountVND is used for CAPTURED only. It never reopens a closed attempt:
 // a capture after the window is CAPTURED_LATE and creates a refund obligation, not a confirmation.
 func Apply(a Attempt, o Outcome, amountVND int64, now time.Time) (Attempt, Change, error) {
@@ -216,11 +221,14 @@ func capture(a Attempt, status string, amountVND int64, now time.Time) Attempt {
 // holds no money becomes EXPIRED_30M, so a capture that still arrives is CAPTURED_LATE and refunded. An attempt
 // that already captured money is CAPTURED_LATE with the whole amount owed back. Finished attempts are a replay.
 func Close(a Attempt, now time.Time) (Attempt, Change, error) {
-	return CloseFor(a, now, ReasonLateCapture)
+	return CloseFor(a, now, ReasonLateCapture, 0)
 }
 
 // CloseFor is Close with the reason the captured money (if any) is owed back.
-func CloseFor(a Attempt, now time.Time, reason string) (Attempt, Change, error) {
+func CloseFor(a Attempt, now time.Time, reason string, keepVND int64) (Attempt, Change, error) {
+	if (a.Status == StatusCaptured || a.Status == StatusCODPending) && (keepVND < 0 || keepVND > a.CapturedAmountVND) {
+		return a, Change{}, ErrInvalidOutcome
+	}
 	switch a.Status {
 	case StatusProcessing, StatusUnknown:
 		a.Status, a.OutcomeAt = StatusExpired30m, &now
@@ -233,7 +241,7 @@ func CloseFor(a Attempt, now time.Time, reason string) (Attempt, Change, error) 
 		return a, Change{}, nil
 	case StatusCaptured:
 		a.Status = StatusCapturedLate
-		return a, Change{LateRefundVND: a.CapturedAmountVND, RefundReason: reason}, nil
+		return a, Change{LateRefundVND: a.CapturedAmountVND - keepVND, RefundReason: reason}, nil
 	case StatusCOLLECTED:
 		return a, Change{}, ErrCODAlreadyCollected
 	case StatusCapturedLate, StatusFailed, StatusExpired30m, StatusCODCancelled:

@@ -10,6 +10,7 @@ import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-cas
 import { StuckRefundSweeper } from './modules/exception-cases/stuck-refund.sweeper';
 import { DatabaseModule } from './database/database.module';
 import { PaymentClient } from './modules/returns-rma/payment.client';
+import { OrderClient } from './modules/returns-rma/order.client';
 import { AuditLogsService } from './modules/audit-logs/audit-logs.service';
 import { ManagementMetricsService } from './modules/metrics/management-metrics.service';
 import { ClickhouseAnalyticsService } from './modules/analytics/clickhouse-analytics.service';
@@ -32,6 +33,7 @@ import { MonitoringModule } from './modules/monitoring/monitoring.module';
     FulfillmentCaseClient,
     StuckRefundSweeper,
     PaymentClient,
+    OrderClient,
     AuditLogsService,
     ManagementMetricsService,
     ClickhouseAnalyticsService,

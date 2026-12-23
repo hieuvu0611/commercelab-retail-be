@@ -1,11 +1,13 @@
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -38,6 +40,7 @@ export const VALID_REASONS = [
 class ReturnRequestFields {
   @IsOptional()
   @IsString()
+  @MaxLength(58)
   rmaId?: string;
 
   @IsOptional()
@@ -72,4 +75,60 @@ export class CreateOrderReturnRequestDto extends ReturnRequestFields {
   @IsOptional()
   @IsString()
   orderId?: string;
+}
+
+export class DecisionLineDto {
+  @IsString()
+  @IsNotEmpty()
+  skuId: string;
+
+  @IsInt()
+  @Min(0)
+  acceptedQuantity: number;
+}
+
+export class RefundDecisionDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => DecisionLineDto)
+  lines: DecisionLineDto[];
+
+  @IsBoolean()
+  sellerFault: boolean;
+
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class ExchangeLineDto {
+  @IsString()
+  @IsNotEmpty()
+  skuId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  replacementSkuId: string;
+}
+
+export class ExchangeRequestDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => ExchangeLineDto)
+  lines: ExchangeLineDto[];
+
+  @IsBoolean()
+  sellerFault: boolean;
+}
+
+export class UndeliveredRefundDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(56)
+  shipmentId: string;
+
+  @IsBoolean()
+  sellerFault: boolean;
 }

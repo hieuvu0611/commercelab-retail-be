@@ -101,7 +101,7 @@ func TestPostgresCancellingAtTheMomentOfPaymentOwesTheMoneyBack(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			if _, _, err := r.store.CloseFor(r.ctx, a.AttemptID, ReasonOrderCancelled); err != nil {
+			if _, _, err := r.store.CloseFor(r.ctx, a.AttemptID, ReasonOrderCancelled, 0); err != nil {
 				t.Error(err)
 			}
 		}()

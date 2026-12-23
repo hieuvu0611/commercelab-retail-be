@@ -10,8 +10,12 @@ import {
 import { CreateReturnRequestDto } from './create-return.dto';
 import { DatabaseService } from '../../database/database.service';
 import { PaymentClient } from './payment.client';
+import { ExchangeRefused, OrderClient, ParcelDetail } from './order.client';
 import { MakerCheckerPolicyService } from '../../common/guards/maker-checker.guard';
 import { resolveInternalServiceToken } from '../../common/guards/jwt-auth.guard';
+import { PoolClient } from 'pg';
+import { priceDecision } from './refund-math';
+import { lockOrder, refreshCeilings, reserveCeiling } from './return-ceiling';
 
 export interface OrderLineCeiling {
   orderId: string;
@@ -19,9 +23,9 @@ export interface OrderLineCeiling {
   customerId?: string;
   warehouseId?: string;
   deliveredQty: number;
-  returnedAcceptedQty: number;
-  returnOpenQty: number;
   allocatedUnitPaidVnd: number;
+  lineQuantity?: number;
+  lineNetVnd?: number;
   shippingFeeVnd: number;
   deliveredAt: string;
 }
@@ -33,6 +37,9 @@ export interface ReturnCaseLine {
   receivedQuantity: number;
   qcPassedQuantity: number;
   qcFailedQuantity: number;
+  acceptedQuantity: number;
+  lineQuantity: number;
+  lineNetVnd: number;
   allocatedUnitPaidVnd: number;
 }
 
@@ -64,13 +71,38 @@ export interface ReturnCaseRecord {
   linkedOrderId?: string;
   customerNote?: string;
   rejectionNote: string;
+  sellerFault: boolean;
+  decidedBy?: string;
+  decidedAt?: string;
+  orderUnits: number;
+  orderShippingFeeVnd: number;
   createdAt: string;
   updatedAt: string;
   timeline: Array<{
+    status?: string;
     at: string;
     actor: string;
     note: string;
   }>;
+}
+
+export interface RefundDecision {
+  lines: Array<{ skuId: string; acceptedQuantity: number }>;
+  sellerFault: boolean;
+  note?: string;
+}
+
+export interface ExchangeRequest {
+  lines: Array<{ skuId: string; replacementSkuId: string }>;
+  sellerFault: boolean;
+}
+
+const EXCHANGE_PAYMENT_METHOD = 'EXCHANGE';
+const UNDELIVERED_REASON = 'UNDELIVERED';
+const WITH_CARRIER = ['HANDED_OVER', 'IN_TRANSIT', 'DELIVERY_FAILED', 'RETURN_TO_SENDER'];
+
+interface QueryRunner {
+  query(text: string, params?: unknown[]): Promise<{ rows: Record<string, any>[] }>;
 }
 
 const DEFAULT_RETURN_WAREHOUSE = 'WH-HCM-01';
@@ -82,12 +114,12 @@ export class ReturnsRmaService implements OnModuleInit {
   private readonly orderedQuantities = new Map<string, number>();
   private readonly returnCases = new Map<string, ReturnCaseRecord>();
   private readonly openRequests = new Map<string, Promise<unknown>>();
-  private hydrated = false;
 
   constructor(
     private readonly db: DatabaseService,
     private readonly paymentClient: PaymentClient,
     private readonly makerChecker: MakerCheckerPolicyService,
+    private readonly orderClient: OrderClient = new OrderClient(),
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -104,42 +136,45 @@ export class ReturnsRmaService implements OnModuleInit {
   }
 
   async ensureHydrated(): Promise<void> {
-    if (this.hydrated || !this.dbReady()) return;
-    this.hydrated = true;
-
+    if (!this.dbReady()) return;
     for (const record of await this.loadCases()) {
-      if (!this.returnCases.has(record.returnId)) this.returnCases.set(record.returnId, record);
+      this.returnCases.set(record.returnId, record);
     }
   }
 
   private async reload(returnId: string): Promise<void> {
     if (!this.dbReady()) return;
-    for (const record of await this.loadCases(returnId)) {
+    for (const record of await this.loadCases({ returnId })) {
       this.returnCases.set(record.returnId, record);
     }
   }
 
-  private async loadCases(returnId?: string): Promise<ReturnCaseRecord[]> {
-    const reqRes = await this.db.query(
+  private async loadCases(
+    filter: { returnId?: string; orderId?: string } = {},
+    runner: QueryRunner = this.db,
+  ): Promise<ReturnCaseRecord[]> {
+    const column = filter.returnId ? 'rma_id' : filter.orderId ? 'order_id' : '';
+    const reqRes = await runner.query(
       `SELECT rma_id, order_id, customer_id, warehouse_id, reason, status,
               refundable_amount_vnd, shipping_refund_vnd, is_exchange, linked_order_id, notes,
-              customer_note, created_at, updated_at
+              customer_note, created_at, updated_at, seller_fault, decided_by, decided_at,
+              order_units, order_shipping_fee_vnd
        FROM support.rma_requests
-       ${returnId ? 'WHERE rma_id = $1' : ''}
+       ${column ? `WHERE ${column} = $1` : ''}
        ORDER BY created_at DESC`,
-      returnId ? [returnId] : [],
+      column ? [filter.returnId ?? filter.orderId] : [],
     );
     if (!reqRes.rows || reqRes.rows.length === 0) return [];
 
     const rmaIds = reqRes.rows.map((r: any) => String(r.rma_id));
-    const itemRes = await this.db.query(
+    const itemRes = await runner.query(
       `SELECT rma_id, sku_id, sku_name, quantity, unit_paid_vnd, qc_status,
-              received_qty, qc_passed_qty, qc_failed_qty
+              received_qty, qc_passed_qty, qc_failed_qty, accepted_qty, line_quantity, line_net_vnd
        FROM support.rma_items
        WHERE rma_id = ANY($1)`,
       [rmaIds],
     );
-    const tlRes = await this.db.query(
+    const tlRes = await runner.query(
       `SELECT rma_id, status, actor, note, created_at
        FROM support.rma_timeline
        WHERE rma_id = ANY($1)
@@ -163,16 +198,20 @@ export class ReturnsRmaService implements OnModuleInit {
         receivedQuantity: receivedQty,
         qcPassedQuantity: qcPassedQty,
         qcFailedQuantity: qcFailedQty,
+        acceptedQuantity: Number(row.accepted_qty ?? 0),
+        lineQuantity: Number(row.line_quantity ?? 0),
+        lineNetVnd: Number(row.line_net_vnd ?? 0),
         allocatedUnitPaidVnd: Number(row.unit_paid_vnd),
       });
       itemsByRma.set(rmaId, list);
     }
 
-    const tlByRma = new Map<string, Array<{ at: string; actor: string; note: string }>>();
+    const tlByRma = new Map<string, ReturnCaseRecord['timeline']>();
     for (const row of tlRes.rows || []) {
       const rmaId = String(row.rma_id);
       const list = tlByRma.get(rmaId) || [];
       list.push({
+        status: String(row.status || ''),
         at: new Date(row.created_at).toISOString(),
         actor: String(row.actor),
         note: String(row.note || ''),
@@ -206,6 +245,11 @@ export class ReturnsRmaService implements OnModuleInit {
         ...(row.linked_order_id ? { linkedOrderId: String(row.linked_order_id) } : {}),
         ...(row.customer_note ? { customerNote: String(row.customer_note) } : {}),
         rejectionNote: String(row.notes || ''),
+        sellerFault: Boolean(row.seller_fault),
+        ...(row.decided_by ? { decidedBy: String(row.decided_by) } : {}),
+        ...(row.decided_at ? { decidedAt: new Date(row.decided_at).toISOString() } : {}),
+        orderUnits: Number(row.order_units ?? 0),
+        orderShippingFeeVnd: Number(row.order_shipping_fee_vnd ?? 0),
         createdAt: new Date(row.created_at).toISOString(),
         updatedAt: new Date(row.updated_at).toISOString(),
         timeline: tlByRma.get(rmaId) || [],
@@ -249,10 +293,13 @@ export class ReturnsRmaService implements OnModuleInit {
         shippingFeeVnd?: number;
         totalPayableVnd?: number;
         payment?: { capturedAmountVnd?: number };
+        paymentMethod?: string;
         items?: Array<{
           skuId?: string;
           skuName?: string;
           quantity?: number;
+          unitPriceVnd?: number;
+          lineDiscountVnd?: number;
           allocatedUnitPaidVnd?: number;
         }>;
       };
@@ -274,6 +321,9 @@ export class ReturnsRmaService implements OnModuleInit {
     const orderOwner = orderData.customerId || orderData.userId || callerCustomerId;
     if (callerCustomerId && orderOwner !== callerCustomerId) {
       throw new ForbiddenException('The order belongs to a different customer');
+    }
+    if (orderData.paymentMethod === EXCHANGE_PAYMENT_METHOD) {
+      throw new ConflictException('A replacement order cannot be returned; contact support');
     }
 
     const ordered = new Map(orderData.items.map((item) => [item.skuId, item]));
@@ -303,25 +353,16 @@ export class ReturnsRmaService implements OnModuleInit {
           customerId: orderOwner,
           warehouseId: parcel.warehouseId,
           deliveredQty: item.deliveredQuantity,
-          returnedAcceptedQty: 0,
-          returnOpenQty: 0,
           allocatedUnitPaidVnd: Number(orderLine.allocatedUnitPaidVnd ?? 0),
+          ...(orderLine.unitPriceVnd !== undefined && orderLine.quantity
+            ? {
+                lineQuantity: orderLine.quantity,
+                lineNetVnd: orderLine.unitPriceVnd * orderLine.quantity - (orderLine.lineDiscountVnd ?? 0),
+              }
+            : {}),
           shippingFeeVnd: Number(orderData.shippingFeeVnd ?? 0),
           deliveredAt: parcel.deliveredAt,
         });
-      }
-    }
-
-    for (const existing of this.returnCases.values()) {
-      if (existing.orderId !== orderId || ['REJECTED', 'QC_FAILED'].includes(existing.status)) continue;
-      for (const item of existing.items) {
-        const ceiling = activeCeilings.get(this.ceilingKey(orderId, item.skuId, existing.warehouseId));
-        if (!ceiling) continue;
-        if (existing.status === 'REFUNDED') {
-          ceiling.returnedAcceptedQty += item.qcPassedQuantity ?? item.quantity;
-        } else {
-          ceiling.returnOpenQty += item.quantity;
-        }
       }
     }
 
@@ -428,7 +469,7 @@ export class ReturnsRmaService implements OnModuleInit {
       for (const warehouse of candidates) {
         const ceiling = this.getCeiling(dto.orderId, line.skuId, warehouse);
         const withinWindow = ceiling && (usesLiveShipments || Date.now() - Date.parse(ceiling.deliveredAt) <= SEVEN_DAYS_MS);
-        if (!ceiling || !withinWindow || line.quantity > ceiling.deliveredQty - ceiling.returnedAcceptedQty - ceiling.returnOpenQty) {
+        if (!ceiling || !withinWindow || line.quantity > ceiling.deliveredQty - this.heldQuantity(dto.orderId, line.skuId, warehouse)) {
           candidates.delete(warehouse);
         }
       }
@@ -450,31 +491,17 @@ export class ReturnsRmaService implements OnModuleInit {
         receivedQuantity: 0,
         qcPassedQuantity: 0,
         qcFailedQuantity: 0,
+        acceptedQuantity: 0,
+        lineQuantity: ceiling.lineQuantity ?? 0,
+        lineNetVnd: ceiling.lineNetVnd ?? 0,
         allocatedUnitPaidVnd: ceiling.allocatedUnitPaidVnd,
       });
     }
 
-    const orderedQuantity = this.orderedQuantities.get(dto.orderId)
+    const orderUnits = this.orderedQuantities.get(dto.orderId)
       ?? orderCeilings.reduce((total, ceiling) => total + ceiling.deliveredQty, 0);
-    const isFullOrderReturn = items.reduce((total, item) => total + item.quantity, 0) === orderedQuantity;
+    const orderShippingFeeVnd = this.getCeiling(dto.orderId, dto.lines[0].skuId, warehouseId)?.shippingFeeVnd ?? 0;
 
-    // 4. Tính toán phí vận chuyển hoàn (P09 vs P11)
-    const isSellerError = [
-      'WRONG_ITEM',
-      'DAMAGED',
-      'DEFECTIVE',
-      'NOT_AS_DESCRIBED',
-      'SELLER_FAULT',
-    ].includes(dto.reason);
-
-    let shippingRefundVnd = 0;
-    // P11: Lỗi do cửa hàng và trả toàn bộ đơn hàng -> hoàn lại cả phí ship (30.000đ)
-    if (isSellerError && isFullOrderReturn) {
-      const firstCeiling = this.getCeiling(dto.orderId, dto.lines[0].skuId, warehouseId);
-      shippingRefundVnd = firstCeiling?.shippingFeeVnd || 0;
-    }
-
-    const totalRefundableVnd = goodsRefundVnd + shippingRefundVnd;
     const nowIso = new Date().toISOString();
 
     const record: ReturnCaseRecord = {
@@ -485,12 +512,15 @@ export class ReturnsRmaService implements OnModuleInit {
       status: 'REQUESTED',
       reason: dto.reason,
       items,
-      refundableAmountVnd: totalRefundableVnd,
-      shippingRefundVnd,
+      refundableAmountVnd: goodsRefundVnd,
+      shippingRefundVnd: 0,
+      sellerFault: false,
+      orderUnits,
+      orderShippingFeeVnd,
       refund: {
-        amountVnd: totalRefundableVnd,
+        amountVnd: goodsRefundVnd,
         goodsVnd: goodsRefundVnd,
-        shippingVnd: shippingRefundVnd,
+        shippingVnd: 0,
         status: 'PENDING',
       },
       isExchange: Boolean(dto.isExchange),
@@ -502,19 +532,45 @@ export class ReturnsRmaService implements OnModuleInit {
         {
           at: nowIso,
           actor: customerId,
-          note: `Khách hàng mở yêu cầu trả hàng (${dto.reason}): ${items.map((i) => `${i.quantity}x ${i.skuId}`).join(', ')}. Dự kiến hoàn: ${totalRefundableVnd.toLocaleString('vi-VN')} đ`,
+          note: `Khách hàng mở yêu cầu trả hàng (${dto.reason}): ${items.map((i) => `${i.quantity}x ${i.skuId}`).join(', ')}. Dự kiến hoàn: ${goodsRefundVnd.toLocaleString('vi-VN')} đ`,
         },
       ],
     };
 
-    await this.persistRma(record, record.timeline[0]);
-    for (const item of record.items) {
-      const ceiling = this.getCeiling(record.orderId, item.skuId, warehouseId)!;
-      ceiling.returnOpenQty += item.quantity;
-    }
-    this.returnCases.set(rmaId, record);
+    const stored = await this.insertRma(record);
+    this.returnCases.set(rmaId, stored);
 
-    return record;
+    return stored;
+  }
+
+  private heldQuantity(orderId: string, skuId: string, warehouseId: string): number {
+    return this.listReturns({ orderId, warehouseId })
+      .filter((record) => record.status !== 'REJECTED' && record.reason !== UNDELIVERED_REASON)
+      .flatMap((record) => record.items.map((item) => ({ item, refunded: record.status === 'REFUNDED' })))
+      .filter(({ item }) => item.skuId === skuId)
+      .reduce((total, { item, refunded }) => total + (refunded ? item.acceptedQuantity : item.quantity), 0);
+  }
+
+  private async insertRma(record: ReturnCaseRecord): Promise<ReturnCaseRecord> {
+    if (!this.dbReady()) return record;
+    return this.db.transaction(async (client) => {
+      await lockOrder(client, record.orderId);
+      const [existing] = await this.loadCases({ returnId: record.returnId }, client);
+      if (existing) return existing;
+      for (const item of record.items) {
+        await reserveCeiling(client, {
+          orderId: record.orderId,
+          skuId: item.skuId,
+          warehouseId: record.warehouseId,
+          quantity: item.quantity,
+          deliveredQty: this.getCeiling(record.orderId, item.skuId, record.warehouseId)!.deliveredQty,
+          unitPaidVnd: item.allocatedUnitPaidVnd,
+        });
+      }
+      await this.writeRma(client, record, record.timeline[0]);
+      await refreshCeilings(client, record.orderId);
+      return record;
+    });
   }
 
   private async persistRma(
@@ -524,86 +580,114 @@ export class ReturnsRmaService implements OnModuleInit {
   ): Promise<void> {
     if (!this.dbReady()) return;
     await this.db.transaction(async (client) => {
-      const result = await client.query(
-        `INSERT INTO support.rma_requests (
-          rma_id, order_id, customer_id, warehouse_id, reason, status,
-          refundable_amount_vnd, shipping_refund_vnd, is_exchange, linked_order_id, notes, customer_note, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-        ON CONFLICT (rma_id) DO UPDATE SET
-          status = EXCLUDED.status,
-          refundable_amount_vnd = EXCLUDED.refundable_amount_vnd,
-          shipping_refund_vnd = EXCLUDED.shipping_refund_vnd,
-          is_exchange = EXCLUDED.is_exchange,
-          linked_order_id = EXCLUDED.linked_order_id,
-          notes = EXCLUDED.notes,
-          customer_note = COALESCE(EXCLUDED.customer_note, support.rma_requests.customer_note),
-          updated_at = EXCLUDED.updated_at
-        WHERE $15::text IS NULL OR (
-          support.rma_requests.status = $15
-          AND support.rma_requests.linked_order_id IS NULL
-        )`,
+      await lockOrder(client, record.orderId);
+      await this.writeRma(client, record, timelineEntry, expectedStatus);
+      await refreshCeilings(client, record.orderId);
+    });
+  }
+
+  private async writeRma(
+    client: PoolClient,
+    record: ReturnCaseRecord,
+    timelineEntry?: { status?: string; actor: string; note: string; at: string },
+    expectedStatus?: ReturnCaseRecord['status'],
+    expectedDecided = Boolean(record.decidedAt),
+  ): Promise<void> {
+    const result = await client.query(
+      `INSERT INTO support.rma_requests (
+        rma_id, order_id, customer_id, warehouse_id, reason, status,
+        refundable_amount_vnd, shipping_refund_vnd, is_exchange, linked_order_id, notes, customer_note, created_at, updated_at,
+        seller_fault, decided_by, decided_at, order_units, order_shipping_fee_vnd
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $17, $18, $19, $20, $21)
+      ON CONFLICT (rma_id) DO UPDATE SET
+        status = EXCLUDED.status,
+        refundable_amount_vnd = EXCLUDED.refundable_amount_vnd,
+        shipping_refund_vnd = EXCLUDED.shipping_refund_vnd,
+        is_exchange = EXCLUDED.is_exchange,
+        linked_order_id = EXCLUDED.linked_order_id,
+        notes = EXCLUDED.notes,
+        customer_note = COALESCE(EXCLUDED.customer_note, support.rma_requests.customer_note),
+        updated_at = EXCLUDED.updated_at,
+        seller_fault = EXCLUDED.seller_fault,
+        decided_by = EXCLUDED.decided_by,
+        decided_at = EXCLUDED.decided_at
+      WHERE $15::text IS NULL OR (
+        support.rma_requests.status = $15
+        AND support.rma_requests.linked_order_id IS NULL
+        AND (support.rma_requests.decided_at IS NOT NULL) = $16
+      )`,
+      [
+        record.returnId,
+        record.orderId,
+        record.customerId,
+        record.warehouseId,
+        record.reason,
+        record.status,
+        record.refundableAmountVnd,
+        record.shippingRefundVnd,
+        record.isExchange,
+        record.linkedOrderId || null,
+        record.rejectionNote || null,
+        record.customerNote || null,
+        record.createdAt,
+        record.updatedAt,
+        expectedStatus ?? null,
+        expectedDecided,
+        record.sellerFault,
+        record.decidedBy ?? null,
+        record.decidedAt ?? null,
+        record.orderUnits,
+        record.orderShippingFeeVnd,
+      ],
+    );
+    if (expectedStatus && result.rowCount !== 1) {
+      throw new ConflictException('The return status changed before the operation could be saved');
+    }
+
+    for (const item of record.items) {
+      const qcStatus =
+        item.qcPassedQuantity > 0 ? 'PASS' : item.qcFailedQuantity > 0 ? 'FAIL' : 'PENDING';
+      await client.query(
+        `INSERT INTO support.rma_items (
+          rma_id, sku_id, sku_name, quantity, unit_paid_vnd, qc_status, received_qty, qc_passed_qty, qc_failed_qty,
+          accepted_qty, line_quantity, line_net_vnd
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        ON CONFLICT (rma_id, sku_id) DO UPDATE SET
+          qc_status = EXCLUDED.qc_status,
+          received_qty = EXCLUDED.received_qty,
+          qc_passed_qty = EXCLUDED.qc_passed_qty,
+          qc_failed_qty = EXCLUDED.qc_failed_qty,
+          accepted_qty = EXCLUDED.accepted_qty`,
         [
           record.returnId,
-          record.orderId,
-          record.customerId,
-          record.warehouseId,
-          record.reason,
-          record.status,
-          record.refundableAmountVnd,
-          record.shippingRefundVnd,
-          record.isExchange,
-          record.linkedOrderId || null,
-          record.rejectionNote || null,
-          record.customerNote || null,
-          record.createdAt,
-          record.updatedAt,
-          expectedStatus ?? null,
+          item.skuId,
+          item.skuName,
+          item.quantity,
+          item.allocatedUnitPaidVnd,
+          qcStatus,
+          item.receivedQuantity,
+          item.qcPassedQuantity,
+          item.qcFailedQuantity,
+          item.acceptedQuantity,
+          item.lineQuantity,
+          item.lineNetVnd,
         ],
       );
-      if (expectedStatus && result.rowCount !== 1) {
-        throw new ConflictException('The return status changed before the operation could be saved');
-      }
+    }
 
-      for (const item of record.items) {
-        const qcStatus =
-          item.qcPassedQuantity > 0 ? 'PASS' : item.qcFailedQuantity > 0 ? 'FAIL' : 'PENDING';
-        await client.query(
-          `INSERT INTO support.rma_items (
-            rma_id, sku_id, sku_name, quantity, unit_paid_vnd, qc_status, received_qty, qc_passed_qty, qc_failed_qty
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-          ON CONFLICT (rma_id, sku_id) DO UPDATE SET
-            qc_status = EXCLUDED.qc_status,
-            received_qty = EXCLUDED.received_qty,
-            qc_passed_qty = EXCLUDED.qc_passed_qty,
-            qc_failed_qty = EXCLUDED.qc_failed_qty`,
-          [
-            record.returnId,
-            item.skuId,
-            item.skuName,
-            item.quantity,
-            item.allocatedUnitPaidVnd,
-            qcStatus,
-            item.receivedQuantity,
-            item.qcPassedQuantity,
-            item.qcFailedQuantity,
-          ],
-        );
-      }
-
-      if (timelineEntry) {
-        await client.query(
-          `INSERT INTO support.rma_timeline (rma_id, status, actor, note, created_at)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [
-            record.returnId,
-            timelineEntry.status || record.status,
-            timelineEntry.actor,
-            timelineEntry.note,
-            timelineEntry.at,
-          ],
-        );
-      }
-    });
+    if (timelineEntry) {
+      await client.query(
+        `INSERT INTO support.rma_timeline (rma_id, status, actor, note, created_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          record.returnId,
+          timelineEntry.status || record.status,
+          timelineEntry.actor,
+          timelineEntry.note,
+          timelineEntry.at,
+        ],
+      );
+    }
   }
 
   getReturn(returnId: string): ReturnCaseRecord {
@@ -813,8 +897,6 @@ export class ReturnsRmaService implements OnModuleInit {
 
     let totalPassed = 0;
     let totalFailed = 0;
-    let totalQty = 0;
-    let passedGoodsRefundVnd = 0;
 
     for (const item of record.items) {
       const res = bySku.get(item.skuId)!;
@@ -822,21 +904,7 @@ export class ReturnsRmaService implements OnModuleInit {
       item.qcFailedQuantity = res.failedQuantity;
       totalPassed += res.passedQuantity;
       totalFailed += res.failedQuantity;
-      totalQty += item.quantity;
-      passedGoodsRefundVnd += res.passedQuantity * item.allocatedUnitPaidVnd;
     }
-
-    const effectiveShippingRefund =
-      totalPassed === totalQty && record.shippingRefundVnd > 0 ? record.shippingRefundVnd : 0;
-    const totalRefundable = passedGoodsRefundVnd + effectiveShippingRefund;
-    record.shippingRefundVnd = effectiveShippingRefund;
-    record.refundableAmountVnd = totalRefundable;
-    record.refund = {
-      amountVnd: totalRefundable,
-      goodsVnd: passedGoodsRefundVnd,
-      shippingVnd: effectiveShippingRefund,
-      status: 'PENDING',
-    };
 
     const nowIso = new Date().toISOString();
     record.updatedAt = nowIso;
@@ -846,7 +914,7 @@ export class ReturnsRmaService implements OnModuleInit {
       record.timeline.push({
         at: nowIso,
         actor,
-        note: `Hoàn tất thẩm định QC: ${totalPassed} sản phẩm ĐẠT chuẩn (trả về bán tiếp), ${totalFailed} sản phẩm LỖI/HỎNG (cách ly tiêu hủy). Giá trị hoàn theo QC: ${totalRefundable.toLocaleString('vi-VN')} đ.`,
+        note: `QC complete: ${totalPassed} units can be resold, ${totalFailed} units failed. Waiting for the refund decision.`,
       });
     } else {
       record.status = 'QC_FAILED';
@@ -857,17 +925,99 @@ export class ReturnsRmaService implements OnModuleInit {
       });
     }
 
-    await this.persistTransition(record, 'RECEIVED');
-    if (record.status === 'QC_FAILED') {
-      for (const item of record.items) {
-        const ceiling = this.getCeiling(record.orderId, item.skuId, record.warehouseId);
-        if (ceiling) {
-          ceiling.returnOpenQty = Math.max(0, ceiling.returnOpenQty - item.quantity);
-        }
-      }
+    return this.persistTransition(record, 'RECEIVED');
+  }
+
+  async decideRefund(returnId: string, decision: RefundDecision, actor: string): Promise<ReturnCaseRecord> {
+    await this.releaseCancelledExchange(returnId);
+    const current = this.getReturn(returnId);
+    this.assertDecidable(current);
+    const accepted = this.acceptedBySku(current, decision);
+
+    if (!this.dbReady()) {
+      const next = this.withDecision(current, this.listReturns({ orderId: current.orderId }), accepted, decision, actor);
+      this.returnCases.set(returnId, next);
+      return next;
     }
 
-    return record;
+    const next = await this.db.transaction(async (client) => {
+      await lockOrder(client, current.orderId);
+      const stored = await client.query(
+        'SELECT status, decided_at, linked_order_id FROM support.rma_requests WHERE rma_id = $1 FOR UPDATE',
+        [returnId],
+      );
+      const row = stored.rows[0];
+      if (row?.status !== current.status || row.decided_at || row.linked_order_id) {
+        throw new ConflictException('The return changed before the decision could be saved');
+      }
+      const others = await this.loadCases({ orderId: current.orderId }, client);
+      const decided = this.withDecision(current, others, accepted, decision, actor);
+      await this.writeRma(client, decided, decided.timeline[decided.timeline.length - 1], current.status, false);
+      await refreshCeilings(client, current.orderId);
+      return decided;
+    });
+    this.returnCases.set(returnId, next);
+    return next;
+  }
+
+  private assertDecidable(record: ReturnCaseRecord): void {
+    this.assertNotExchanged(record);
+    if (record.decidedAt) {
+      throw new ConflictException('The refund decision for this return is already final');
+    }
+    if (!['QC_PASSED', 'QC_FAILED'].includes(record.status)) {
+      throw new ConflictException(`A refund decision needs a completed inspection (current status: ${record.status})`);
+    }
+  }
+
+  private acceptedBySku(record: ReturnCaseRecord, decision: RefundDecision): Map<string, number> {
+    const accepted = new Map(decision.lines.map((line) => [line.skuId, line.acceptedQuantity]));
+    if (
+      accepted.size !== decision.lines.length ||
+      accepted.size !== record.items.length ||
+      record.items.some((item) => !accepted.has(item.skuId))
+    ) {
+      throw new BadRequestException('List every returned SKU exactly once');
+    }
+    for (const item of record.items) {
+      const units = accepted.get(item.skuId)!;
+      if (!Number.isSafeInteger(units) || units < 0 || units > item.receivedQuantity) {
+        throw new BadRequestException(`Accepted quantity for ${item.skuId} must be between 0 and ${item.receivedQuantity}`);
+      }
+      if (!decision.sellerFault && units > item.qcPassedQuantity) {
+        throw new BadRequestException('Accept more than the passed units only when the seller was at fault');
+      }
+    }
+    return accepted;
+  }
+
+  private withDecision(
+    current: ReturnCaseRecord,
+    orderReturns: ReturnCaseRecord[],
+    accepted: ReadonlyMap<string, number>,
+    decision: RefundDecision,
+    actor: string,
+  ): ReturnCaseRecord {
+    const { goodsVnd, shippingVnd, units } = priceDecision(current, orderReturns, accepted, decision.sellerFault);
+    const amountVnd = goodsVnd + shippingVnd;
+    const note = decision.note?.trim() ?? '';
+    const next = this.withStatus(
+      current,
+      units === 0 ? 'REJECTED' : current.status,
+      actor,
+      units === 0
+        ? `No units accepted. ${note}`.trim()
+        : `Refund decision: ${units} units accepted, ${amountVnd.toLocaleString('en-US')} VND.${note ? ` ${note}` : ''}`,
+    );
+    next.items = next.items.map((item) => ({ ...item, acceptedQuantity: accepted.get(item.skuId)! }));
+    next.sellerFault = decision.sellerFault;
+    next.decidedBy = actor;
+    next.decidedAt = next.updatedAt;
+    next.refundableAmountVnd = amountVnd;
+    next.shippingRefundVnd = shippingVnd;
+    next.refund = { amountVnd, goodsVnd, shippingVnd, status: 'PENDING' };
+    if (units === 0) next.rejectionNote = note || 'No units accepted after inspection';
+    return next;
   }
 
   private async persistTransition(
@@ -896,6 +1046,9 @@ export class ReturnsRmaService implements OnModuleInit {
       throw new ConflictException('A refund is being paid for this return, so it can no longer be rejected');
     }
     this.assertNotExchanged(current);
+    if (current.decidedAt) {
+      throw new ConflictException('A refund decision was already made, so this return can no longer be rejected');
+    }
 
     const record = structuredClone(current);
     const nowIso = new Date().toISOString();
@@ -907,17 +1060,7 @@ export class ReturnsRmaService implements OnModuleInit {
       actor,
       note: `Từ chối yêu cầu: ${note}. Đã giải phóng hạn mức trả hàng I07.`,
     });
-    await this.persistTransition(record, current.status);
-
-    // Nhả lại returnOpenQty
-    for (const item of record.items) {
-      const ceiling = this.getCeiling(record.orderId, item.skuId, record.warehouseId);
-      if (ceiling) {
-        ceiling.returnOpenQty = Math.max(0, ceiling.returnOpenQty - item.quantity);
-      }
-    }
-
-    return record;
+    return this.persistTransition(record, current.status);
   }
 
   private assertNotExchanged(record: ReturnCaseRecord): void {
@@ -942,26 +1085,19 @@ export class ReturnsRmaService implements OnModuleInit {
       throw new ConflictException('Hồ sơ trả hàng này đã được hoàn tiền');
     }
 
-    if (!['QC_PASSED', 'REFUND_PENDING'].includes(record.status)) {
+    if (!['QC_PASSED', 'QC_FAILED', 'REFUND_PENDING'].includes(record.status)) {
       throw new ConflictException(
         `Chỉ có thể hoàn tiền sau khi hoàn tất QC đạt chuẩn (trạng thái hiện tại: ${record.status})`,
       );
     }
     this.assertNotExchanged(record);
-
-    const totalPassed = record.items.reduce((sum, item) => sum + item.qcPassedQuantity, 0);
-    const totalReturned = record.items.reduce((sum, item) => sum + item.quantity, 0);
-    if (totalPassed <= 0) {
-      throw new ConflictException('Không có sản phẩm nào đạt QC để thực hiện hoàn tiền');
+    if (!record.decidedAt) {
+      throw new ConflictException('A refund decision is required before this return can be paid');
     }
 
-    const goodsVnd = record.items.reduce(
-      (sum, item) => sum + item.qcPassedQuantity * item.allocatedUnitPaidVnd,
-      0,
-    );
-    const shippingVnd =
-      totalPassed === totalReturned && record.shippingRefundVnd > 0 ? record.shippingRefundVnd : 0;
-    const amountVnd = goodsVnd + shippingVnd;
+    const amountVnd = record.refundableAmountVnd;
+    const shippingVnd = record.shippingRefundVnd;
+    const goodsVnd = amountVnd - shippingVnd;
     if (amountVnd <= 0) {
       throw new ConflictException('Số tiền hoàn hợp lệ sau QC phải lớn hơn 0');
     }
@@ -979,14 +1115,12 @@ export class ReturnsRmaService implements OnModuleInit {
       }
     }
 
-    const pending = structuredClone(record);
-    pending.shippingRefundVnd = shippingVnd;
-    pending.refundableAmountVnd = amountVnd;
-    const claimedNow = pending.status === 'QC_PASSED';
+    const inspectedStatus = record.status;
+    const claimedNow = inspectedStatus !== 'REFUND_PENDING';
     if (claimedNow) {
       await this.persistTransition(
-        this.withStatus(pending, 'REFUND_PENDING', actor, `Refund of ${amountVnd.toLocaleString('en-US')} VND started.`),
-        'QC_PASSED',
+        this.withStatus(record, 'REFUND_PENDING', actor, `Refund of ${amountVnd.toLocaleString('en-US')} VND started.`),
+        inspectedStatus,
       );
     }
     const claimed = this.getReturn(returnId);
@@ -997,7 +1131,7 @@ export class ReturnsRmaService implements OnModuleInit {
     } catch (error) {
       if (claimedNow && error instanceof ConflictException) {
         await this.persistTransition(
-          this.withStatus(claimed, 'QC_PASSED', actor, 'The refund could not be reserved, so it was not started.'),
+          this.withStatus(claimed, inspectedStatus, actor, 'The refund could not be reserved, so it was not started.'),
           'REFUND_PENDING',
         );
       }
@@ -1013,20 +1147,8 @@ export class ReturnsRmaService implements OnModuleInit {
       actor,
       `Hoàn tất chi trả hoàn tiền ${amountVnd.toLocaleString('vi-VN')} đ cho khách hàng (I03/SC08).`,
     );
-    refunded.shippingRefundVnd = shippingVnd;
-    refunded.refundableAmountVnd = amountVnd;
     refunded.refund = { amountVnd, goodsVnd, shippingVnd, status: 'COMPLETED' };
-    await this.persistTransition(refunded, 'REFUND_PENDING');
-
-    for (const item of refunded.items) {
-      const ceiling = this.getCeiling(refunded.orderId, item.skuId, refunded.warehouseId);
-      if (ceiling) {
-        ceiling.returnedAcceptedQty += item.qcPassedQuantity;
-        ceiling.returnOpenQty = Math.max(0, ceiling.returnOpenQty - item.quantity);
-      }
-    }
-
-    return refunded;
+    return this.persistTransition(refunded, 'REFUND_PENDING');
   }
 
   private withStatus(
@@ -1061,40 +1183,299 @@ export class ReturnsRmaService implements OnModuleInit {
     });
   }
 
-  /**
-   * Link a replacement order after warehouse receipt and QC pass.
-   */
-  async createLinkedExchangeOrder(
+  async exchangeReturn(returnId: string, request: ExchangeRequest, actor: string): Promise<ReturnCaseRecord> {
+    await this.releaseCancelledExchange(returnId);
+    const current = this.getReturn(returnId);
+    const claim = `CLAIM-${returnId}`;
+    if (current.linkedOrderId && current.linkedOrderId !== claim) this.assertNotExchanged(current);
+    if (current.decidedAt || !['QC_PASSED', 'QC_FAILED'].includes(current.status)) {
+      throw new ConflictException('Only an inspected return without a refund decision can be exchanged');
+    }
+    const lines = this.exchangeLines(current, request);
+    await this.claimExchange(current, claim);
+
+    const attempt = 1 + this.getReturn(returnId).timeline.filter((entry) =>
+      entry.status === 'EXCHANGE_FAILED' || entry.status === 'EXCHANGE_RELEASED').length;
+    let orderId: string;
+    try {
+      ({ orderId } = await this.orderClient.createExchange({
+        returnId,
+        originalOrderId: current.orderId,
+        warehouseId: current.warehouseId,
+        attempt,
+        items: lines,
+      }));
+    } catch (error) {
+      if (!(error instanceof ExchangeRefused)) throw error;
+      await this.clearExchangeClaim(returnId, actor, error.message);
+      throw new ConflictException(error.message);
+    }
+    return this.completeExchange(returnId, orderId, lines, actor);
+  }
+
+  private exchangeLines(record: ReturnCaseRecord, request: ExchangeRequest) {
+    const eligible = record.items
+      .map((item) => ({ item, units: request.sellerFault ? item.receivedQuantity : item.qcPassedQuantity }))
+      .filter(({ units }) => units > 0);
+    const chosen = new Map(request.lines.map((line) => [line.skuId, line.replacementSkuId?.trim()]));
+    if (
+      eligible.length === 0 ||
+      chosen.size !== request.lines.length ||
+      chosen.size !== eligible.length ||
+      eligible.some(({ item }) => !chosen.get(item.skuId))
+    ) {
+      throw new BadRequestException('Name a replacement SKU for every eligible line, once each');
+    }
+    return eligible.map(({ item, units }) => ({
+      skuId: chosen.get(item.skuId)!,
+      replacesSkuId: item.skuId,
+      quantity: units,
+    }));
+  }
+
+  private async claimExchange(current: ReturnCaseRecord, claim: string): Promise<void> {
+    if (this.dbReady()) {
+      const result = await this.db.query(
+        `UPDATE support.rma_requests SET linked_order_id = 'CLAIM-' || rma_id, is_exchange = TRUE, updated_at = NOW()
+         WHERE rma_id = $1 AND status IN ('QC_PASSED', 'QC_FAILED') AND decided_at IS NULL
+           AND (linked_order_id IS NULL OR linked_order_id = 'CLAIM-' || rma_id)`,
+        [current.returnId],
+      );
+      if (result.rowCount !== 1) {
+        throw new ConflictException('The return changed before the exchange could start');
+      }
+    }
+    this.returnCases.set(current.returnId, { ...current, isExchange: true, linkedOrderId: claim });
+  }
+
+  private async clearExchangeClaim(returnId: string, actor: string, reason: string): Promise<void> {
+    const { linkedOrderId: _claim, ...record } = this.getReturn(returnId);
+    const entry = { status: 'EXCHANGE_FAILED', at: new Date().toISOString(), actor, note: `Exchange refused: ${reason}` };
+    if (this.dbReady()) {
+      await this.db.transaction(async (client) => {
+        await client.query(
+          `UPDATE support.rma_requests SET linked_order_id = NULL, is_exchange = FALSE, updated_at = NOW()
+           WHERE rma_id = $1 AND linked_order_id = 'CLAIM-' || rma_id`,
+          [returnId],
+        );
+        await this.writeTimeline(client, returnId, entry);
+      });
+    }
+    this.returnCases.set(returnId, { ...record, isExchange: false, timeline: [...record.timeline, entry] });
+  }
+
+  private async completeExchange(
     returnId: string,
-    replacementSkuId?: string,
-    actor = 'support-agent',
+    orderId: string,
+    lines: Array<{ replacesSkuId: string; quantity: number }>,
+    actor: string,
   ): Promise<ReturnCaseRecord> {
+    const record = this.getReturn(returnId);
+    const at = new Date().toISOString();
+    const entry = { status: record.status, at, actor, note: `Linked exchange order ${orderId}.` };
+    const accepted = new Map(lines.map((line) => [line.replacesSkuId, line.quantity]));
+    const next: ReturnCaseRecord = {
+      ...record,
+      linkedOrderId: orderId,
+      isExchange: true,
+      decidedBy: actor,
+      decidedAt: at,
+      updatedAt: at,
+      refundableAmountVnd: 0,
+      shippingRefundVnd: 0,
+      refund: null,
+      items: record.items.map((item) => ({ ...item, acceptedQuantity: accepted.get(item.skuId) ?? 0 })),
+      timeline: [...record.timeline, entry],
+    };
+    if (this.dbReady()) {
+      await this.db.transaction(async (client) => {
+        const result = await client.query(
+          `UPDATE support.rma_requests SET linked_order_id = $2, refundable_amount_vnd = 0, shipping_refund_vnd = 0,
+             decided_by = $3, decided_at = NOW(), updated_at = NOW()
+           WHERE rma_id = $1 AND linked_order_id = 'CLAIM-' || rma_id`,
+          [returnId, orderId, actor],
+        );
+        if (result.rowCount !== 1) {
+          const stored = await client.query('SELECT linked_order_id FROM support.rma_requests WHERE rma_id = $1', [
+            returnId,
+          ]);
+          if (stored.rows[0]?.linked_order_id !== orderId) {
+            throw new ConflictException(`The return changed; replacement order ${orderId} could not be linked`);
+          }
+          return;
+        }
+        for (const item of next.items) {
+          await client.query('UPDATE support.rma_items SET accepted_qty = $3 WHERE rma_id = $1 AND sku_id = $2', [
+            returnId,
+            item.skuId,
+            item.acceptedQuantity,
+          ]);
+        }
+        await this.writeTimeline(client, returnId, entry);
+      });
+    }
+    this.returnCases.set(returnId, next);
+    return next;
+  }
+
+  async releaseCancelledExchange(returnId: string): Promise<void> {
     await this.reload(returnId);
     const current = this.getReturn(returnId);
-    if (current.status !== 'QC_PASSED') {
-      throw new ConflictException('The return must pass warehouse QC before an exchange can be linked');
+    const orderId = current.linkedOrderId;
+    if (!orderId || orderId === `CLAIM-${returnId}` || !current.decidedAt) return;
+    const order = await this.orderClient.getOrder(orderId);
+    if (order?.status !== 'CANCELLED') return;
+
+    const { linkedOrderId: _order, decidedAt: _at, decidedBy: _by, ...record } = current;
+    const at = new Date().toISOString();
+    const entry = {
+      status: 'EXCHANGE_RELEASED',
+      at,
+      actor: 'system',
+      note: `Replacement order ${orderId} was cancelled.`,
+    };
+    if (this.dbReady()) {
+      await this.db.transaction(async (client) => {
+        const result = await client.query(
+          `UPDATE support.rma_requests SET linked_order_id = NULL, is_exchange = FALSE, decided_by = NULL,
+             decided_at = NULL, updated_at = NOW()
+           WHERE rma_id = $1 AND linked_order_id = $2`,
+          [returnId, orderId],
+        );
+        if (result.rowCount !== 1) return;
+        await client.query('UPDATE support.rma_items SET accepted_qty = 0 WHERE rma_id = $1', [returnId]);
+        await this.writeTimeline(client, returnId, entry);
+      });
     }
-
-    if (current.linkedOrderId) {
-      throw new ConflictException(`This return is already linked to exchange order ${current.linkedOrderId}`);
-    }
-    const record = structuredClone(current);
-
-    const linkedOrderId = `O-EXCH-${record.returnId}`;
-    const nowIso = new Date().toISOString();
-
-    record.isExchange = true;
-    record.linkedOrderId = linkedOrderId;
-    record.updatedAt = nowIso;
-
-    const targetSku = replacementSkuId || record.items[0]?.skuId || 'SKU-EXCHANGE';
-    record.timeline.push({
-      at: nowIso,
-      actor,
-      note: `Linked exchange order ${linkedOrderId} for replacement SKU ${targetSku} (B06).`,
+    this.returnCases.set(returnId, {
+      ...record,
+      isExchange: false,
+      updatedAt: at,
+      items: record.items.map((item) => ({ ...item, acceptedQuantity: 0 })),
+      timeline: [...record.timeline, entry],
     });
+  }
 
-    return this.persistTransition(record, 'QC_PASSED');
+  private async writeTimeline(
+    client: PoolClient,
+    returnId: string,
+    entry: { status: string; actor: string; note: string; at: string },
+  ): Promise<void> {
+    await client.query(
+      `INSERT INTO support.rma_timeline (rma_id, status, actor, note, created_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [returnId, entry.status, entry.actor, entry.note, entry.at],
+    );
+  }
+
+  async openUndeliveredRefund(
+    orderId: string,
+    shipmentId: string,
+    sellerFault: boolean,
+    actor: string,
+  ): Promise<ReturnCaseRecord> {
+    await this.ensureHydrated();
+    const returnId = `RET-UND-${shipmentId}`;
+    const existing = this.returnCases.get(returnId);
+    if (existing && existing.orderId === orderId) return existing;
+
+    const order = await this.orderClient.getOrder(orderId);
+    if (!order) throw new NotFoundException(`Order ${orderId} was not found`);
+    if (order.status === 'CANCELLED') throw new ConflictException('The order is cancelled and refunded as a whole');
+    if (order.paymentMethod === 'COD') {
+      throw new ConflictException('Cash on delivery: no money was taken for undelivered units');
+    }
+    if (order.paymentMethod === EXCHANGE_PAYMENT_METHOD) {
+      throw new ConflictException('A replacement order has nothing to refund');
+    }
+    const parcels = await this.orderClient.listParcels(orderId);
+    const parcel = this.undeliveredParcel(parcels, shipmentId);
+    const draft = this.undeliveredRecord(returnId, order, parcel, actor);
+    const accepted = new Map(draft.items.map((item) => [item.skuId, item.quantity]));
+    const decide = (others: ReturnCaseRecord[]) =>
+      this.withDecision(draft, others, accepted, { lines: [], sellerFault }, actor);
+
+    if (!this.dbReady()) {
+      const created = decide(this.listReturns({ orderId }));
+      this.returnCases.set(returnId, created);
+      return created;
+    }
+    const created = await this.db.transaction(async (client) => {
+      await lockOrder(client, orderId);
+      const others = await this.loadCases({ orderId }, client);
+      const stored = others.find((other) => other.returnId === returnId);
+      if (stored) return stored;
+      const decided = decide(others);
+      await this.writeRma(client, decided, decided.timeline[decided.timeline.length - 1]);
+      await refreshCeilings(client, orderId);
+      return decided;
+    });
+    this.returnCases.set(returnId, created);
+    return created;
+  }
+
+  private undeliveredParcel(parcels: ParcelDetail[], shipmentId: string): ParcelDetail {
+    const parcel = parcels.find((candidate) => candidate.shipmentId === shipmentId);
+    if (!parcel) throw new NotFoundException(`Shipment ${shipmentId} was not found for this order`);
+    if (!['RETURNED_TO_WAREHOUSE', 'STOPPED_FOR_CANCEL'].includes(parcel.status)) {
+      throw new ConflictException('Only a returned or stopped parcel can be refunded');
+    }
+    const delivered = parcels.some((candidate) => candidate.items.some((item) => item.deliveredQuantity > 0));
+    const onItsWay = parcels.some(
+      (candidate) => candidate.shipmentId !== shipmentId && WITH_CARRIER.includes(candidate.status),
+    );
+    if (!delivered && !onItsWay) {
+      throw new ConflictException('Nothing of this order was or will be delivered. Cancel the order instead');
+    }
+    return parcel;
+  }
+
+  private undeliveredRecord(
+    returnId: string,
+    order: NonNullable<Awaited<ReturnType<OrderClient['getOrder']>>>,
+    parcel: ParcelDetail,
+    actor: string,
+  ): ReturnCaseRecord {
+    const items: ReturnCaseLine[] = parcel.items.flatMap((line) => {
+      const ordered = order.items.find((item) => item.skuId === line.skuId);
+      const units = line.quantity - line.deliveredQuantity;
+      if (!ordered || units <= 0) return [];
+      const lineNetVnd = ordered.unitPriceVnd * ordered.quantity - ordered.lineDiscountVnd;
+      return [{
+        skuId: line.skuId,
+        skuName: ordered.skuName || line.skuId,
+        quantity: units,
+        receivedQuantity: units,
+        qcPassedQuantity: units,
+        qcFailedQuantity: 0,
+        acceptedQuantity: units,
+        lineQuantity: ordered.quantity,
+        lineNetVnd,
+        allocatedUnitPaidVnd: Math.floor(lineNetVnd / ordered.quantity),
+      }];
+    });
+    if (items.length === 0) throw new ConflictException('This parcel has no undelivered units');
+    const at = new Date().toISOString();
+    return {
+      returnId,
+      orderId: order.orderId,
+      customerId: order.customerId,
+      warehouseId: parcel.warehouseId,
+      status: 'QC_PASSED',
+      reason: UNDELIVERED_REASON,
+      items,
+      refundableAmountVnd: 0,
+      shippingRefundVnd: 0,
+      refund: null,
+      isExchange: false,
+      rejectionNote: '',
+      sellerFault: false,
+      orderUnits: order.items.reduce((total, item) => total + item.quantity, 0),
+      orderShippingFeeVnd: order.shippingFeeVnd,
+      createdAt: at,
+      updatedAt: at,
+      timeline: [{ at, actor, note: `Refund of undelivered units of shipment ${parcel.shipmentId}.` }],
+    };
   }
 
   /**
