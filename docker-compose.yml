@@ -478,6 +478,7 @@ services:
       ORDER_SERVICE_URL: http://order-checkout-service:8083
       IAM_SERVICE_URL: http://iam-auth-service:8087
       BACKOFFICE_SERVICE_URL: http://backoffice-support-service:8088
+      INVENTORY_SERVICE_URL: "http://inventory-warehouse-service:8082"
       DATABASE_URL_NOTIFICATIONS: postgres://notify_svc_user:notify_secret@postgres:5432/commerce_lab?sslmode=disable&search_path=notifications
       MIGRATE_ON_START: "true"
     ports:

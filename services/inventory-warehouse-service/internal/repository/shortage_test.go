@@ -53,7 +53,10 @@ func bucket(t *testing.T, repo *InventoryRepository) domain.StockItem {
 func casesOf(repo *InventoryRepository) []events.DomainEvent { return repo.PendingEvents() }
 
 func decide(repo *InventoryRepository, adjustmentID, action string) error {
-	_, err := repo.DecideStockAdjustment(context.Background(), adjustmentID, "manager", []string{"OPS_MGR"}, action, "")
+	first, err := repo.DecideStockAdjustment(context.Background(), adjustmentID, "manager", []string{"OPS_MGR"}, action, "")
+	if errors.Is(err, domain.ErrSecondApproverRequired) || (err == nil && first.Status == "PENDING_APPROVAL") {
+		_, err = repo.DecideStockAdjustment(context.Background(), adjustmentID, "finance-manager", []string{"FINANCE_MGR"}, action, "")
+	}
 	return err
 }
 

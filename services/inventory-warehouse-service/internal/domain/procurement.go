@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -235,11 +237,43 @@ type StockAdjustment struct {
 	DecidedAt      *time.Time `json:"decidedAt,omitempty"`
 	Reason         string     `json:"reason"`
 	CreatedAt      time.Time  `json:"createdAt"`
+
+	FirstCheckerID   string `json:"firstCheckerId,omitempty"`
+	FirstCheckerRole string `json:"firstCheckerRole,omitempty"`
+}
+
+var (
+	ErrSecondApproverRequired = errors.New("a different person must give the second approval")
+	ErrJointApprovalRole      = errors.New("a large adjustment needs one operations manager and one finance manager")
+)
+
+func (adj StockAdjustment) MarshalJSON() ([]byte, error) {
+	type fields StockAdjustment
+	return json.Marshal(struct {
+		fields
+		RequiresJointApproval bool `json:"requiresJointApproval"`
+	}{fields(adj), RequiresJointApproval(adj)})
+}
+
+func RequiresJointApproval(adj StockAdjustment) bool {
+	return max(adj.DiffQty, -adj.DiffQty) > AdjustmentMaxQtyWarehouseMgr ||
+		max(adj.DiffAmountVND, -adj.DiffAmountVND) > AdjustmentMaxAmountWarehouseMgr
+}
+
+func JointApprovalRole(adj StockAdjustment, approverID string, approverRoles []string) (string, error) {
+	if approverID == adj.FirstCheckerID {
+		return "", ErrSecondApproverRequired
+	}
+	for _, role := range []string{"OPS_MGR", "FINANCE_MGR"} {
+		if role != adj.FirstCheckerRole && slices.Contains(approverRoles, role) {
+			return role, nil
+		}
+	}
+	return "", ErrJointApprovalRole
 }
 
 // CanApproveAdjustment verifies P10 maker != checker and threshold authority:
 // Up to 5 units or 2,000,000 VND: WAREHOUSE_MGR, SUPPLY_CHAIN_MGR, ADMIN.
-// Beyond that: SUPPLY_CHAIN_MGR, FINANCE_MGR, ADMIN.
 func CanApproveAdjustment(adj StockAdjustment, approverID string, approverRoles []string) error {
 	if approverID == "" {
 		return errors.New("approver ID is required")
@@ -252,36 +286,20 @@ func CanApproveAdjustment(adj StockAdjustment, approverID string, approverRoles 
 	}
 
 	hasRole := func(target string) bool {
-		for _, r := range approverRoles {
-			if r == target {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(approverRoles, target)
 	}
 
-	isAdmin := hasRole("ADMIN")
-	isSupplyChain := hasRole("SUPPLY_CHAIN_MGR") || hasRole("OPS_MGR") || hasRole("FINANCE_MGR")
-	isWarehouseMgr := hasRole("WAREHOUSE_MGR")
-
-	absQty := adj.DiffQty
-	if absQty < 0 {
-		absQty = -absQty
-	}
-	absAmount := adj.DiffAmountVND
-	if absAmount < 0 {
-		absAmount = -absAmount
-	}
-
-	if absQty <= AdjustmentMaxQtyWarehouseMgr && absAmount <= AdjustmentMaxAmountWarehouseMgr {
-		if isAdmin || isSupplyChain || isWarehouseMgr {
+	if RequiresJointApproval(adj) {
+		if hasRole("OPS_MGR") || hasRole("FINANCE_MGR") {
 			return nil
 		}
-		return errors.New("adjustment requires at least WAREHOUSE_MGR approval")
+		return ErrJointApprovalRole
 	}
 
-	if isAdmin || isSupplyChain {
-		return nil
+	for _, role := range []string{"ADMIN", "SUPPLY_CHAIN_MGR", "OPS_MGR", "FINANCE_MGR", "WAREHOUSE_MGR"} {
+		if hasRole(role) {
+			return nil
+		}
 	}
-	return errors.New("adjustment exceeding 5 units or 2,000,000 VND requires Supply Chain or Finance Manager approval")
+	return errors.New("adjustment requires at least WAREHOUSE_MGR approval")
 }

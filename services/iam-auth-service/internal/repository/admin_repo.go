@@ -131,14 +131,19 @@ func (r *AdminRepository) CreateStaff(ctx context.Context, in CreateStaffInput) 
 	if err != nil {
 		return User{}, err
 	}
-	role, scope := legacyColumns(in.Grants)
-	u := User{ID: id, Email: NormalizeEmail(in.Email), Name: in.FullName, PasswordHash: hash, Role: role, WarehouseScope: scope, IsActive: true, Grants: in.Grants}
+	u := User{ID: id, Email: NormalizeEmail(in.Email), Name: in.FullName, PasswordHash: hash, IsActive: true}
 
 	tx, err := r.users.pool.Begin(ctx)
 	if err != nil {
 		return User{}, dependency.Wrap(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	applied, pending, err := r.decideGrants(ctx, tx, in.ActorID, u.ID, nil, in.Grants, in.Reason)
+	if err != nil {
+		return User{}, err
+	}
+	u.Grants = applied
+	u.Role, u.WarehouseScope = legacyColumns(applied)
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO users (id, email, full_name, password_hash, role, warehouse_scope, is_active)
 		VALUES ($1, $2, $3, $4, $5, $6, TRUE)
@@ -149,14 +154,23 @@ func (r *AdminRepository) CreateStaff(ctx context.Context, in CreateStaffInput) 
 		}
 		return User{}, dependency.Wrap(err)
 	}
-	if err := insertGrants(ctx, tx, u.ID, in.Grants); err != nil {
+	if err := insertGrants(ctx, tx, u.ID, applied); err != nil {
 		return User{}, err
 	}
-	if err := r.audit(ctx, tx, "ADMIN_USER_CREATED", in.ActorID, u.ID, in.Reason, map[string]any{"grants": grantNames(in.Grants)}); err != nil {
+	if err := r.audit(ctx, tx, "ADMIN_USER_CREATED", in.ActorID, u.ID, in.Reason, map[string]any{"grants": grantNames(applied)}); err != nil {
 		return User{}, err
+	}
+	var requestID string
+	if len(pending) > 0 {
+		if requestID, err = insertGrantRequest(ctx, tx, in.ActorID, u.ID, pending, in.Reason); err != nil {
+			return User{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return User{}, dependency.Wrap(err)
+	}
+	if requestID != "" {
+		return u, &PendingApprovalError{RequestID: requestID}
 	}
 	return u, nil
 }
@@ -184,27 +198,55 @@ func (r *AdminRepository) SetRoles(ctx context.Context, actorID, targetID string
 	if err != nil {
 		return User{}, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM user_roles WHERE user_id = $1`, targetID); err != nil {
-		return User{}, dependency.Wrap(err)
-	}
-	if err := insertGrants(ctx, tx, targetID, grants); err != nil {
+	if err := closePendingRequests(ctx, tx, targetID); err != nil {
 		return User{}, err
 	}
-	role, scope := legacyColumns(grants)
-	if _, err := tx.Exec(ctx, `UPDATE users SET role = $2, warehouse_scope = $3 WHERE id = $1`, targetID, role, scope); err != nil {
-		return User{}, dependency.Wrap(err)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, targetID, r.now().UTC()); err != nil {
-		return User{}, dependency.Wrap(err)
-	}
-	if err := r.audit(ctx, tx, "ADMIN_ROLES_CHANGED", actorID, targetID, reason,
-		map[string]any{"before": grantNames(before), "after": grantNames(grants)}); err != nil {
+	applied, pending, err := r.decideGrants(ctx, tx, actorID, targetID, before, grants, reason)
+	if err != nil {
 		return User{}, err
+	}
+	if err := r.applyGrants(ctx, tx, actorID, targetID, applied, reason); err != nil {
+		return User{}, err
+	}
+	var requestID string
+	if len(pending) > 0 {
+		if requestID, err = insertGrantRequest(ctx, tx, actorID, targetID, pending, reason); err != nil {
+			return User{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return User{}, dependency.Wrap(err)
 	}
-	return r.users.FindByID(ctx, targetID)
+	u, err := r.users.FindByID(ctx, targetID)
+	if err != nil {
+		return User{}, err
+	}
+	if requestID != "" {
+		return u, &PendingApprovalError{RequestID: requestID}
+	}
+	return u, nil
+}
+
+func (r *AdminRepository) applyGrants(ctx context.Context, tx pgx.Tx, actorID, targetID string, grants []RoleGrant, reason string) error {
+	before, err := r.users.loadGrants(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM user_roles WHERE user_id = $1`, targetID); err != nil {
+		return dependency.Wrap(err)
+	}
+	if err := insertGrants(ctx, tx, targetID, grants); err != nil {
+		return err
+	}
+	role, scope := legacyColumns(grants)
+	if _, err := tx.Exec(ctx, `UPDATE users SET role = $2, warehouse_scope = $3 WHERE id = $1`, targetID, role, scope); err != nil {
+		return dependency.Wrap(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, targetID, r.now().UTC()); err != nil {
+		return dependency.Wrap(err)
+	}
+	return r.audit(ctx, tx, "ADMIN_ROLES_CHANGED", actorID, targetID, reason,
+		map[string]any{"before": grantNames(before), "after": grantNames(grants)})
 }
 
 // Deactivate disables the account, revokes its sessions and records the change. Self-deactivation is refused.
@@ -228,6 +270,9 @@ func (r *AdminRepository) Deactivate(ctx context.Context, actorID, targetID, rea
 	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, targetID, r.now().UTC()); err != nil {
 		return User{}, dependency.Wrap(err)
 	}
+	if err := closePendingRequests(ctx, tx, targetID); err != nil {
+		return User{}, err
+	}
 	if err := r.audit(ctx, tx, "ADMIN_USER_DEACTIVATED", actorID, targetID, reason, map[string]any{}); err != nil {
 		return User{}, err
 	}
@@ -241,7 +286,8 @@ func (r *AdminRepository) Deactivate(ctx context.Context, actorID, targetID, rea
 func (r *AdminRepository) ListUsers(ctx context.Context, f ListFilter) ([]User, int, error) {
 	where := ""
 	if f.StaffOnly {
-		where = ` WHERE EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role <> 'CUSTOMER')`
+		where = ` WHERE EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role <> 'CUSTOMER')
+			OR EXISTS (SELECT 1 FROM role_grant_requests rg WHERE rg.target_user_id = users.id)`
 	}
 	var total int
 	if err := r.users.pool.QueryRow(ctx, `SELECT count(*) FROM users`+where).Scan(&total); err != nil {

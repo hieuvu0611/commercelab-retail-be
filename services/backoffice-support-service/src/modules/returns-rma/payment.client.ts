@@ -124,6 +124,20 @@ export class PaymentClient {
     }
   }
 
+  async readCurrentSummary(orderId: string): Promise<PaymentSummaryView | undefined> {
+    if (!this.isRemoteEnabled()) return this.getSummary(orderId);
+    const res = await fetch(
+      `${this.remoteBaseUrl()}/api/v1/payments/orders/${encodeURIComponent(orderId)}/summary`,
+      { headers: this.internalHeaders() },
+    );
+    if (res.status === 404) return undefined;
+    if (!res.ok) {
+      throw new ServiceUnavailableException(`Payment data is unavailable (${res.status})`);
+    }
+    const json = (await res.json()) as { data?: Record<string, unknown> };
+    return this.parseRemoteSummary(orderId, json.data);
+  }
+
   /**
    * Reserves refund ceiling persistently in payment-service (I03, SC08).
    */
@@ -189,6 +203,7 @@ export class PaymentClient {
     orderId: string,
     amountVnd: number,
     referenceId?: string,
+    reason?: 'EXCEPTION_REFUND',
   ): Promise<PaymentSummaryView> {
     if (this.isRemoteEnabled()) {
       const baseUrl = this.remoteBaseUrl();
@@ -197,7 +212,7 @@ export class PaymentClient {
         {
           method: 'POST',
           headers: this.internalHeaders(),
-          body: JSON.stringify({ amountVnd, referenceId }),
+          body: JSON.stringify({ amountVnd, referenceId, reason }),
         },
       );
       const json = (await res.json().catch(() => ({}))) as {

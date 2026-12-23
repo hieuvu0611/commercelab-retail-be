@@ -1186,6 +1186,16 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 		if err := domain.CanApproveAdjustment(*adj, approverID, approverRoles); err != nil {
 			return domain.StockAdjustment{}, err
 		}
+		if action == "APPROVE" && domain.RequiresJointApproval(*adj) {
+			role, err := domain.JointApprovalRole(*adj, approverID, approverRoles)
+			if err != nil {
+				return domain.StockAdjustment{}, err
+			}
+			if adj.FirstCheckerID == "" {
+				*adj = withFirstApproval(*adj, approverID, role, note)
+				return *adj, nil
+			}
+		}
 		if action == "APPROVE" {
 			if adj.QuarantinedQty < -adj.DiffQty {
 				return domain.StockAdjustment{}, domain.ErrShortageStillCommitted
@@ -1236,11 +1246,13 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT adjustment_id, stocktake_id, warehouse_id, sku_id, diff_qty, unit_cost_vnd, diff_amount_vnd,
-		       status, maker_id, checker_id, decided_at, reason, created_at, quarantined_qty
+		       status, maker_id, checker_id, decided_at, reason, created_at, quarantined_qty,
+		       first_checker_id, first_checker_role
 		FROM stock_adjustments WHERE adjustment_id = $1 FOR UPDATE
 	`, adjustmentID).Scan(
 		&adj.AdjustmentID, &adj.StocktakeID, &adj.WarehouseID, &adj.SkuID, &adj.DiffQty, &adj.UnitCostVND, &adj.DiffAmountVND,
 		&adj.Status, &adj.MakerID, &adj.CheckerID, &adj.DecidedAt, &adj.Reason, &adj.CreatedAt, &adj.QuarantinedQty,
+		&adj.FirstCheckerID, &adj.FirstCheckerRole,
 	)
 	if err == pgx.ErrNoRows {
 		return domain.StockAdjustment{}, domain.ErrAdjustmentNotFound
@@ -1251,6 +1263,15 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 
 	if err := domain.CanApproveAdjustment(adj, approverID, approverRoles); err != nil {
 		return domain.StockAdjustment{}, err
+	}
+	if action == "APPROVE" && domain.RequiresJointApproval(adj) {
+		role, err := domain.JointApprovalRole(adj, approverID, approverRoles)
+		if err != nil {
+			return domain.StockAdjustment{}, err
+		}
+		if adj.FirstCheckerID == "" {
+			return recordFirstApproval(ctx, tx, adj, approverID, role, note)
+		}
 	}
 
 	now := r.now().UTC()
@@ -1328,6 +1349,28 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 		return domain.StockAdjustment{}, dependency.Wrap(err)
 	}
 
+	return adj, nil
+}
+
+func withFirstApproval(adj domain.StockAdjustment, approverID, role, note string) domain.StockAdjustment {
+	adj.FirstCheckerID, adj.FirstCheckerRole = approverID, role
+	if note != "" {
+		adj.Reason = adj.Reason + " | " + note
+	}
+	return adj
+}
+
+func recordFirstApproval(ctx context.Context, tx pgx.Tx, adj domain.StockAdjustment, approverID, role, note string) (domain.StockAdjustment, error) {
+	adj = withFirstApproval(adj, approverID, role, note)
+	if _, err := tx.Exec(ctx, `
+		UPDATE stock_adjustments SET first_checker_id = $1, first_checker_role = $2, reason = $3
+		WHERE adjustment_id = $4
+	`, adj.FirstCheckerID, adj.FirstCheckerRole, adj.Reason, adj.AdjustmentID); err != nil {
+		return domain.StockAdjustment{}, dependency.Wrap(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.StockAdjustment{}, dependency.Wrap(err)
+	}
 	return adj, nil
 }
 
@@ -1462,7 +1505,8 @@ func (r *InventoryRepository) ListStockAdjustments(ctx context.Context, warehous
 	var sb strings.Builder
 	sb.WriteString(`
 		SELECT adjustment_id, stocktake_id, warehouse_id, sku_id, diff_qty, unit_cost_vnd, diff_amount_vnd,
-		       status, maker_id, checker_id, decided_at, reason, created_at, quarantined_qty
+		       status, maker_id, checker_id, decided_at, reason, created_at, quarantined_qty,
+		       first_checker_id, first_checker_role
 		FROM stock_adjustments WHERE 1=1
 	`)
 	args := []any{}
@@ -1489,7 +1533,8 @@ func (r *InventoryRepository) ListStockAdjustments(ctx context.Context, warehous
 	for rows.Next() {
 		var a domain.StockAdjustment
 		if err := rows.Scan(&a.AdjustmentID, &a.StocktakeID, &a.WarehouseID, &a.SkuID, &a.DiffQty, &a.UnitCostVND, &a.DiffAmountVND,
-			&a.Status, &a.MakerID, &a.CheckerID, &a.DecidedAt, &a.Reason, &a.CreatedAt, &a.QuarantinedQty); err != nil {
+			&a.Status, &a.MakerID, &a.CheckerID, &a.DecidedAt, &a.Reason, &a.CreatedAt, &a.QuarantinedQty,
+			&a.FirstCheckerID, &a.FirstCheckerRole); err != nil {
 			return nil, dependency.Wrap(err)
 		}
 		list = append(list, a)

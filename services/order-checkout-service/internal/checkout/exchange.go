@@ -44,7 +44,7 @@ func (s *Service) CreateExchange(ctx context.Context, in ExchangeInput) (orders.
 		return orders.Order{}, err
 	}
 	key := fmt.Sprintf("exchange-%s-%d", in.ReturnID, in.Attempt)
-	defer s.locks.lock(key)()
+	defer s.exchanges.lock(key)()
 	sum := sha256.Sum256([]byte(in.ReturnID + "|" + in.OriginalOrderID))
 	hash := hex.EncodeToString(sum[:])
 	if existing, found, err := s.Orders.Lookup(ctx, original.UserID, key, hash); err != nil || found {

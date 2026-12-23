@@ -107,6 +107,7 @@ interface QueryRunner {
 
 const DEFAULT_RETURN_WAREHOUSE = 'WH-HCM-01';
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const APPROVAL_FREE_REFUND_VND = 500_000;
 
 @Injectable()
 export class ReturnsRmaService implements OnModuleInit {
@@ -1082,6 +1083,7 @@ export class ReturnsRmaService implements OnModuleInit {
     await this.reload(returnId);
     const record = this.getReturn(returnId);
     if (record.refund?.status === 'COMPLETED' || record.status === 'REFUNDED') {
+      await this.executeRefundApproval(returnId, record.refundableAmountVnd);
       throw new ConflictException('Hồ sơ trả hàng này đã được hoàn tiền');
     }
 
@@ -1104,9 +1106,9 @@ export class ReturnsRmaService implements OnModuleInit {
 
     // Ngưỡng phê duyệt hoàn tiền (P05/P10):
     // Nếu hoàn > 500.000đ: Bắt buộc phải có phiếu duyệt Maker-Checker đã APPROVED từ Quản lý
-    if (amountVnd > 500_000) {
-      const approval = await this.makerChecker.getApprovalByReference(record.returnId);
-      if (!approval || approval.status !== 'APPROVED') {
+    if (amountVnd > APPROVAL_FREE_REFUND_VND) {
+      const approval = await this.makerChecker.findUsableApproval('RETURN_REFUND', record.returnId, amountVnd);
+      if (!approval) {
         throw new ForbiddenException(
           `Hoàn tiền ${amountVnd.toLocaleString(
             'vi-VN',
@@ -1148,7 +1150,14 @@ export class ReturnsRmaService implements OnModuleInit {
       `Hoàn tất chi trả hoàn tiền ${amountVnd.toLocaleString('vi-VN')} đ cho khách hàng (I03/SC08).`,
     );
     refunded.refund = { amountVnd, goodsVnd, shippingVnd, status: 'COMPLETED' };
-    return this.persistTransition(refunded, 'REFUND_PENDING');
+    const saved = await this.persistTransition(refunded, 'REFUND_PENDING');
+    await this.executeRefundApproval(returnId, amountVnd);
+    return saved;
+  }
+
+  private async executeRefundApproval(returnId: string, amountVnd: number): Promise<void> {
+    const approval = await this.makerChecker.findUsableApproval('RETURN_REFUND', returnId, amountVnd);
+    if (approval) await this.makerChecker.markExecuted(approval.approvalId);
   }
 
   private withStatus(
@@ -1169,9 +1178,17 @@ export class ReturnsRmaService implements OnModuleInit {
    * Tạo yêu cầu phê duyệt Maker-Checker cho hoàn tiền giá trị lớn > 500.000đ (P05/P10)
    */
   async requestRefundApproval(returnId: string, makerUserId: string, reason?: string) {
+    await this.reload(returnId);
     const record = this.getReturn(returnId);
+    this.assertNotExchanged(record);
+    if (!record.decidedAt || ['REFUNDED', 'REJECTED'].includes(record.status)) {
+      throw new ConflictException('Only a decided, unpaid return can be sent for approval');
+    }
+    if (record.refundableAmountVnd <= APPROVAL_FREE_REFUND_VND) {
+      throw new ConflictException('This refund does not need an approval');
+    }
     return this.makerChecker.createApprovalRequest({
-      requestType: 'EXCEPTION_REFUND',
+      requestType: 'RETURN_REFUND',
       referenceId: returnId,
       amountVnd: record.refundableAmountVnd,
       makerUserId,

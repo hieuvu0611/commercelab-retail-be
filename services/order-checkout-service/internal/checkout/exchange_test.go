@@ -3,7 +3,9 @@ package checkout
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/orders"
@@ -100,5 +102,32 @@ func TestTwoUnitsExchangedForOneSkuBecomeOneLine(t *testing.T) {
 	got, err := f.svc.CreateExchange(context.Background(), in)
 	if err != nil || len(got.Items) != 1 || got.Items[0].Quantity != 2 || got.DiscountVND != 600000 || len(f.stock.lastLines) != 1 {
 		t.Fatalf("exchange = %+v %v", got, err)
+	}
+}
+
+func TestAnExchangeWhoseKeyAndOrderShareALockStripeStillFinishes(t *testing.T) {
+	f, original := exchangeFixture(t)
+	orderID := ""
+	for i := 0; orderID == ""; i++ {
+		candidate := "O-SHARED-" + strconv.Itoa(i)
+		if lockStripe(candidate) == lockStripe("exchange-RET-1-1") {
+			orderID = candidate
+		}
+	}
+	f.svc.WithIDs(func() string { return orderID })
+
+	finished := make(chan error, 1)
+	go func() {
+		_, err := f.svc.CreateExchange(context.Background(), exchangeOf(original, "SKU-BALO-RED-20L", 1))
+		finished <- err
+	}()
+
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("exchange: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the exchange is waiting for a lock it already holds")
 	}
 }

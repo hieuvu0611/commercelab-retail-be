@@ -19,6 +19,7 @@ import { ObservabilityService } from './modules/observability/observability.serv
 import { ReliabilityController } from './modules/reliability/reliability.controller';
 import { ReliabilityService } from './modules/reliability/reliability.service';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
+import { ExceptionalRefundsService } from './modules/exceptional-refunds/exceptional-refunds.service';
 
 @Module({
   imports: [DatabaseModule, MonitoringModule],
@@ -34,6 +35,7 @@ import { MonitoringModule } from './modules/monitoring/monitoring.module';
     StuckRefundSweeper,
     PaymentClient,
     OrderClient,
+    ExceptionalRefundsService,
     AuditLogsService,
     ManagementMetricsService,
     ClickhouseAnalyticsService,

@@ -69,7 +69,7 @@ type Store interface {
 // ReservationStore persists RMA refund ceiling reservations and payouts (I03, SC08).
 type ReservationStore interface {
 	ReserveRefund(ctx context.Context, orderID, reservationID string, amountVND int64) (Summary, error)
-	CompleteRefundReservation(ctx context.Context, orderID, reservationID string, amountVND int64, providerRef string) (Summary, error)
+	CompleteRefundReservation(ctx context.Context, orderID, reservationID string, amountVND int64, providerRef, reason string) (Summary, error)
 }
 
 // MetricsStore aggregates authoritative payment collections and completed refunds.

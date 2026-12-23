@@ -44,10 +44,14 @@ const lockStripes = 64
 
 type orderLocks [lockStripes]sync.Mutex
 
-func (l *orderLocks) lock(orderID string) func() {
+func lockStripe(key string) uint32 {
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(orderID))
-	m := &l[h.Sum32()%lockStripes]
+	_, _ = h.Write([]byte(key))
+	return h.Sum32() % lockStripes
+}
+
+func (l *orderLocks) lock(orderID string) func() {
+	m := &l[lockStripe(orderID)]
 	m.Lock()
 	return m.Unlock
 }

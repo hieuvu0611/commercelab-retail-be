@@ -186,10 +186,11 @@ type Principal struct{ UserID, Bearer string }
 // Service places orders.
 type Service struct {
 	Deps
-	locks    orderLocks
-	now      func() time.Time
-	newID    func() string
-	newPOSID func() string
+	locks     orderLocks
+	exchanges orderLocks
+	now       func() time.Time
+	newID     func() string
+	newPOSID  func() string
 }
 
 func New(d Deps) *Service {

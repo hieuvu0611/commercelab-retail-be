@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,9 +97,15 @@ func NewServer(engine *domain.PaymentEngine, store attempt.Store, opts Options) 
 		var req struct {
 			AmountVND   int64  `json:"amountVnd"`
 			ReferenceID string `json:"referenceId"`
+			Reason      string `json:"reason"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "The refund payout payload is invalid", nil)
+			return
+		}
+		reason := cmp.Or(strings.TrimSpace(req.Reason), attempt.ReasonRMARefund)
+		if reason != attempt.ReasonRMARefund && reason != attempt.ReasonExceptionRefund {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "The refund reason is invalid", nil)
 			return
 		}
 		providerRef := "SIM-RMA-" + orderID
@@ -106,7 +113,7 @@ func NewServer(engine *domain.PaymentEngine, store attempt.Store, opts Options) 
 			providerRef = "SIM-" + ref
 		}
 		if rs, ok := store.(attempt.ReservationStore); ok {
-			sum, err := rs.CompleteRefundReservation(r.Context(), orderID, strings.TrimSpace(req.ReferenceID), req.AmountVND, providerRef)
+			sum, err := rs.CompleteRefundReservation(r.Context(), orderID, strings.TrimSpace(req.ReferenceID), req.AmountVND, providerRef, reason)
 			if err == nil {
 				response.JSON(w, http.StatusOK, "Refund payout completed (I03)", sum, nil)
 				return

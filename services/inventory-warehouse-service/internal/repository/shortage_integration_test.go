@@ -41,7 +41,10 @@ func countSku(t *testing.T, repo *InventoryRepository, sku string, counted int64
 }
 
 func approve(repo *InventoryRepository, adjustmentID string) error {
-	_, err := repo.DecideStockAdjustment(context.Background(), adjustmentID, "manager", []string{"OPS_MGR"}, "APPROVE", "")
+	first, err := repo.DecideStockAdjustment(context.Background(), adjustmentID, "manager", []string{"OPS_MGR"}, "APPROVE", "")
+	if errors.Is(err, domain.ErrSecondApproverRequired) || (err == nil && first.Status == "PENDING_APPROVAL") {
+		_, err = repo.DecideStockAdjustment(context.Background(), adjustmentID, "finance-manager", []string{"FINANCE_MGR"}, "APPROVE", "")
+	}
 	return err
 }
 

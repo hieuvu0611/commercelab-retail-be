@@ -298,7 +298,7 @@ func (s *MemoryStore) ReserveRefund(_ context.Context, orderID, reservationID st
 	return *sum, nil
 }
 
-func (s *MemoryStore) CompleteRefundReservation(_ context.Context, orderID, reservationID string, amountVND int64, providerRef string) (Summary, error) {
+func (s *MemoryStore) CompleteRefundReservation(_ context.Context, orderID, reservationID string, amountVND int64, providerRef, reason string) (Summary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sum, ok := s.summaries[orderID]
@@ -324,7 +324,7 @@ func (s *MemoryStore) CompleteRefundReservation(_ context.Context, orderID, rese
 		s.reservations[reservationID] = &memReservation{orderID: orderID, amountVND: amountVND, status: ObligationDone}
 	}
 	at := s.now()
-	o := Obligation{OrderID: orderID, AttemptID: "PAY-" + orderID, AmountVND: amountVND, Reason: "RMA_REFUND", Status: ObligationDone, ProviderRef: providerRef, RefundedAt: &at}
+	o := Obligation{OrderID: orderID, AttemptID: "PAY-" + orderID, AmountVND: amountVND, Reason: reason, Status: ObligationDone, ProviderRef: providerRef, RefundedAt: &at}
 	s.outbox = append(s.outbox, RefundedEvent(o, *sum, s.byID[s.byOrder[orderID]].Method(), at))
 	return *sum, nil
 }

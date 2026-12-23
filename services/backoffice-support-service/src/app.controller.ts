@@ -11,7 +11,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { ApprovalCandidate, ApprovalType, MakerCheckerPolicyService } from './common/guards/maker-checker.guard';
+import { ApprovalCandidate, MakerCheckerPolicyService } from './common/guards/maker-checker.guard';
 import { ReturnsRmaService } from './modules/returns-rma/returns.service';
 import { ExceptionCasesService, CaseCategory } from './modules/exception-cases/exception-cases.service';
 import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-case.client';
@@ -19,6 +19,7 @@ import { AuditLogsService } from './modules/audit-logs/audit-logs.service';
 import { ManagementMetricsService } from './modules/metrics/management-metrics.service';
 import { ClickhouseAnalyticsService } from './modules/analytics/clickhouse-analytics.service';
 import { CreateOrderReturnRequestDto, CreateReturnRequestDto, ExchangeRequestDto, RefundDecisionDto, UndeliveredRefundDto } from './modules/returns-rma/create-return.dto';
+import { ExceptionalRefundDto, ExceptionalRefundsService } from './modules/exceptional-refunds/exceptional-refunds.service';
 import { ApiResult } from './common/http/api-response.interceptor';
 import { DatabaseService } from './database/database.service';
 import { AuthenticatedUser, JwtAuthGuard } from './common/guards/jwt-auth.guard';
@@ -51,6 +52,8 @@ const BACKOFFICE_STAFF_ROLES = new Set([
   'ADMIN',
 ]);
 
+const APPROVAL_FEED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 const WAREHOUSE_CASE_CATEGORIES = new Set<CaseCategory>(['PICK_SHORTFALL', 'DELIVERY_FAILED', 'PARTIAL_DELIVERY']);
 
 @Controller()
@@ -64,6 +67,7 @@ export class AppController {
     private readonly metricsService: ManagementMetricsService,
     private readonly clickhouseAnalytics: ClickhouseAnalyticsService,
     private readonly fulfillmentCases: FulfillmentCaseClient,
+    private readonly exceptionalRefunds: ExceptionalRefundsService,
   ) {}
 
   @Get('/health')
@@ -279,25 +283,19 @@ export class AppController {
     return new ApiResult(record, 'Refund approval request created successfully');
   }
 
-  @Post('/api/v1/backoffice/approvals')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'PROCUREMENT', 'PROCUREMENT_STAFF', 'PROCUREMENT_MGR', 'OPS_MGR', 'ADMIN')
-  async createApproval(
-    @Req() req: any,
-    @Body() body: {
-      requestType: ApprovalType;
-      referenceId: string;
-      amountVnd: number;
-      quantityDiff?: number;
-      reason: string;
-    },
-  ) {
-    const makerUserId = req.user?.userId || 'staff-maker';
-    const record = await this.makerChecker.createApprovalRequest({
-      ...body,
-      makerUserId,
-    });
-    return new ApiResult(record, 'Approval request created successfully');
+  @Get('/api/v1/backoffice/approval-feed')
+  @UseGuards(JwtAuthGuard)
+  async approvalFeed(@Req() req: { user?: AuthenticatedUser }) {
+    if (!req.user?.isInternal) {
+      throw new ForbiddenException('Only internal services may read the approval feed');
+    }
+    const since = Date.now() - APPROVAL_FEED_WINDOW_MS;
+    const items = (await this.makerChecker.listApprovals())
+      .filter((item) => item.decisionNote !== 'superseded' && Date.parse(item.updatedAt) >= since)
+      .map(({ approvalId, requestType, amountVnd, status, makerUserId, createdAt, updatedAt }) => ({
+        approvalId, requestType, amountVnd, status, makerUserId, createdAt, changedAt: updatedAt,
+      }));
+    return new ApiResult(items, 'Approval feed retrieved successfully');
   }
 
   @Get('/api/v1/backoffice/approvals')
@@ -309,7 +307,8 @@ export class AppController {
     @Query('makerUserId') makerUserId?: string,
   ) {
     const list = await this.makerChecker.listApprovals({ status, requestType, makerUserId });
-    return new ApiResult(list, 'Approvals retrieved successfully');
+    const linked = await this.exceptionalRefunds.withOrderIds(list);
+    return new ApiResult(linked, 'Approvals retrieved successfully');
   }
 
   @Get('/api/v1/backoffice/approvals/:id')
@@ -383,6 +382,36 @@ export class AppController {
     const actor = req.user?.userId || 'support-agent';
     const item = await this.returnsService.openUndeliveredRefund(orderId, body.shipmentId, body.sellerFault, actor);
     return new ApiResult(item, 'Undelivered units are ready to be refunded');
+  }
+
+  @Post('/api/v1/backoffice/orders/:orderId/exceptional-refunds')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_LEAD', 'OPS_MGR', 'ADMIN')
+  async requestExceptionalRefund(
+    @Req() req: { user?: AuthenticatedUser },
+    @Param('orderId') orderId: string,
+    @Body() body: ExceptionalRefundDto,
+  ) {
+    const actor = req.user?.userId || 'support-agent';
+    const item = await this.exceptionalRefunds.request(orderId, body.amountVnd, body.reason, actor);
+    return new ApiResult(item, 'Exceptional refund sent for approval');
+  }
+
+  @Get('/api/v1/backoffice/orders/:orderId/exceptional-refunds')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_LEAD', 'OPS_MGR', 'FINANCE', 'FINANCE_MGR', 'ADMIN')
+  async listExceptionalRefunds(@Param('orderId') orderId: string) {
+    const items = await this.exceptionalRefunds.list(orderId);
+    return new ApiResult(items, 'Exceptional refunds retrieved successfully');
+  }
+
+  @Post('/api/v1/backoffice/exceptional-refunds/:refundId/pay')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('FINANCE', 'FINANCE_MGR', 'ADMIN')
+  async payExceptionalRefund(@Req() req: { user?: AuthenticatedUser }, @Param('refundId') refundId: string) {
+    const actor = req.user?.userId || 'finance-officer';
+    const item = await this.exceptionalRefunds.pay(refundId, actor);
+    return new ApiResult(item, 'Exceptional refund paid');
   }
 
   // ==========================================

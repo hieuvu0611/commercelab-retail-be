@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../../database/database.service';
 
-export type ApprovalType = 'EXCEPTION_REFUND' | 'STOCK_ADJUSTMENT' | 'PURCHASE_ORDER';
+export type ApprovalType = 'RETURN_REFUND' | 'EXCEPTION_REFUND' | 'STOCK_ADJUSTMENT' | 'PURCHASE_ORDER';
 
 export interface ApprovalCandidate {
   requestType: ApprovalType;
@@ -29,7 +29,14 @@ export interface ApprovalRecord {
 }
 
 const SUPPORT_LEAD_ROLES = ['CSKH_LEAD', 'SUPPORT_LEAD', 'OPS_MGR', 'FINANCE_MGR', 'ADMIN'];
-const MANAGER_ROLES = ['OPS_MGR', 'FINANCE_MGR', 'WAREHOUSE_MGR', 'ADMIN'];
+const MANAGER_ROLES = ['OPS_MGR', 'FINANCE_MGR', 'ADMIN'];
+const OPEN_APPROVAL_INDEX = 'uq_approval_open';
+const ALREADY_OPEN = 'An approval request is already open';
+const SUPERSEDED = 'superseded';
+
+export interface QueryRunner {
+  query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }>;
+}
 
 @Injectable()
 export class MakerCheckerPolicyService {
@@ -62,7 +69,7 @@ export class MakerCheckerPolicyService {
       );
     }
 
-    if (input.requestType === 'EXCEPTION_REFUND') {
+    if (input.requestType === 'RETURN_REFUND' || input.requestType === 'EXCEPTION_REFUND') {
       if (input.amountVnd <= 500_000) {
         const matched = this.resolveQualifyingRole(input.checkerRole, SUPPORT_LEAD_ROLES);
         if (!matched) {
@@ -119,7 +126,7 @@ export class MakerCheckerPolicyService {
     quantityDiff?: number;
     makerUserId: string;
     reason: string;
-  }): Promise<ApprovalRecord> {
+  }, runner?: QueryRunner): Promise<ApprovalRecord> {
     const approvalId = `APP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const nowIso = new Date().toISOString();
 
@@ -137,8 +144,39 @@ export class MakerCheckerPolicyService {
     };
 
     const db = this.approvalDatabase();
-    if (db) {
-      await db.query(
+    if (!db) {
+      this.openInMemory(record);
+    } else if (runner) {
+      await this.insertOpen(runner, record);
+    } else {
+      await db.transaction((client) => this.insertOpen(client, record));
+    }
+
+    return record;
+  }
+
+  private openInMemory(record: ApprovalRecord): void {
+    const open = Array.from(this.approvals.values()).filter(
+      (item) => item.requestType === record.requestType && item.referenceId === record.referenceId
+        && (item.status === 'PENDING' || item.status === 'APPROVED'),
+    );
+    if (open.some((item) => item.amountVnd === record.amountVnd)) {
+      throw new ConflictException(ALREADY_OPEN);
+    }
+    for (const item of open) {
+      this.approvals.set(item.approvalId, { ...item, status: 'REJECTED', decisionNote: SUPERSEDED, updatedAt: record.createdAt });
+    }
+    this.approvals.set(record.approvalId, record);
+  }
+
+  private async insertOpen(runner: QueryRunner, record: ApprovalRecord): Promise<void> {
+    await runner.query(
+      `UPDATE support.approval_requests SET status = 'REJECTED', decision_note = '${SUPERSEDED}', updated_at = NOW()
+       WHERE request_type = $1 AND reference_id = $2 AND amount_vnd <> $3 AND status IN ('PENDING', 'APPROVED')`,
+      [record.requestType, record.referenceId, record.amountVnd],
+    );
+    try {
+      await runner.query(
         `INSERT INTO support.approval_requests (
           approval_id, request_type, reference_id, amount_vnd, quantity_diff,
           maker_user_id, status, reason, created_at
@@ -155,11 +193,13 @@ export class MakerCheckerPolicyService {
           record.createdAt,
         ],
       );
-    } else {
-      this.approvals.set(approvalId, record);
+    } catch (error) {
+      const { code, constraint } = error as { code?: string; constraint?: string };
+      if (code === '23505' && constraint === OPEN_APPROVAL_INDEX) {
+        throw new ConflictException(ALREADY_OPEN);
+      }
+      throw error;
     }
-
-    return record;
   }
 
   async decideApproval(
@@ -278,15 +318,23 @@ export class MakerCheckerPolicyService {
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
-  async getApprovalByReference(referenceId: string): Promise<ApprovalRecord | undefined> {
+  async findUsableApproval(requestType: ApprovalType, referenceId: string, amountVnd: number): Promise<ApprovalRecord | undefined> {
+    const approved = await this.listApprovals({ requestType, status: 'APPROVED' });
+    return approved.find((item) => item.referenceId === referenceId && item.amountVnd === amountVnd);
+  }
+
+  async markExecuted(approvalId: string): Promise<void> {
     const db = this.approvalDatabase();
     if (!db) {
-      return Array.from(this.approvals.values()).find((a) => a.referenceId === referenceId);
+      const current = this.approvals.get(approvalId);
+      if (current?.status === 'APPROVED') {
+        this.approvals.set(approvalId, { ...current, status: 'EXECUTED', updatedAt: new Date().toISOString() });
+      }
+      return;
     }
-    const res = await db.query(
-      'SELECT * FROM support.approval_requests WHERE reference_id = $1 ORDER BY created_at DESC LIMIT 1',
-      [referenceId],
+    await db.query(
+      `UPDATE support.approval_requests SET status = 'EXECUTED', updated_at = NOW() WHERE approval_id = $1 AND status = 'APPROVED'`,
+      [approvalId],
     );
-    return res.rows[0] ? this.mapRow(res.rows[0]) : undefined;
   }
 }
