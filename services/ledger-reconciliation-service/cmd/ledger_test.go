@@ -9,6 +9,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth/authtest"
+	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
 
@@ -75,42 +76,24 @@ func TestLedgerAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("record balanced journal entry succeeds", func(t *testing.T) {
-		body := `{
-			"entryId": "JE-API-001",
-			"eventType": "PAYMENT_CAPTURED",
-			"referenceId": "ORD-API-660K",
-			"description": "Order 660k payment",
-			"postings": [
-				{"accountCode": "1120", "direction": "DEBIT", "amountVnd": 660000},
-				{"accountCode": "5110", "direction": "CREDIT", "amountVnd": 660000}
-			]
-		}`
-		rec := call(t, srv, http.MethodPost, "/api/v1/admin/ledger/entries", body, &financeStaff)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("expected 201, got %d (%s)", rec.Code, rec.Body.String())
-		}
-
-		// Verify entry can be retrieved by ID
-		recGet := call(t, srv, http.MethodGet, "/api/v1/admin/ledger/entries/JE-API-001", "", &financeStaff)
-		if recGet.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d (%s)", recGet.Code, recGet.Body.String())
+	t.Run("nobody can add a free-form journal entry", func(t *testing.T) {
+		rec := call(t, srv, http.MethodPost, "/api/v1/admin/ledger/entries", `{}`, &financeStaff)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 405, got %d (%s)", rec.Code, rec.Body.String())
 		}
 	})
 
-	t.Run("record unbalanced journal entry is rejected with 400", func(t *testing.T) {
-		body := `{
-			"entryId": "JE-UNBALANCED",
-			"eventType": "MANUAL",
-			"referenceId": "REF-FAIL",
-			"postings": [
-				{"accountCode": "1120", "direction": "DEBIT", "amountVnd": 660000},
-				{"accountCode": "5110", "direction": "CREDIT", "amountVnd": 650000}
-			]
-		}`
-		rec := call(t, srv, http.MethodPost, "/api/v1/admin/ledger/entries", body, &financeStaff)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400, got %d (%s)", rec.Code, rec.Body.String())
+	t.Run("a recorded entry is retrieved by ID", func(t *testing.T) {
+		entry, err := domain.NewPaymentCapturedEntry("JE-API-001", "ORD-API-660K", 660000, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.RecordJournalEntry(t.Context(), entry); err != nil {
+			t.Fatal(err)
+		}
+		rec := call(t, srv, http.MethodGet, "/api/v1/admin/ledger/entries/JE-API-001", "", &financeStaff)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
 		}
 	})
 

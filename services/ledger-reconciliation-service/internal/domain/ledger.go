@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -361,6 +362,79 @@ func NewPOSSaleCompletedEntry(entryID, orderID, warehouseID, paymentMethod strin
 				Direction:   DirectionCredit,
 				AmountVND:   amountVND,
 			},
+		},
+	}
+	if err := ValidateJournalEntry(entry); err != nil {
+		return JournalEntry{}, err
+	}
+	return entry, nil
+}
+
+func NewRefundSettledEntry(entryID, orderID, batchID string, ownVND, netVND int64, actor string) (JournalEntry, error) {
+	postings := []Posting{{AccountCode: "1120", Direction: DirectionDebit, AmountVND: ownVND}}
+	switch difference := netVND - ownVND; {
+	case difference > 0:
+		postings = append(postings, Posting{AccountCode: "1388", Direction: DirectionDebit, AmountVND: difference})
+	case difference < 0:
+		postings = append(postings, Posting{AccountCode: "3389", Direction: DirectionCredit, AmountVND: -difference})
+	}
+	postings = append(postings, Posting{AccountCode: "1110", Direction: DirectionCredit, AmountVND: netVND})
+	return statementEntry(entryID, "REFUND_SETTLED", "Refund settled", orderID, batchID, postings, actor)
+}
+
+func NewUnmatchedReceiptEntry(entryID, orderID, batchID string, netVND int64, actor string) (JournalEntry, error) {
+	return statementEntry(entryID, "UNMATCHED_RECEIPT", "Unmatched receipt", orderID, batchID, []Posting{
+		{AccountCode: "1110", Direction: DirectionDebit, AmountVND: netVND},
+		{AccountCode: "3389", Direction: DirectionCredit, AmountVND: netVND},
+	}, actor)
+}
+
+func NewUnmatchedPaymentEntry(entryID, orderID, batchID string, netVND int64, actor string) (JournalEntry, error) {
+	return statementEntry(entryID, "UNMATCHED_PAYMENT", "Unmatched payment", orderID, batchID, []Posting{
+		{AccountCode: "1388", Direction: DirectionDebit, AmountVND: netVND},
+		{AccountCode: "1110", Direction: DirectionCredit, AmountVND: netVND},
+	}, actor)
+}
+
+func statementEntry(entryID, eventType, title, orderID, batchID string, postings []Posting, actor string) (JournalEntry, error) {
+	now := time.Now().UTC()
+	entry := JournalEntry{
+		EntryID:     entryID,
+		EventType:   eventType,
+		ReferenceID: fmt.Sprintf("%s:%s", batchID, orderID),
+		Description: fmt.Sprintf("%s for order %s (batch %s)", title, orderID, batchID),
+		PostedAt:    now,
+		CreatedBy:   actor,
+		CreatedAt:   now,
+		Postings:    postings,
+	}
+	if err := ValidateJournalEntry(entry); err != nil {
+		return JournalEntry{}, err
+	}
+	return entry, nil
+}
+
+func NewWriteOffEntry(entryID, caseID string, movement Movement, account, actor string) (JournalEntry, error) {
+	receivable := "1120"
+	if movement.Channel == ChannelCarrier {
+		receivable = "1310"
+	}
+	debit, credit := account, receivable
+	if movement.Kind == KindRefund {
+		debit, credit = receivable, account
+	}
+	now := time.Now().UTC()
+	entry := JournalEntry{
+		EntryID:     entryID,
+		EventType:   "RECEIVABLE_WRITTEN_OFF",
+		ReferenceID: caseID,
+		Description: fmt.Sprintf("Written off %s of order %s for case %s", strings.ToLower(string(movement.Kind)), movement.OrderID, caseID),
+		PostedAt:    now,
+		CreatedBy:   actor,
+		CreatedAt:   now,
+		Postings: []Posting{
+			{AccountCode: debit, Direction: DirectionDebit, AmountVND: movement.AmountVND},
+			{AccountCode: credit, Direction: DirectionCredit, AmountVND: movement.AmountVND},
 		},
 	}
 	if err := ValidateJournalEntry(entry); err != nil {

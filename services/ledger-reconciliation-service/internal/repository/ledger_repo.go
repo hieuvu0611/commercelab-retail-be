@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 var (
 	ErrEntryNotFound   = errors.New("journal entry not found")
 	ErrAccountNotFound = errors.New("account not found")
+	ErrMovementNotOpen = errors.New("the money movement is already settled or written off")
 )
 
 type LedgerRepository struct {
@@ -27,6 +29,9 @@ type LedgerRepository struct {
 	mu       sync.Mutex
 	accounts map[string]*domain.Account
 	entries  map[string]*domain.JournalEntry
+
+	movements map[string]domain.Movement
+	matchMu   sync.Mutex
 }
 
 func NewLedgerRepository(pool *pgxpool.Pool) *LedgerRepository {
@@ -35,6 +40,8 @@ func NewLedgerRepository(pool *pgxpool.Pool) *LedgerRepository {
 		now:      time.Now,
 		accounts: make(map[string]*domain.Account),
 		entries:  make(map[string]*domain.JournalEntry),
+
+		movements: make(map[string]domain.Movement),
 	}
 
 	// Default chart of accounts
@@ -180,6 +187,134 @@ func recordJournalEntryTx(ctx context.Context, tx pgx.Tx, entry domain.JournalEn
 		}
 	}
 	return nil
+}
+
+func (r *LedgerRepository) RecordMovement(ctx context.Context, m domain.Movement, entry domain.JournalEntry) error {
+	if r.pool == nil {
+		if _, err := r.RecordJournalEntry(ctx, entry); err != nil {
+			return err
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if _, exists := r.movements[m.MovementID]; !exists {
+			r.movements[m.MovementID] = m
+		}
+		return nil
+	}
+
+	if err := domain.ValidateJournalEntry(entry); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return dependency.Wrap(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := recordJournalEntryTx(ctx, tx, entry); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO ledger.payment_movements (movement_id, kind, channel, order_id, amount_vnd, occurred_at, entry_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (movement_id) DO NOTHING
+	`, m.MovementID, m.Kind, m.Channel, m.OrderID, m.AmountVND, m.OccurredAt, m.EntryID); err != nil {
+		return dependency.Wrap(err)
+	}
+	return dependency.Wrap(tx.Commit(ctx))
+}
+
+func (r *LedgerRepository) Movement(id string) (domain.Movement, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.movements[id]
+	return m, ok
+}
+
+type movementQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func (r *LedgerRepository) MovementsForMatching(ctx context.Context, source domain.Channel, orderIDs []string, from, to time.Time) ([]domain.Movement, error) {
+	if r.pool != nil {
+		return queryMovements(ctx, r.pool, false, source, orderIDs, from, to)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []domain.Movement
+	for _, m := range r.movements {
+		open := m.MatchedBatchID == "" && m.WrittenOffCaseID == ""
+		inPeriod := !m.OccurredAt.Before(from) && !m.OccurredAt.After(to)
+		if m.Channel == source && (slices.Contains(orderIDs, m.OrderID) || (open && inPeriod)) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+const movementColumns = `movement_id, kind, channel, order_id, amount_vnd, occurred_at, entry_id, matched_batch_id, matched_line_number, written_off_case_id`
+
+func scanMovement(row pgx.Row) (domain.Movement, error) {
+	var m domain.Movement
+	err := row.Scan(&m.MovementID, &m.Kind, &m.Channel, &m.OrderID, &m.AmountVND, &m.OccurredAt, &m.EntryID,
+		&m.MatchedBatchID, &m.MatchedLineNumber, &m.WrittenOffCaseID)
+	return m, err
+}
+
+func queryMovements(ctx context.Context, db movementQuerier, lock bool, source domain.Channel, orderIDs []string, from, to time.Time) ([]domain.Movement, error) {
+	query := `SELECT ` + movementColumns + ` FROM ledger.payment_movements
+		WHERE channel = $1 AND (order_id = ANY($2)
+			OR (matched_batch_id = '' AND written_off_case_id = '' AND occurred_at BETWEEN $3 AND $4))`
+	if lock {
+		query += " FOR UPDATE"
+	}
+	rows, err := db.Query(ctx, query, source, orderIDs, from, to)
+	if err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	defer rows.Close()
+	var out []domain.Movement
+	for rows.Next() {
+		m, err := scanMovement(rows)
+		if err != nil {
+			return nil, dependency.Wrap(err)
+		}
+		out = append(out, m)
+	}
+	return out, dependency.Wrap(rows.Err())
+}
+
+func (r *LedgerRepository) claimMovement(movementID, batchID string, lineNumber int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.movements[movementID]
+	if !ok || m.MatchedBatchID != "" || m.WrittenOffCaseID != "" {
+		return fmt.Errorf("%w: %s", ErrMovementNotOpen, movementID)
+	}
+	m.MatchedBatchID, m.MatchedLineNumber = batchID, lineNumber
+	r.movements[movementID] = m
+	return nil
+}
+
+func (r *LedgerRepository) writeOff(movementID, caseID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.movements[movementID]
+	m.WrittenOffCaseID = caseID
+	r.movements[movementID] = m
+}
+
+func lockMovement(ctx context.Context, tx pgx.Tx, movementID string) (*domain.Movement, error) {
+	if movementID == "" {
+		return nil, nil
+	}
+	m, err := scanMovement(tx.QueryRow(ctx, `SELECT `+movementColumns+` FROM ledger.payment_movements WHERE movement_id = $1 FOR UPDATE`, movementID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	return &m, nil
 }
 
 // ListJournalEntries returns all journal entries matching optional referenceID filter

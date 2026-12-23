@@ -108,6 +108,12 @@ func TestPOSHandler_CardSalePostsBalancedEntryTo1120And5110(t *testing.T) {
 		t.Fatalf("unexpected postings: %+v", entry.Postings)
 	}
 
+	movement, stored := repo.Movement("JE-POS-ord-pos-card01")
+	if !stored || movement.Kind != domain.KindCollection || movement.Channel != domain.ChannelGateway ||
+		movement.OrderID != "ord-pos-card01" || movement.AmountVND != 450_000 || movement.EntryID != "JE-POS-ord-pos-card01" {
+		t.Fatalf("unexpected movement: %+v (stored=%v)", movement, stored)
+	}
+
 	acc1120, err := repo.GetAccount(ctx, "1120")
 	if err != nil || acc1120.BalanceVND != 450_000 {
 		t.Fatalf("expected account 1120 balance 450000, got %+v err=%v", acc1120, err)

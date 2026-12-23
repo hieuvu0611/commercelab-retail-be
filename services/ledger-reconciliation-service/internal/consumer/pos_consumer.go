@@ -42,10 +42,21 @@ func (h *POSHandler) Handle(ctx context.Context, e events.DomainEvent) error {
 		log.Printf("[ledger] skipping unsupported pos.sale.completed event %s: %v", e.EventID, err)
 		return nil
 	}
-	if _, err := h.Repo.RecordJournalEntry(ctx, entry); err != nil {
+	if err := h.record(ctx, e, paymentMethod, orderID, totalVND, entry); err != nil {
 		return fmt.Errorf("record POS ledger entry for %s: %w", orderID, err)
 	}
 	return nil
+}
+
+func (h *POSHandler) record(ctx context.Context, e events.DomainEvent, paymentMethod, orderID string, totalVND int64, entry domain.JournalEntry) error {
+	if paymentMethod != "POS_CARD" {
+		_, err := h.Repo.RecordJournalEntry(ctx, entry)
+		return err
+	}
+	return h.Repo.RecordMovement(ctx, domain.Movement{
+		MovementID: entry.EntryID, Kind: domain.KindCollection, Channel: domain.ChannelGateway, OrderID: orderID,
+		AmountVND: totalVND, OccurredAt: e.OccurredAt, EntryID: entry.EntryID,
+	}, entry)
 }
 
 func stringField(m map[string]any, key string) string {

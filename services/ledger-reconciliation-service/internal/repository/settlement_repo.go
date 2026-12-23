@@ -15,8 +15,11 @@ import (
 )
 
 var (
-	ErrBatchNotFound = errors.New("settlement batch not found")
+	ErrBatchNotFound       = errors.New("settlement batch not found")
+	ErrBatchAlreadyMatched = errors.New("the settlement batch was already matched")
 )
+
+const batchImported = "IMPORTED"
 
 type SettlementRepository struct {
 	pool *pgxpool.Pool
@@ -69,12 +72,12 @@ func (r *SettlementRepository) ImportSettlementBatch(
 	// 1. Check if hash exists in PostgreSQL
 	var existing domain.SettlementBatch
 	err := r.pool.QueryRow(ctx, `
-		SELECT batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at
+		SELECT batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at, source
 		FROM settlement_batches WHERE file_hash = $1
 	`, batch.FileHash).Scan(
 		&existing.BatchID, &existing.Filename, &existing.S3Key, &existing.FileHash,
 		&existing.TotalRows, &existing.TotalGrossVND, &existing.TotalFeeVND, &existing.TotalNetVND,
-		&existing.Status, &existing.ImportedBy, &existing.ImportedAt, &existing.CreatedAt,
+		&existing.Status, &existing.ImportedBy, &existing.ImportedAt, &existing.CreatedAt, &existing.Source,
 	)
 	if err == nil {
 		// Already imported! Return existing batch without writing duplicates
@@ -93,9 +96,9 @@ func (r *SettlementRepository) ImportSettlementBatch(
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO settlement_batches (
-			batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-	`, batch.BatchID, batch.Filename, batch.S3Key, batch.FileHash, batch.TotalRows, batch.TotalGrossVND, batch.TotalFeeVND, batch.TotalNetVND, batch.Status, batch.ImportedBy, batch.ImportedAt, batch.CreatedAt)
+			batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at, source
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, batch.BatchID, batch.Filename, batch.S3Key, batch.FileHash, batch.TotalRows, batch.TotalGrossVND, batch.TotalFeeVND, batch.TotalNetVND, batch.Status, batch.ImportedBy, batch.ImportedAt, batch.CreatedAt, batch.Source)
 	if err != nil {
 		return domain.SettlementBatch{}, false, dependency.Wrap(err)
 	}
@@ -118,6 +121,11 @@ func (r *SettlementRepository) ImportSettlementBatch(
 	return batch, false, nil
 }
 
+type settlementQuerier interface {
+	movementQuerier
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // GetSettlementBatch retrieves a batch by ID
 func (r *SettlementRepository) GetSettlementBatch(ctx context.Context, batchID string) (domain.SettlementBatch, error) {
 	if r.pool == nil {
@@ -130,14 +138,18 @@ func (r *SettlementRepository) GetSettlementBatch(ctx context.Context, batchID s
 		return *b, nil
 	}
 
+	return batchWith(ctx, r.pool, batchID)
+}
+
+func batchWith(ctx context.Context, db settlementQuerier, batchID string) (domain.SettlementBatch, error) {
 	var b domain.SettlementBatch
-	err := r.pool.QueryRow(ctx, `
-		SELECT batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at
+	err := db.QueryRow(ctx, `
+		SELECT batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at, source
 		FROM settlement_batches WHERE batch_id = $1
 	`, batchID).Scan(
 		&b.BatchID, &b.Filename, &b.S3Key, &b.FileHash,
 		&b.TotalRows, &b.TotalGrossVND, &b.TotalFeeVND, &b.TotalNetVND,
-		&b.Status, &b.ImportedBy, &b.ImportedAt, &b.CreatedAt,
+		&b.Status, &b.ImportedBy, &b.ImportedAt, &b.CreatedAt, &b.Source,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -183,7 +195,7 @@ func (r *SettlementRepository) ListSettlementBatches(ctx context.Context, limit,
 	}
 
 	rows, err := r.pool.Query(ctx, `
-		SELECT batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at
+		SELECT batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at, source
 		FROM settlement_batches
 		ORDER BY imported_at DESC
 		LIMIT $1 OFFSET $2
@@ -199,7 +211,7 @@ func (r *SettlementRepository) ListSettlementBatches(ctx context.Context, limit,
 		if err := rows.Scan(
 			&b.BatchID, &b.Filename, &b.S3Key, &b.FileHash,
 			&b.TotalRows, &b.TotalGrossVND, &b.TotalFeeVND, &b.TotalNetVND,
-			&b.Status, &b.ImportedBy, &b.ImportedAt, &b.CreatedAt,
+			&b.Status, &b.ImportedBy, &b.ImportedAt, &b.CreatedAt, &b.Source,
 		); err != nil {
 			return nil, 0, dependency.Wrap(err)
 		}
@@ -222,7 +234,11 @@ func (r *SettlementRepository) ListSettlementLines(ctx context.Context, batchID 
 		return cp, nil
 	}
 
-	rows, err := r.pool.Query(ctx, `
+	return linesWith(ctx, r.pool, batchID)
+}
+
+func linesWith(ctx context.Context, db settlementQuerier, batchID string) ([]domain.SettlementLine, error) {
+	rows, err := db.Query(ctx, `
 		SELECT line_id, batch_id, line_number, transaction_ref, order_id, type, gross_amount_vnd, fee_amount_vnd, net_amount_vnd, transacted_at, match_status, created_at
 		FROM settlement_lines
 		WHERE batch_id = $1
@@ -290,8 +306,6 @@ func (r *SettlementRepository) UpdateBatchStatus(ctx context.Context, batchID st
 	return nil
 }
 
-// MatchBatch processes lines in a settlement batch, evaluates against expected 1% fee,
-// updates line statuses, and records double-entry ledger postings atomically within a DB transaction.
 func (r *SettlementRepository) MatchBatch(
 	ctx context.Context,
 	batchID string,
@@ -299,188 +313,260 @@ func (r *SettlementRepository) MatchBatch(
 	caseRepo *CaseRepository,
 	actor string,
 ) (domain.BatchMatchSummary, error) {
-	if _, err := r.GetSettlementBatch(ctx, batchID); err != nil {
-		return domain.BatchMatchSummary{}, err
-	}
-
-	lines, err := r.ListSettlementLines(ctx, batchID)
-	if err != nil {
-		return domain.BatchMatchSummary{}, err
-	}
-
-	for _, line := range lines {
-		if err := domain.ValidateSettlementLine(line); err != nil {
-			return domain.BatchMatchSummary{}, err
-		}
-	}
-
-	summary := domain.BatchMatchSummary{
-		BatchID:    batchID,
-		TotalLines: len(lines),
-		Results:    make([]domain.MatchResult, 0, len(lines)),
-	}
-
-	hasDiscrepancy := false
-	entriesCreated := 0
-
 	if r.pool == nil {
-		for _, line := range lines {
-			res := domain.EvaluateSettlementLine(line, 1) // 1% simulated gateway fee
-			summary.TotalGrossVND += res.GrossAmountVND
-			summary.TotalFeeVND += res.CalculatedFeeVND
-			summary.TotalNetVND += res.ActualPayoutVND
-			summary.TotalDiscrepancyVND += res.DiscrepancyVND
-
-			if res.Status == "MATCHED" {
-				summary.MatchedLines++
-			} else {
-				summary.DiscrepancyLines++
-				hasDiscrepancy = true
-
-				if caseRepo != nil {
-					now := time.Now().UTC()
-					if err := caseRepo.CreateCase(ctx, domain.ReconciliationCase{
-						CaseID:            fmt.Sprintf("case_%s_%d", batchID, line.LineNumber),
-						BatchID:           batchID,
-						LineNumber:        line.LineNumber,
-						OrderID:           line.OrderID,
-						TransactionRef:    line.TransactionRef,
-						ExpectedPayoutVND: res.ExpectedPayoutVND,
-						ActualPayoutVND:   res.ActualPayoutVND,
-						DiscrepancyVND:    res.DiscrepancyVND,
-						CauseCategory:     "UNCLASSIFIED",
-						Status:            "OPEN",
-						CreatedAt:         now,
-						UpdatedAt:         now,
-					}); err != nil {
-						return domain.BatchMatchSummary{}, err
-					}
-				}
-			}
-
-			summary.Results = append(summary.Results, res)
-
-			if err := r.UpdateLineMatchStatus(ctx, batchID, line.LineNumber, res.Status); err != nil {
-				return domain.BatchMatchSummary{}, err
-			}
-
-			if ledgerRepo != nil {
-				entryID := fmt.Sprintf("je_match_%s_%d", batchID, line.LineNumber)
-				entry, err := domain.NewSettlementMatchedEntry(
-					entryID, line.OrderID, batchID,
-					line.GrossAmountVND, res.CalculatedFeeVND, line.NetAmountVND, res.DiscrepancyVND, actor,
-				)
-				if err != nil {
-					return domain.BatchMatchSummary{}, err
-				}
-				if _, err := ledgerRepo.RecordJournalEntry(ctx, entry); err != nil {
-					return domain.BatchMatchSummary{}, err
-				}
-				entriesCreated++
-			}
-		}
-
-		summary.JournalEntriesCreated = entriesCreated
-		batchStatus := "RECONCILED"
-		if hasDiscrepancy {
-			batchStatus = "PARTIALLY_RECONCILED"
-		}
-		summary.BatchStatus = batchStatus
-		if err := r.UpdateBatchStatus(ctx, batchID, batchStatus); err != nil {
-			return domain.BatchMatchSummary{}, err
-		}
-		return summary, nil
+		return r.matchInMemory(ctx, batchID, ledgerRepo, caseRepo, actor)
 	}
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.BatchMatchSummary{}, dependency.Wrap(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	for _, line := range lines {
-		res := domain.EvaluateSettlementLine(line, 1) // 1% simulated gateway fee
-		summary.TotalGrossVND += res.GrossAmountVND
-		summary.TotalFeeVND += res.CalculatedFeeVND
-		summary.TotalNetVND += res.ActualPayoutVND
-		summary.TotalDiscrepancyVND += res.DiscrepancyVND
-
-		if res.Status == "MATCHED" {
-			summary.MatchedLines++
-		} else {
-			summary.DiscrepancyLines++
-			hasDiscrepancy = true
-
-			if caseRepo != nil {
-				now := time.Now().UTC()
-				if err := createCaseWith(ctx, tx, domain.ReconciliationCase{
-					CaseID:            fmt.Sprintf("case_%s_%d", batchID, line.LineNumber),
-					BatchID:           batchID,
-					LineNumber:        line.LineNumber,
-					OrderID:           line.OrderID,
-					TransactionRef:    line.TransactionRef,
-					ExpectedPayoutVND: res.ExpectedPayoutVND,
-					ActualPayoutVND:   res.ActualPayoutVND,
-					DiscrepancyVND:    res.DiscrepancyVND,
-					CauseCategory:     "UNCLASSIFIED",
-					Status:            "OPEN",
-					CreatedAt:         now,
-					UpdatedAt:         now,
-				}); err != nil {
-					return domain.BatchMatchSummary{}, err
-				}
-			}
-		}
-
-		summary.Results = append(summary.Results, res)
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE settlement_lines SET match_status = $3
-			WHERE batch_id = $1 AND line_number = $2 AND match_status <> 'RESOLVED'
-		`, batchID, line.LineNumber, res.Status); err != nil {
-			return domain.BatchMatchSummary{}, dependency.Wrap(err)
-		}
-
-		if ledgerRepo != nil {
-			entryID := fmt.Sprintf("je_match_%s_%d", batchID, line.LineNumber)
-			entry, err := domain.NewSettlementMatchedEntry(
-				entryID, line.OrderID, batchID,
-				line.GrossAmountVND, res.CalculatedFeeVND, line.NetAmountVND, res.DiscrepancyVND, actor,
-			)
-			if err != nil {
-				return domain.BatchMatchSummary{}, err
-			}
-			now := ledgerRepo.now().UTC()
-			if entry.CreatedAt.IsZero() {
-				entry.CreatedAt = now
-			}
-			if entry.PostedAt.IsZero() {
-				entry.PostedAt = now
-			}
-			if err := domain.ValidateJournalEntry(entry); err != nil {
-				return domain.BatchMatchSummary{}, err
-			}
-			if err := recordJournalEntryTx(ctx, tx, entry); err != nil {
-				return domain.BatchMatchSummary{}, err
-			}
-			entriesCreated++
-		}
+	if err := lockMatching(ctx, tx); err != nil {
+		return domain.BatchMatchSummary{}, err
 	}
-
-	summary.JournalEntriesCreated = entriesCreated
-	batchStatus := "RECONCILED"
-	if hasDiscrepancy {
-		batchStatus = "PARTIALLY_RECONCILED"
+	batch, err := batchWith(ctx, tx, batchID)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
 	}
-	summary.BatchStatus = batchStatus
-	if _, err := tx.Exec(ctx, `UPDATE settlement_batches SET status = $2 WHERE batch_id = $1`, batchID, batchStatus); err != nil {
-		return domain.BatchMatchSummary{}, dependency.Wrap(err)
+	lines, err := linesWith(ctx, tx, batchID)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	if err := checkMatchable(batch, lines); err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	from, to := domain.StatementPeriod(lines)
+	movements, err := queryMovements(ctx, tx, true, batch.Source, orderIDs(lines), from, to)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	plan, err := domain.MatchLines(batch.BatchID, batch.Source, lines, movements, actor)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	summary, err := applyMatchPlan(ctx, txMatchWriter{tx: tx}, batch.BatchID, plan)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.BatchMatchSummary{}, dependency.Wrap(err)
 	}
-
 	return summary, nil
+}
+
+func lockMatching(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('ledger.match'))`)
+	return dependency.Wrap(err)
+}
+
+func (r *SettlementRepository) matchInMemory(ctx context.Context, batchID string, ledgerRepo *LedgerRepository, caseRepo *CaseRepository, actor string) (domain.BatchMatchSummary, error) {
+	ledgerRepo.matchMu.Lock()
+	defer ledgerRepo.matchMu.Unlock()
+
+	batch, err := r.GetSettlementBatch(ctx, batchID)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	lines, err := r.ListSettlementLines(ctx, batchID)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	if err := checkMatchable(batch, lines); err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	from, to := domain.StatementPeriod(lines)
+	movements, err := ledgerRepo.MovementsForMatching(ctx, batch.Source, orderIDs(lines), from, to)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	plan, err := domain.MatchLines(batch.BatchID, batch.Source, lines, movements, actor)
+	if err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	return applyMatchPlan(ctx, memoryMatchWriter{ledger: ledgerRepo, cases: caseRepo, settlements: r}, batch.BatchID, plan)
+}
+
+func checkMatchable(batch domain.SettlementBatch, lines []domain.SettlementLine) error {
+	if batch.Status != batchImported {
+		return ErrBatchAlreadyMatched
+	}
+	for _, line := range lines {
+		if err := domain.ValidateSettlementLine(line, batch.Source); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func orderIDs(lines []domain.SettlementLine) []string {
+	ids := make([]string, len(lines))
+	for i, line := range lines {
+		ids[i] = line.OrderID
+	}
+	return ids
+}
+
+type matchWriter interface {
+	recordEntry(ctx context.Context, entry domain.JournalEntry) error
+	claimMovement(ctx context.Context, movementID, batchID string, lineNumber int) error
+	createCase(ctx context.Context, c domain.ReconciliationCase) (bool, error)
+	setLineStatus(ctx context.Context, batchID string, lineNumber int, status string) error
+	resolveMissing(ctx context.Context, movementID, notes string, at time.Time) error
+	setBatchStatus(ctx context.Context, batchID, status string) error
+}
+
+func applyMatchPlan(ctx context.Context, w matchWriter, batchID string, plan domain.MatchPlan) (domain.BatchMatchSummary, error) {
+	now := time.Now().UTC()
+	summary := domain.BatchMatchSummary{BatchID: batchID, TotalLines: len(plan.Lines), Results: make([]domain.MatchResult, 0, len(plan.Lines))}
+	casesCreated := 0
+	openCase := func(c domain.ReconciliationCase) error {
+		c.BatchID, c.CauseCategory, c.Status, c.CreatedAt, c.UpdatedAt = batchID, "UNCLASSIFIED", "OPEN", now, now
+		created, err := w.createCase(ctx, c)
+		if created {
+			casesCreated++
+		}
+		return err
+	}
+
+	for _, outcome := range plan.Lines {
+		line, result := outcome.Line, outcome.Result
+		if err := w.recordEntry(ctx, outcome.Entry); err != nil {
+			return domain.BatchMatchSummary{}, err
+		}
+		summary.JournalEntriesCreated++
+		if outcome.MovementID != "" {
+			if err := w.claimMovement(ctx, outcome.MovementID, batchID, line.LineNumber); err != nil {
+				return domain.BatchMatchSummary{}, err
+			}
+			notes := fmt.Sprintf("Settled by statement %s line %d", batchID, line.LineNumber)
+			if err := w.resolveMissing(ctx, outcome.MovementID, notes, now); err != nil {
+				return domain.BatchMatchSummary{}, err
+			}
+		}
+		if outcome.Kind == "" {
+			summary.MatchedLines++
+		} else {
+			summary.DiscrepancyLines++
+			if err := openCase(domain.ReconciliationCase{
+				CaseID: fmt.Sprintf("case_%s_%d", batchID, line.LineNumber), LineNumber: line.LineNumber,
+				OrderID: line.OrderID, TransactionRef: line.TransactionRef, Kind: outcome.Kind, MovementID: outcome.MovementID,
+				ExpectedPayoutVND: result.ExpectedPayoutVND, ActualPayoutVND: result.ActualPayoutVND, DiscrepancyVND: result.DiscrepancyVND,
+			}); err != nil {
+				return domain.BatchMatchSummary{}, err
+			}
+		}
+		if err := w.setLineStatus(ctx, batchID, line.LineNumber, result.Status); err != nil {
+			return domain.BatchMatchSummary{}, err
+		}
+		sign := int64(1)
+		if line.Type == string(domain.KindRefund) {
+			sign = -1
+		}
+		summary.TotalGrossVND += sign * line.GrossAmountVND
+		summary.TotalNetVND += sign * line.NetAmountVND
+		summary.TotalFeeVND += result.CalculatedFeeVND
+		summary.TotalDiscrepancyVND += result.DiscrepancyVND
+		summary.Results = append(summary.Results, result)
+	}
+
+	for _, m := range plan.Missing {
+		amount := m.AmountVND
+		if m.Kind == domain.KindRefund {
+			amount = -amount
+		}
+		if err := openCase(domain.ReconciliationCase{
+			CaseID: "case_missing_" + m.MovementID, OrderID: m.OrderID, Kind: domain.CaseMissing, MovementID: m.MovementID,
+			ExpectedPayoutVND: amount, DiscrepancyVND: amount,
+		}); err != nil {
+			return domain.BatchMatchSummary{}, err
+		}
+	}
+
+	summary.BatchStatus = "RECONCILED"
+	if casesCreated > 0 {
+		summary.BatchStatus = "PARTIALLY_RECONCILED"
+	}
+	if err := w.setBatchStatus(ctx, batchID, summary.BatchStatus); err != nil {
+		return domain.BatchMatchSummary{}, err
+	}
+	return summary, nil
+}
+
+type txMatchWriter struct{ tx pgx.Tx }
+
+func (w txMatchWriter) recordEntry(ctx context.Context, entry domain.JournalEntry) error {
+	if err := domain.ValidateJournalEntry(entry); err != nil {
+		return err
+	}
+	return recordJournalEntryTx(ctx, w.tx, entry)
+}
+
+func (w txMatchWriter) claimMovement(ctx context.Context, movementID, batchID string, lineNumber int) error {
+	tag, err := w.tx.Exec(ctx, `UPDATE ledger.payment_movements SET matched_batch_id = $2, matched_line_number = $3
+		WHERE movement_id = $1 AND matched_batch_id = '' AND written_off_case_id = ''`, movementID, batchID, lineNumber)
+	if err != nil {
+		return dependency.Wrap(err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%w: %s", ErrMovementNotOpen, movementID)
+	}
+	return nil
+}
+
+func (w txMatchWriter) createCase(ctx context.Context, c domain.ReconciliationCase) (bool, error) {
+	return createCaseWith(ctx, w.tx, c)
+}
+
+func (w txMatchWriter) setLineStatus(ctx context.Context, batchID string, lineNumber int, status string) error {
+	_, err := w.tx.Exec(ctx, `UPDATE ledger.settlement_lines SET match_status = $3
+		WHERE batch_id = $1 AND line_number = $2 AND match_status <> 'RESOLVED'`, batchID, lineNumber, status)
+	return dependency.Wrap(err)
+}
+
+func (w txMatchWriter) resolveMissing(ctx context.Context, movementID, notes string, at time.Time) error {
+	_, err := w.tx.Exec(ctx, `UPDATE ledger.reconciliation_cases
+		SET status = 'RESOLVED', resolved_by = $2, resolution_notes = $3, resolved_at = $4, updated_at = $4
+		WHERE movement_id = $1 AND kind = 'MISSING' AND status <> 'RESOLVED'`, movementID, systemActor, notes, at)
+	return dependency.Wrap(err)
+}
+
+func (w txMatchWriter) setBatchStatus(ctx context.Context, batchID, status string) error {
+	_, err := w.tx.Exec(ctx, `UPDATE ledger.settlement_batches SET status = $2 WHERE batch_id = $1`, batchID, status)
+	return dependency.Wrap(err)
+}
+
+type memoryMatchWriter struct {
+	ledger      *LedgerRepository
+	cases       *CaseRepository
+	settlements *SettlementRepository
+}
+
+func (w memoryMatchWriter) recordEntry(ctx context.Context, entry domain.JournalEntry) error {
+	_, err := w.ledger.RecordJournalEntry(ctx, entry)
+	return err
+}
+
+func (w memoryMatchWriter) claimMovement(_ context.Context, movementID, batchID string, lineNumber int) error {
+	return w.ledger.claimMovement(movementID, batchID, lineNumber)
+}
+
+func (w memoryMatchWriter) createCase(_ context.Context, c domain.ReconciliationCase) (bool, error) {
+	return w.cases.insert(c), nil
+}
+
+func (w memoryMatchWriter) setLineStatus(ctx context.Context, batchID string, lineNumber int, status string) error {
+	return w.settlements.UpdateLineMatchStatus(ctx, batchID, lineNumber, status)
+}
+
+func (w memoryMatchWriter) resolveMissing(_ context.Context, movementID, notes string, at time.Time) error {
+	w.cases.resolveMissing(movementID, notes, at)
+	return nil
+}
+
+func (w memoryMatchWriter) setBatchStatus(ctx context.Context, batchID, status string) error {
+	return w.settlements.UpdateBatchStatus(ctx, batchID, status)
 }
 
 // GetReconciliationOverview returns aggregate metrics across all batches and lines
@@ -502,14 +588,8 @@ func (r *SettlementRepository) GetReconciliationOverview(ctx context.Context) (d
 		for _, lines := range r.lines {
 			overview.TotalLinesProcessed += len(lines)
 			for _, l := range lines {
-				if l.MatchStatus == "MATCHED" {
+				if l.MatchStatus == domain.MatchStatusMatched {
 					overview.MatchedLines++
-				} else if l.MatchStatus == "DISCREPANCY_OPEN" {
-					overview.OpenDiscrepancies++
-					// 1% fee expected shortfall
-					fee := (l.GrossAmountVND * 1) / 100
-					expected := l.GrossAmountVND - fee
-					overview.TotalDiscrepancyVND += (expected - l.NetAmountVND)
 				}
 			}
 		}
@@ -531,11 +611,9 @@ func (r *SettlementRepository) GetReconciliationOverview(ctx context.Context) (d
 	err = r.pool.QueryRow(ctx, `
 		SELECT
 			COUNT(*),
-			COALESCE(COUNT(*) FILTER (WHERE match_status = 'MATCHED'), 0),
-			COALESCE(COUNT(*) FILTER (WHERE match_status = 'DISCREPANCY_OPEN'), 0),
-			COALESCE(SUM(CASE WHEN match_status = 'DISCREPANCY_OPEN' THEN (gross_amount_vnd - (gross_amount_vnd / 100) - net_amount_vnd) ELSE 0 END), 0)
+			COALESCE(COUNT(*) FILTER (WHERE match_status = 'MATCHED'), 0)
 		FROM settlement_lines
-	`).Scan(&overview.TotalLinesProcessed, &overview.MatchedLines, &overview.OpenDiscrepancies, &overview.TotalDiscrepancyVND)
+	`).Scan(&overview.TotalLinesProcessed, &overview.MatchedLines)
 	if err != nil {
 		return overview, dependency.Wrap(err)
 	}

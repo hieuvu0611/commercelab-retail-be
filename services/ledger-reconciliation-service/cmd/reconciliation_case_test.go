@@ -11,161 +11,165 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
 
-func TestReconciliationCaseResolution_SC11(t *testing.T) {
+type caseDesk struct {
+	t    *testing.T
+	repo *repository.LedgerRepository
+	srv  http.Handler
+}
+
+var (
+	maker   = auth.Identity{UserID: "fin-01", Roles: []string{"FINANCE"}, WarehouseScopes: []string{"ALL"}}
+	manager = auth.Identity{UserID: "mgr-01", Roles: []string{"FINANCE_MGR"}, WarehouseScopes: []string{"ALL"}}
+	checker = auth.Identity{UserID: "ops-01", Roles: []string{"OPS_MGR"}, WarehouseScopes: []string{"ALL"}}
+)
+
+const proposalBody = `{"causeCategory":"FEE_ADJUSTMENT","resolutionNotes":"card surcharge","evidenceReference":"MAIL-7","compensatingAccountCode":"6410"}`
+
+func newCaseDesk(t *testing.T) caseDesk {
+	t.Helper()
 	authtest.Configure(t)
 	repo := repository.NewLedgerRepository(nil)
-	settleRepo := repository.NewSettlementRepository(nil)
-	caseRepo := repository.NewCaseRepository(nil)
-	srv := NewServer(repo, settleRepo, caseRepo, nil, false)
+	return caseDesk{t: t, repo: repo, srv: NewServer(repo, repository.NewSettlementRepository(nil), repository.NewCaseRepository(nil), nil, false)}
+}
 
-	financeStaff := auth.Identity{UserID: "fin-mgr-01", Roles: []string{"FINANCE_MGR"}, WarehouseScopes: []string{"ALL"}}
-
-	// 1. Initial collection entry for order O-SC11 (660,000 VND)
-	initialEntry, err := domain.NewPaymentCapturedEntry("je_init_sc11", "O-SC11", 660000, "PAYMENT_SERVICE")
-	if err != nil {
-		t.Fatalf("failed to create initial payment entry: %v", err)
-	}
-	if _, err := repo.RecordJournalEntry(t.Context(), initialEntry); err != nil {
-		t.Fatalf("failed to record initial payment entry: %v", err)
-	}
-
-	// 2. Import partner settlement CSV containing SC11 transaction
-	// Gross: 660,000, Fee in file: 6,600, Net payout: 650,000 -> 3,400 shortfall
-	csvContent := `transaction_ref,order_id,type,gross_amount_vnd,fee_amount_vnd,net_amount_vnd,transacted_at
-TX-SC11,O-SC11,COLLECTION,660000,6600,650000,2026-11-16T15:30:00+07:00`
-
-	importPayload, _ := json.Marshal(map[string]any{
-		"s3Key":   "s3://bucket/settlements/sc11.csv",
-		"content": csvContent,
-	})
-
-	rec := call(t, srv, http.MethodPost, "/api/v1/admin/ledger/settlements/import", string(importPayload), &financeStaff)
+func (d caseDesk) reconcile(rows string) string {
+	d.t.Helper()
+	body, _ := json.Marshal(map[string]string{"content": "transaction_ref,order_id,type,gross_amount_vnd,fee_amount_vnd,net_amount_vnd,transacted_at\n" + rows})
+	rec := call(d.t, d.srv, http.MethodPost, "/api/v1/admin/ledger/settlements/import", string(body), &maker)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("import failed: %d (%s)", rec.Code, rec.Body.String())
+		d.t.Fatalf("import: %d %s", rec.Code, rec.Body)
 	}
-
-	var importResp struct {
+	var imported struct {
 		Data struct {
 			Batch struct {
 				BatchID string `json:"batchId"`
 			} `json:"batch"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &importResp)
-	batchID := importResp.Data.Batch.BatchID
-	if batchID == "" {
-		t.Fatalf("expected non-empty batch ID, got: %s", rec.Body.String())
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		d.t.Fatal(err)
 	}
-
-	// 3. Run Matching Engine on the imported batch
-	matchRec := call(t, srv, http.MethodPost, "/api/v1/admin/ledger/settlements/batches/"+batchID+"/match", "", &financeStaff)
-	if matchRec.Code != http.StatusOK {
-		t.Fatalf("match failed: %d (%s)", matchRec.Code, matchRec.Body.String())
+	batchID := imported.Data.Batch.BatchID
+	if rec := call(d.t, d.srv, http.MethodPost, "/api/v1/admin/ledger/settlements/batches/"+batchID+"/match", "", &maker); rec.Code != http.StatusOK {
+		d.t.Fatalf("match: %d %s", rec.Code, rec.Body)
 	}
+	return batchID
+}
 
-	// 4. Query Discrepancy Cases
-	casesRec := call(t, srv, http.MethodGet, "/api/v1/admin/ledger/discrepancies?status=OPEN", "", &financeStaff)
-	if casesRec.Code != http.StatusOK {
-		t.Fatalf("list discrepancies failed: %d", casesRec.Code)
-	}
-
-	var casesResp struct {
+func (d caseDesk) find(kind domain.CaseKind) domain.ReconciliationCase {
+	d.t.Helper()
+	rec := call(d.t, d.srv, http.MethodGet, "/api/v1/admin/ledger/discrepancies", "", &maker)
+	var listed struct {
 		Data []domain.ReconciliationCase `json:"data"`
 	}
-	if err := json.Unmarshal(casesRec.Body.Bytes(), &casesResp); err != nil {
-		t.Fatalf("unmarshal cases error: %v", err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		d.t.Fatal(err)
 	}
-
-	if len(casesResp.Data) != 1 {
-		t.Fatalf("expected 1 open discrepancy case, got %d", len(casesResp.Data))
-	}
-
-	sc11Case := casesResp.Data[0]
-	if sc11Case.OrderID != "O-SC11" || sc11Case.DiscrepancyVND != 3400 || sc11Case.Status != "OPEN" {
-		t.Fatalf("unexpected case details: %+v", sc11Case)
-	}
-
-	// Check Account 1388 balance before resolution (should be Debit 3,400)
-	accountsBefore, _ := repo.ListAccounts(t.Context())
-	var acc1388Before int64
-	for _, acc := range accountsBefore {
-		if acc.AccountCode == "1388" {
-			acc1388Before = acc.BalanceVND
+	for _, c := range listed.Data {
+		if c.Kind == kind {
+			return c
 		}
 	}
-	if acc1388Before != 3400 {
-		t.Fatalf("expected account 1388 balance 3400 before resolution, got %d", acc1388Before)
-	}
+	d.t.Fatalf("no %s case in %+v", kind, listed.Data)
+	return domain.ReconciliationCase{}
+}
 
-	// 5. Resolve Discrepancy Case with Category FEE_ADJUSTMENT and Notes
-	resolvePayload := `{
-		"causeCategory": "FEE_ADJUSTMENT",
-		"resolutionNotes": "Partner applied extra international card fee surcharge (3,400 VND); verified per contract annex B",
-		"compensatingAccountCode": "6410"
-	}`
-	resolveRec := call(t, srv, http.MethodPost, "/api/v1/admin/ledger/discrepancies/"+sc11Case.CaseID+"/resolve", resolvePayload, &financeStaff)
-	if resolveRec.Code != http.StatusOK {
-		t.Fatalf("resolve failed: %d (%s)", resolveRec.Code, resolveRec.Body.String())
+func (d caseDesk) act(caseID, action, body string, who *auth.Identity, status int, code string) {
+	d.t.Helper()
+	rec := call(d.t, d.srv, http.MethodPost, "/api/v1/admin/ledger/discrepancies/"+caseID+"/"+action, body, who)
+	var failed struct {
+		Code string `json:"code"`
 	}
-
-	var resolveResp struct {
-		Data struct {
-			Case         domain.ReconciliationCase `json:"case"`
-			JournalEntry domain.JournalEntry       `json:"journalEntry"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(resolveRec.Body.Bytes(), &resolveResp); err != nil {
-		t.Fatalf("unmarshal resolve response error: %v", err)
-	}
-
-	if resolveResp.Data.Case.Status != "RESOLVED" {
-		t.Fatalf("expected case status RESOLVED, got %s", resolveResp.Data.Case.Status)
-	}
-	if resolveResp.Data.Case.CauseCategory != "FEE_ADJUSTMENT" {
-		t.Fatalf("expected FEE_ADJUSTMENT, got %s", resolveResp.Data.Case.CauseCategory)
-	}
-
-	// 6. Verify Compensating Journal Entry
-	je := resolveResp.Data.JournalEntry
-	if je.EventType != "DISCREPANCY_RESOLVED" {
-		t.Fatalf("expected DISCREPANCY_RESOLVED event, got %s", je.EventType)
-	}
-	if len(je.Postings) != 2 {
-		t.Fatalf("expected 2 postings, got %d", len(je.Postings))
-	}
-	var debitAcc, creditAcc string
-	var debitAmt, creditAmt int64
-	for _, p := range je.Postings {
-		if p.Direction == domain.DirectionDebit {
-			debitAcc = p.AccountCode
-			debitAmt = p.AmountVND
-		} else if p.Direction == domain.DirectionCredit {
-			creditAcc = p.AccountCode
-			creditAmt = p.AmountVND
+	if code != "" {
+		if err := json.Unmarshal(rec.Body.Bytes(), &failed); err != nil {
+			d.t.Fatal(err)
 		}
 	}
-	if debitAcc != "6410" || debitAmt != 3400 {
-		t.Fatalf("expected Debit 6410 of 3400, got %s %d", debitAcc, debitAmt)
+	if rec.Code != status || failed.Code != code {
+		d.t.Fatalf("%s by %s = %d %s", action, who.UserID, rec.Code, rec.Body)
 	}
-	if creditAcc != "1388" || creditAmt != 3400 {
-		t.Fatalf("expected Credit 1388 of 3400, got %s %d", creditAcc, creditAmt)
+}
+
+func (d caseDesk) balance(code string) int64 {
+	d.t.Helper()
+	account, err := d.repo.GetAccount(d.t.Context(), code)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return account.BalanceVND
+}
+
+func (d caseDesk) entries() int {
+	d.t.Helper()
+	_, total, err := d.repo.ListJournalEntries(d.t.Context(), "", 100, 0)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return total
+}
+
+func TestTwoPeopleCloseTheShortPayout(t *testing.T) {
+	d := newCaseDesk(t)
+	recordCollection(t, d.repo, "O-SC11", 660000)
+	d.reconcile("TX-SC11,O-SC11,COLLECTION,660000,6600,650000,2026-11-16")
+	c := d.find(domain.CaseAmountMismatch)
+	if c.DiscrepancyVND != 3400 || c.Status != "OPEN" || d.balance("1388") != 3400 {
+		t.Fatalf("case = %+v", c)
 	}
 
-	// 7. Verify Account 1388 balance after resolution is offset to 0
-	accountsAfter, _ := repo.ListAccounts(t.Context())
-	var acc1388After int64
-	for _, acc := range accountsAfter {
-		if acc.AccountCode == "1388" {
-			acc1388After = acc.BalanceVND
-		}
+	for _, body := range []string{
+		`{"resolutionNotes":"n","evidenceReference":"e"}`,
+		`{"causeCategory":"OTHER","evidenceReference":"e"}`,
+		`{"causeCategory":"OTHER","resolutionNotes":"n"}`,
+		`{"causeCategory":"OTHER","resolutionNotes":"n","evidenceReference":"e","writeOff":true}`,
+		`{"causeCategory":"OTHER","resolutionNotes":"n","evidenceReference":"e","compensatingAccountCode":"5110"}`,
+	} {
+		d.act(c.CaseID, "propose", body, &maker, 400, "VALIDATION_FAILED")
 	}
-	if acc1388After != 0 {
-		t.Fatalf("expected account 1388 balance offset to 0, got %d", acc1388After)
+	before := d.entries()
+	d.act(c.CaseID, "approve", "", &checker, 409, "INVALID_CASE_STATE")
+	d.act(c.CaseID, "propose", proposalBody, &manager, 200, "")
+	d.act(c.CaseID, "approve", "", &manager, 403, "SELF_APPROVAL")
+	d.act(c.CaseID, "approve", "", &maker, 403, "FORBIDDEN")
+	d.act(c.CaseID, "reject", `{"notes":""}`, &checker, 400, "VALIDATION_FAILED")
+	d.act(c.CaseID, "reject", `{"notes":"attach the contract"}`, &checker, 200, "")
+	if got := d.find(domain.CaseAmountMismatch); got.Status != "OPEN" || got.RejectionNotes != "attach the contract" || d.entries() != before {
+		t.Fatalf("after reject = %+v", got)
+	}
+	d.act(c.CaseID, "propose", proposalBody, &maker, 200, "")
+	d.act(c.CaseID, "approve", "", &checker, 200, "")
+	got := d.find(domain.CaseAmountMismatch)
+	if got.Status != "RESOLVED" || got.ProposedBy != "fin-01" || got.ResolvedBy != "ops-01" || d.entries() != before+1 || d.balance("1388") != 0 || d.balance("5110") != 660000 {
+		t.Fatalf("after approval = %+v", got)
+	}
+	d.act(c.CaseID, "approve", "", &checker, 409, "INVALID_CASE_STATE")
+	d.act("case-nope", "approve", "", &checker, 404, "NOT_FOUND")
+	d.act(c.CaseID, "resolve", proposalBody, &checker, 404, "")
+}
+
+func TestAMissingCaseIsWrittenOffByTwoPeopleOrNotAtAll(t *testing.T) {
+	d := newCaseDesk(t)
+	recordCollection(t, d.repo, "O-PRESENT", 100000)
+	recordCollection(t, d.repo, "O-LOST", 200000)
+	recordCollection(t, d.repo, "O-LATE", 300000)
+	d.reconcile("TX-1,O-PRESENT,COLLECTION,100000,1000,99000,2026-11-16")
+	lost, late := "case_missing_evt-O-LOST", "case_missing_evt-O-LATE"
+	writeOff := `{"causeCategory":"GATEWAY_DISPUTE","resolutionNotes":"never paid","evidenceReference":"TICKET-3","writeOff":true}`
+
+	d.act(lost, "propose", proposalBody, &maker, 400, "VALIDATION_FAILED")
+	d.act(lost, "propose", writeOff, &maker, 200, "")
+	d.act(late, "propose", writeOff, &maker, 200, "")
+	before := d.entries()
+	d.act(lost, "approve", "", &checker, 200, "")
+	movement, _ := d.repo.Movement("evt-O-LOST")
+	if movement.WrittenOffCaseID != lost || d.entries() != before+1 {
+		t.Fatalf("written off movement = %+v", movement)
 	}
 
-	// 8. Subsequent resolve attempt on same case is rejected with 409 Conflict
-	dupRec := call(t, srv, http.MethodPost, "/api/v1/admin/ledger/discrepancies/"+sc11Case.CaseID+"/resolve", resolvePayload, &financeStaff)
-	if dupRec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict on already resolved case, got %d", dupRec.Code)
+	d.reconcile("TX-2,O-LATE,COLLECTION,300000,3000,297000,2026-11-16")
+	before = d.entries()
+	d.act(late, "approve", "", &checker, 409, "INVALID_CASE_STATE")
+	if d.entries() != before {
+		t.Fatal("a settled record was written off")
 	}
 }

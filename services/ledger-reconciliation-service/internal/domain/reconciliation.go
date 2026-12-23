@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"fmt"
 	"time"
 )
 
@@ -24,12 +23,6 @@ func CutoffForDate(t time.Time) (time.Time, time.Time) {
 	start := time.Date(inLoc.Year(), inLoc.Month(), inLoc.Day(), 0, 0, 0, 0, CutoffLocation)
 	end := time.Date(inLoc.Year(), inLoc.Month(), inLoc.Day(), 23, 59, 59, 999999999, CutoffLocation)
 	return start, end
-}
-
-// BelongsToCutoffPeriod checks if a transaction time falls within the period cutoff for the target date
-func BelongsToCutoffPeriod(txTime time.Time, periodDate time.Time) bool {
-	start, end := CutoffForDate(periodDate)
-	return (txTime.Equal(start) || txTime.After(start)) && (txTime.Equal(end) || txTime.Before(end))
 }
 
 // MatchResult represents the evaluation result for a single settlement line
@@ -70,41 +63,4 @@ type ReconciliationOverview struct {
 	MatchedLines           int   `json:"matchedLines"`
 	OpenDiscrepancies      int   `json:"openDiscrepancies"`
 	TotalDiscrepancyVND    int64 `json:"totalDiscrepancyVnd"`
-}
-
-// EvaluateSettlementLine matches a settlement line against expected payout with standard 1% gateway fee
-// SC11 Scenario:
-// Gross: 660,000 VND
-// Fee 1%: 6,600 VND
-// Expected Net: 653,400 VND
-// Actual Net: 650,000 VND -> Discrepancy: 3,400 VND shortfall
-func EvaluateSettlementLine(line SettlementLine, feePct int64) MatchResult {
-	if feePct <= 0 {
-		feePct = 1 // default 1% simulated partner fee
-	}
-
-	fee := (line.GrossAmountVND * feePct) / 100
-	expected := line.GrossAmountVND - fee
-	diff := expected - line.NetAmountVND
-
-	status := "MATCHED"
-	msg := fmt.Sprintf("Line #%d matched perfectly with 1%% fee (%d VND)", line.LineNumber, fee)
-	if diff != 0 {
-		status = "DISCREPANCY_OPEN"
-		msg = fmt.Sprintf("Line #%d discrepancy detected: expected payout %d VND, partner paid %d VND (shortfall %d VND)",
-			line.LineNumber, expected, line.NetAmountVND, diff)
-	}
-
-	return MatchResult{
-		LineNumber:        line.LineNumber,
-		TransactionRef:    line.TransactionRef,
-		OrderID:           line.OrderID,
-		GrossAmountVND:    line.GrossAmountVND,
-		CalculatedFeeVND:  fee,
-		ExpectedPayoutVND: expected,
-		ActualPayoutVND:   line.NetAmountVND,
-		DiscrepancyVND:    diff,
-		Status:            status,
-		Message:           msg,
-	}
 }
