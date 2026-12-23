@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	ErrQuoteNotFound = errors.New("không tìm thấy báo giá")
-	ErrSkuNotFound   = errors.New("không tìm thấy mã SKU trong bảng giá")
+	ErrQuoteNotFound = errors.New("quote not found")
+	ErrSkuNotFound   = errors.New("SKU not found in the price list")
 	// ErrSkuNotOrderable means the SKU exists but cannot be bought now: its product is not published or it has
 	// no price in effect.
 	ErrSkuNotOrderable = errors.New("SKU is not orderable")

@@ -57,6 +57,9 @@ jobs:
       - name: Build and run foundation tests
         run: pnpm test:foundation
 
+      - name: Run unit tests
+        run: pnpm test
+
   integration:
     name: Go integration tests
     runs-on: ubuntu-latest

@@ -59,7 +59,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	targetBase := rt.resolveTarget(r.URL.Path)
 	if targetBase == "" {
-		response.Error(w, r, http.StatusNotFound, "ROUTE_NOT_FOUND", "Không tìm thấy microservice đích cho đường dẫn "+r.URL.Path, nil)
+		response.Error(w, r, http.StatusNotFound, "ROUTE_NOT_FOUND", "No service handles the path "+r.URL.Path, nil)
 		return
 	}
 
@@ -87,7 +87,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		proxy.Transport = rt.Transport
 	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
-		response.Error(rw, req, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "Microservice đích tạm thời không phản hồi: "+proxyErr.Error(), nil)
+		response.Error(rw, req, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "The service is temporarily unavailable: "+proxyErr.Error(), nil)
 	}
 	proxy.ServeHTTP(w, r)
 }
