@@ -329,6 +329,9 @@ services:
       MIGRATE_ON_START: "true"
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
       PAYMENT_SIMULATOR_ENABLED: ${PAYMENT_SIMULATOR_ENABLED:-false}
+      LOCAL_PAYMENT_ENABLED: ${LOCAL_PAYMENT_ENABLED:-false}
+      LOCAL_PAYMENT_FAILURE_PERCENT: ${LOCAL_PAYMENT_FAILURE_PERCENT:-30}
+      LOCAL_PAYMENT_DELAY_MS: ${LOCAL_PAYMENT_DELAY_MS:-2500}
     depends_on: *infra-healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8084/health"]

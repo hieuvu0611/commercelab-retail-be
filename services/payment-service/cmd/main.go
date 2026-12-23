@@ -192,6 +192,11 @@ func main() {
 	simulator := config.EnvOrDefault("PAYMENT_SIMULATOR_ENABLED", "") == "true" ||
 		(config.IsDev() && config.EnvOrDefault("PAYMENT_SIMULATOR_ENABLED", "") != "false")
 
+	local, err := loadLocalPayment(os.Getenv)
+	if err != nil {
+		log.Fatalf("[payment-service] %v", err)
+	}
+
 	ctx := context.Background()
 	if migrate.EnabledOnStart() {
 		if _, err := migrate.Up(ctx, pgURL, migrations.FS); err != nil {
@@ -218,8 +223,9 @@ func main() {
 	if err != nil || refundEvery < 500*time.Millisecond {
 		log.Fatalf("[payment-service] PAYMENT_REFUND_INTERVAL must be a duration of at least 500ms: %v", err)
 	}
-	// Refund obligations (cancelled paid orders, late captures) are paid out through the simulated provider.
-	go (&refund.Worker{Store: store, Provider: refund.NewSimulator()}).Run(ctx, refundEvery)
+	if simulator || local.Enabled {
+		go (&refund.Worker{Store: store, Provider: refund.NewSimulator()}).Run(ctx, refundEvery)
+	}
 	orders := orderclient.New(config.EnvOrDefault("ORDER_SERVICE_URL", "http://localhost:8083"), svcclient.New(svcclient.Config{MaxRetries: 2}))
 	codHandler := &codsync.Handler{Store: store, Orders: orders}
 	go func() {
@@ -233,7 +239,7 @@ func main() {
 		}
 	}()
 	log.Printf("[payment-service] listening on :%s (schema: payments, simulator: %v)", port, simulator)
-	if err := httpserver.ListenAndServe(":"+port, NewServer(domain.NewPaymentEngine(), store, Options{SimulatorEnabled: simulator, WebhookSecret: webhookSecret, Orders: orders})); err != nil {
+	if err := httpserver.ListenAndServe(":"+port, NewServer(domain.NewPaymentEngine(), store, Options{SimulatorEnabled: simulator, Local: local, WebhookSecret: webhookSecret, Orders: orders})); err != nil {
 		log.Fatal(err)
 	}
 }
