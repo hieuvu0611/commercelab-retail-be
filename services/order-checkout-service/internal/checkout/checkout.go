@@ -283,7 +283,7 @@ func (s *Service) Place(ctx context.Context, p Principal, key, quoteID, paymentM
 	// The frozen snapshot (I04) exists before anything is reserved: without it the order is closed.
 	if err := s.Snapshots.Save(ctx, buildSnapshot(quote, stored, address)); err != nil {
 		log.Printf("[order] cannot store the snapshot of order %s: %s", stored.OrderID, redact(err))
-		return s.close(ctx, stored, saga.StatePending, saga.ReserveFailed{}, FailureDependencyUnavailable), false, nil
+		return s.abandon(ctx, stored, FailureDependencyUnavailable, false), false, nil
 	}
 	return s.run(ctx, p, stored), false, nil
 }
@@ -342,13 +342,13 @@ func (s *Service) buildOrder(q Quote, expires time.Time) orders.Order {
 func (s *Service) run(ctx context.Context, p Principal, o orders.Order) orders.Order {
 	if o.VoucherCode != "" {
 		if err := s.Vouchers.Reserve(ctx, o.VoucherCode, p.UserID, o.OrderID, s.now()); err != nil {
-			return s.close(ctx, o, saga.StatePending, saga.ReserveFailed{}, failureOf(err))
+			return s.abandon(ctx, o, failureOf(err), false)
 		}
 	}
 	if s.Promotions != nil && len(o.AppliedPromotions) > 0 {
 		for _, ap := range o.AppliedPromotions {
 			if err := s.Promotions.Reserve(ctx, ap.CampaignID, p.UserID, o.OrderID, ap.DiscountVND, s.now()); err != nil {
-				return s.close(ctx, o, saga.StatePending, saga.ReserveFailed{}, failureOf(err))
+				return s.abandon(ctx, o, failureOf(err), false)
 			}
 		}
 	}
@@ -372,56 +372,48 @@ func (s *Service) run(ctx context.Context, p Principal, o orders.Order) orders.O
 		reserveErr = s.Stock.Reserve(ctx, o.OrderID, o.WarehouseID, lines)
 	}
 	if reserveErr != nil {
-		if !errors.Is(reserveErr, ErrOutOfStock) {
-			// A timeout does not say whether the stock was taken: release it to be safe (idempotent).
-			s.releaseStock(ctx, o.OrderID)
-		}
-		return s.close(ctx, o, saga.StatePending, saga.ReserveFailed{}, failureOf(reserveErr))
+		// A timeout does not say whether the stock was taken: release it to be safe (idempotent).
+		return s.abandon(ctx, o, failureOf(reserveErr), !errors.Is(reserveErr, ErrOutOfStock))
 	}
 	if o.PaymentMethod == PaymentMethodCOD {
 		if err := s.Stock.Commit(ctx, o.OrderID); err != nil {
-			s.releaseStock(ctx, o.OrderID)
-			s.releaseVoucher(ctx, o)
-			return s.close(ctx, o, saga.StatePending, saga.ReserveFailed{}, FailureDependencyUnavailable)
+			return s.abandon(ctx, o, FailureDependencyUnavailable, true)
 		}
-		if o.VoucherCode != "" {
-			_ = s.Vouchers.Consume(ctx, o.VoucherCode, o.OrderID)
-		}
-		if s.Promotions != nil && len(o.AppliedPromotions) > 0 {
-			_ = s.Promotions.ConsumeOrder(ctx, o.OrderID)
+		if _, err := s.Payments.CreateCODAttempt(ctx, o.OrderID, p.UserID, o.TotalPayableVND); err != nil {
+			log.Printf("[order] COD payment attempt creation failed for order %s: %s", o.OrderID, redact(err))
+			return s.abandon(ctx, o, FailureDependencyUnavailable, true)
 		}
 		confirmed, err := s.Orders.Transition(ctx, o.OrderID, string(saga.StatePending), string(saga.StateConfirmed), PayCODPending, "", s.orderConfirmed(o, 0))
 		if err != nil {
-			return s.undoAfterStoreFailure(ctx, o)
+			return s.abandon(ctx, o, FailureDependencyUnavailable, true)
 		}
-		if _, err := s.Payments.CreateCODAttempt(ctx, confirmed.OrderID, p.UserID, confirmed.TotalPayableVND); err != nil {
-			log.Printf("[order] COD payment attempt creation failed for order %s, rolling back confirmation: %v", confirmed.OrderID, err)
-			if relErr := s.Stock.ReleaseCommitted(ctx, confirmed.OrderID); relErr != nil {
-				log.Printf("[order] rollback release committed stock failed for %s: %v", confirmed.OrderID, relErr)
-			}
-			s.releaseVoucher(ctx, confirmed)
-			if closed, tErr := s.Orders.Transition(ctx, confirmed.OrderID, string(saga.StateConfirmed), string(saga.StateFailedClosed), saga.PayFailed, FailureDependencyUnavailable,
-				s.orderFailed(confirmed, FailureDependencyUnavailable, saga.PayFailed)); tErr == nil {
-				return closed
-			}
-			confirmed.Status = string(saga.StateFailedClosed)
-			confirmed.PaymentStatus = saga.PayFailed
-			confirmed.FailureCode = FailureDependencyUnavailable
-			return confirmed
-		}
+		s.consumeUses(ctx, confirmed)
 		s.clearCart(ctx, confirmed)
 		return confirmed
 	}
 
 	reserved, err := s.transition(ctx, o, saga.StatePending, saga.Reserved{}, "")
 	if err != nil {
-		return s.undoAfterStoreFailure(ctx, o)
+		return s.abandon(ctx, o, FailureDependencyUnavailable, true)
 	}
 
 	if _, err := s.Payments.CreateAttempt(ctx, reserved.OrderID, p.UserID, reserved.TotalPayableVND); err != nil {
-		return s.close(ctx, reserved, saga.StateReserved, saga.PaymentFailed{}, failureOf(err))
+		return s.abandonReserved(ctx, reserved, failureOf(err))
 	}
 	return reserved
+}
+
+func (s *Service) consumeUses(ctx context.Context, o orders.Order) {
+	if o.VoucherCode != "" {
+		if err := s.Vouchers.Consume(ctx, o.VoucherCode, o.OrderID); err != nil {
+			log.Printf("[order] voucher consume failed for order %s (the sweeper repeats it): %s", o.OrderID, redact(err))
+		}
+	}
+	if s.Promotions != nil && len(o.AppliedPromotions) > 0 {
+		if err := s.Promotions.ConsumeOrder(ctx, o.OrderID); err != nil {
+			log.Printf("[order] promotion consume failed for order %s (the sweeper repeats it): %s", o.OrderID, redact(err))
+		}
+	}
 }
 
 // failureOf maps a step error to the failure code stored on the order.
@@ -438,30 +430,69 @@ func failureOf(err error) string {
 	return FailureDependencyUnavailable
 }
 
-// close applies the saga's failure event: it runs the release effects first (they are idempotent, so a crash
-// before the state is stored is repaired by running them again) and then stores the closed state.
-func (s *Service) close(ctx context.Context, o orders.Order, from saga.State, ev saga.Event, failureCode string) orders.Order {
-	res, err := saga.Next(from, ev)
-	if err != nil {
-		log.Printf("[order] saga transition rejected for order %s: %v", o.OrderID, err)
-		return o
+func (s *Service) abandon(ctx context.Context, o orders.Order, code string, stockMayBeHeld bool) orders.Order {
+	closed, err := s.closePending(ctx, o, code, stockMayBeHeld)
+	if errors.Is(err, orders.ErrStaleState) {
+		return s.superseded(ctx, o, stockMayBeHeld, saga.PayUnpaid, code)
 	}
-	s.apply(ctx, o, res.Effects)
-	if from == saga.StateReserved {
-		// The attempt may exist even if its creation call failed on the way back: close it so a payment that
-		// still arrives is refunded instead of landing on a closed order.
-		if err := s.Payments.CloseAttempt(ctx, ids.PaymentAttemptID(o.OrderID)); err != nil {
-			log.Printf("[order] payment attempt close failed for order %s (the sweeper repeats it): %s", o.OrderID, redact(err))
-		}
-	}
-	closed, err := s.Orders.Transition(ctx, o.OrderID, string(from), string(res.State), res.PaymentStatus, failureCode,
-		s.orderFailed(o, failureCode, res.PaymentStatus))
 	if err != nil {
-		log.Printf("[order] cannot store the closed state of order %s: %v", o.OrderID, err)
-		o.Status, o.PaymentStatus, o.FailureCode = string(res.State), res.PaymentStatus, failureCode
-		return o
+		return shownClosed(o, saga.PayUnpaid, code, err)
 	}
 	return closed
+}
+
+func (s *Service) closePending(ctx context.Context, o orders.Order, code string, stockMayBeHeld bool) (orders.Order, error) {
+	if err := s.claim(ctx, &o, "", saga.StateFailedClosed, code); err != nil {
+		return o, err
+	}
+	if stockMayBeHeld {
+		if err := s.Stock.Release(ctx, o.OrderID); err != nil {
+			return o, err
+		}
+	}
+	if err := s.releaseVoucher(ctx, o); err != nil {
+		return o, err
+	}
+	if o.PaymentMethod == PaymentMethodCOD {
+		if err := s.Payments.CloseAttempt(ctx, ids.PaymentAttemptID(o.OrderID)); err != nil {
+			return o, err
+		}
+	}
+	return s.Orders.Transition(ctx, o.OrderID, string(saga.StatePending), string(saga.StateFailedClosed), saga.PayUnpaid, code,
+		s.orderFailed(o, code, saga.PayUnpaid))
+}
+
+func (s *Service) abandonReserved(ctx context.Context, o orders.Order, code string) orders.Order {
+	err := s.claim(ctx, &o, "", saga.StateFailedClosed, code)
+	if err == nil {
+		var closed orders.Order
+		if closed, err = s.step(ctx, o, saga.PaymentFailed{}); err == nil {
+			return closed
+		}
+	}
+	if errors.Is(err, orders.ErrStaleState) {
+		return s.superseded(ctx, o, false, saga.PayFailed, code)
+	}
+	return shownClosed(o, saga.PayFailed, code, err)
+}
+
+func (s *Service) superseded(ctx context.Context, o orders.Order, stockMayBeHeld bool, paymentStatus, code string) orders.Order {
+	stored, err := s.Orders.Get(ctx, o.OrderID)
+	if err != nil {
+		return shownClosed(o, paymentStatus, code, err)
+	}
+	if stockMayBeHeld && stored.Status == string(saga.StateFailedClosed) {
+		if err := s.Stock.Release(ctx, o.OrderID); err != nil {
+			log.Printf("[order] stock release failed for closed order %s (the reservation expires on its own): %s", o.OrderID, redact(err))
+		}
+	}
+	return stored
+}
+
+func shownClosed(o orders.Order, paymentStatus, code string, cause error) orders.Order {
+	log.Printf("[order] closing order %s is unfinished (the sweeper repeats it): %s", o.OrderID, redact(cause))
+	o.Status, o.PaymentStatus, o.FailureCode = string(saga.StateFailedClosed), paymentStatus, code
+	return o
 }
 
 func (s *Service) transition(ctx context.Context, o orders.Order, from saga.State, ev saga.Event, failureCode string) (orders.Order, error) {
@@ -472,45 +503,31 @@ func (s *Service) transition(ctx context.Context, o orders.Order, from saga.Stat
 	return s.Orders.Transition(ctx, o.OrderID, string(from), string(res.State), res.PaymentStatus, failureCode)
 }
 
-// undoAfterStoreFailure releases what was taken when the new state could not be stored.
-func (s *Service) undoAfterStoreFailure(ctx context.Context, o orders.Order) orders.Order {
-	s.releaseStock(ctx, o.OrderID)
-	s.releaseVoucher(ctx, o)
-	o.FailureCode = FailureDependencyUnavailable
-	return o
-}
-
-// apply runs the release effects of a failed placement. The effects of a payment outcome (commit, consume,
-// exception hold, refund) are run by ApplyPayment.
-func (s *Service) apply(ctx context.Context, o orders.Order, effects []saga.Effect) {
+func (s *Service) apply(ctx context.Context, o orders.Order, effects []saga.Effect) error {
 	for _, e := range effects {
+		var err error
 		switch e {
 		case saga.ReleaseStock:
-			s.releaseStock(ctx, o.OrderID)
+			err = s.Stock.Release(ctx, o.OrderID)
 		case saga.ReleaseVoucher:
-			s.releaseVoucher(ctx, o)
+			err = s.releaseVoucher(ctx, o)
+		}
+		if err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-func (s *Service) releaseStock(ctx context.Context, orderID string) {
-	if err := s.Stock.Release(ctx, orderID); err != nil {
-		// The reservation also expires by itself after its TTL, so a failed release is logged, not fatal.
-		log.Printf("[order] stock release failed for order %s (the reservation expires on its own): %v", orderID, redact(err))
-	}
-}
-
-func (s *Service) releaseVoucher(ctx context.Context, o orders.Order) {
+func (s *Service) releaseVoucher(ctx context.Context, o orders.Order) error {
+	var voucherErr, promotionErr error
 	if o.VoucherCode != "" {
-		if err := s.Vouchers.Release(ctx, o.VoucherCode, o.OrderID); err != nil {
-			log.Printf("[order] voucher release failed for order %s: %v", o.OrderID, redact(err))
-		}
+		voucherErr = s.Vouchers.Release(ctx, o.VoucherCode, o.OrderID)
 	}
 	if s.Promotions != nil && len(o.AppliedPromotions) > 0 {
-		if err := s.Promotions.ReleaseOrder(ctx, o.OrderID); err != nil {
-			log.Printf("[order] promotion release failed for order %s: %v", o.OrderID, redact(err))
-		}
+		promotionErr = s.Promotions.ReleaseOrder(ctx, o.OrderID)
 	}
+	return errors.Join(voucherErr, promotionErr)
 }
 
 // redact keeps log lines free of anything but the error class: peers' messages are not logged verbatim.

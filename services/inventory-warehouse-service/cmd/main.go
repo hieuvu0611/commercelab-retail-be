@@ -168,6 +168,10 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			dependency.WriteUnavailable(w, r, err)
 			return
 		}
+		if errors.Is(err, domain.ErrStockHandedOver) {
+			response.Error(w, r, http.StatusConflict, "STOCK_HANDED_OVER", err.Error(), nil)
+			return
+		}
 		if err != nil {
 			response.Error(w, r, http.StatusConflict, "RELEASE_RESERVATION_FAILED", err.Error(), nil)
 			return

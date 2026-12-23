@@ -49,10 +49,9 @@ type Fulfillment interface {
 }
 
 // Cancel applies the customer's cancellation (B05, P06) to the order of userID. Another customer's order looks
-// missing. It is idempotent: a cancelled order is returned as it is and no effect runs again. Every effect is
-// idempotent and runs before the state is stored, so a failure leaves the order as it was and the call can be
-// repeated. A paid order whose parcel is being picked or packed becomes CANCEL_REQUESTED (case 3, SC06) and is
-// settled later by SettleCancel. Errors: orders.ErrNotFound, ErrNotCancellable, ErrHandedOver, ErrPaymentUnresolved,
+// missing. It is idempotent: a cancelled order is returned as it is and no effect runs again. A paid
+// order whose parcel is being picked or packed becomes CANCEL_REQUESTED (case 3, SC06) and is settled later by
+// SettleCancel. Errors: orders.ErrNotFound, ErrNotCancellable, ErrHandedOver, ErrPaymentUnresolved,
 // orders.ErrStaleState and dependency errors (retryable).
 func (s *Service) Cancel(ctx context.Context, userID, orderID string) (orders.Order, error) {
 	defer s.locks.lock(orderID)()
@@ -78,6 +77,13 @@ func (s *Service) Cancel(ctx context.Context, userID, orderID string) (orders.Or
 const maxCancelRetries = 3
 
 func (s *Service) cancel(ctx context.Context, o orders.Order) (orders.Order, error) {
+	if o.SettlingTo == string(saga.StateFailedClosed) {
+		finished, err := s.finishClaimed(ctx, o)
+		if err != nil {
+			return o, err
+		}
+		o = finished
+	}
 	switch saga.State(o.Status) {
 	case saga.StateCancelled:
 		return s.repairRefund(ctx, o)
@@ -104,6 +110,9 @@ func (s *Service) repairRefund(ctx context.Context, o orders.Order) (orders.Orde
 // cancelHeld handles an order that waits for its payment (cases 1 and 5). The payment service is asked first:
 // a capture or an unknown outcome whose callback was lost changes which case applies.
 func (s *Service) cancelHeld(ctx context.Context, o orders.Order) (orders.Order, error) {
+	if o.SettlingTo == string(saga.StateCancelled) {
+		return s.cancelUnpaid(ctx, o)
+	}
 	state, found, err := s.Payments.AttemptState(ctx, o.OrderID)
 	if err != nil {
 		return o, err
@@ -124,17 +133,22 @@ func (s *Service) cancelHeld(ctx context.Context, o orders.Order) (orders.Order,
 	return s.cancelUnpaid(ctx, o)
 }
 
-// cancelUnpaid is case 1: the attempt is closed first (a payment that still arrives is refunded), then stock and
+// cancelUnpaid is case 1: the attempt is closed (a payment that still arrives is refunded), then stock and
 // voucher go back. Money that slipped in before the close is owed back as well.
 func (s *Service) cancelUnpaid(ctx context.Context, o orders.Order) (orders.Order, error) {
 	res, err := saga.Next(saga.StateReserved, saga.CustomerCancelled{})
 	if err != nil {
 		return o, err
 	}
+	if err := s.claim(ctx, &o, "", saga.StateCancelled, o.FailureCode); err != nil {
+		return o, err
+	}
 	if err := s.Payments.CloseAttemptForCancel(ctx, ids.PaymentAttemptID(o.OrderID)); err != nil {
 		return o, err
 	}
-	s.apply(ctx, o, res.Effects)
+	if err := s.apply(ctx, o, res.Effects); err != nil {
+		return o, err
+	}
 	state, found, err := s.Payments.AttemptState(ctx, o.OrderID)
 	if err != nil {
 		return o, err

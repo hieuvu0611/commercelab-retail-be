@@ -5,6 +5,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/domain"
+	"github.com/jackc/pgx/v5"
 )
 
 // ReleaseCommittedReservation releases all committed stock of a paid order back to available (B05).
@@ -49,28 +50,35 @@ func (r *InventoryRepository) ReleaseCommittedForWarehouse(ctx context.Context, 
 		if rec.Status != "COMMITTED" {
 			return nil, domain.ErrInvalidReservationState
 		}
-		for _, line := range rec.Lines {
-			if _, err := tx.Exec(ctx, `
-				UPDATE stock_items SET committed = committed - $1, version = version + 1, updated_at = NOW()
-				WHERE sku_id = $2 AND warehouse_id = $3
-			`, line.Quantity, line.SkuID, rec.WarehouseID); err != nil {
-				return nil, dependency.Wrap(err)
-			}
-			m := lineMovement(domain.MovementRelease, rec.WarehouseID, orderID, line, "paid order cancelled before handover")
-			m.ActorID = actor
-			if err := insertMovement(ctx, tx, m); err != nil {
-				return nil, err
-			}
+		if err := releaseCommittedStock(ctx, tx, rec, actor, "paid order cancelled before handover"); err != nil {
+			return nil, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE reservations SET status = 'RELEASED', version = version + 1 WHERE reservation_id = $1`, rec.ReservationID); err != nil {
-			return nil, dependency.Wrap(err)
-		}
-		rec.Status = "RELEASED"
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, dependency.Wrap(err)
 	}
 	return &recs[0], nil
+}
+
+func releaseCommittedStock(ctx context.Context, tx pgx.Tx, rec *ReservationRecord, actor, reason string) error {
+	for _, line := range rec.Lines {
+		if _, err := tx.Exec(ctx, `
+			UPDATE stock_items SET committed = committed - $1, version = version + 1, updated_at = NOW()
+			WHERE sku_id = $2 AND warehouse_id = $3
+		`, line.Quantity, line.SkuID, rec.WarehouseID); err != nil {
+			return dependency.Wrap(err)
+		}
+		m := lineMovement(domain.MovementRelease, rec.WarehouseID, rec.OrderID, line, reason)
+		m.ActorID = actor
+		if err := insertMovement(ctx, tx, m); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE reservations SET status = 'RELEASED', version = version + 1 WHERE reservation_id = $1`, rec.ReservationID); err != nil {
+		return dependency.Wrap(err)
+	}
+	rec.Status = "RELEASED"
+	return nil
 }
 
 func (r *InventoryRepository) releaseCommittedInMemory(orderID, warehouseID, actor string) (*ReservationRecord, error) {

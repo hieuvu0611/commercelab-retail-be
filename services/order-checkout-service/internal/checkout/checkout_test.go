@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/orders"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/saga"
@@ -45,6 +46,7 @@ type fakeStock struct {
 	holds             int
 	commitErr         error
 	holdErr           error
+	releaseErr        error
 	reserveFn         func() error
 	lastLines         []StockLine
 	lastWH            string
@@ -78,6 +80,9 @@ func (f *fakeStock) ExceptionHold(context.Context, string) error {
 func (f *fakeStock) Release(context.Context, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
 	f.releases++
 	return nil
 }
@@ -499,5 +504,61 @@ func TestConcurrentDuplicatesRunTheSagaOnce_SC04(t *testing.T) {
 	}
 	if len(distinct) != 1 || f.stock.reserves != 1 || f.payments.calls != 1 {
 		t.Fatalf("distinct orders=%d stock=%d payments=%d, want 1 each", len(distinct), f.stock.reserves, f.payments.calls)
+	}
+}
+
+type failingConfirm struct {
+	orders.Store
+	failed, replyLost bool
+}
+
+func (f *failingConfirm) Transition(ctx context.Context, orderID, from, to, paymentStatus, failureCode string, ev ...events.DomainEvent) (orders.Order, error) {
+	if to == string(saga.StateConfirmed) && !f.failed {
+		f.failed = true
+		if f.replyLost {
+			if _, err := f.Store.Transition(ctx, orderID, from, to, paymentStatus, failureCode, ev...); err != nil {
+				return orders.Order{}, err
+			}
+		}
+		return orders.Order{}, dependency.Wrap(errors.New("store down"))
+	}
+	return f.Store.Transition(ctx, orderID, from, to, paymentStatus, failureCode, ev...)
+}
+
+func TestFailedCODPlacementGivesEverythingBack(t *testing.T) {
+	cases := map[string]func(*fixture){
+		"order cannot be saved":     func(f *fixture) { f.svc.Orders = &failingConfirm{Store: f.orders} },
+		"payment record fails":      func(f *fixture) { f.payments.failure = dependency.Wrap(errors.New("payment down")) },
+		"stock cannot be committed": func(f *fixture) { f.stock.commitErr = dependency.Wrap(errors.New("inventory down")) },
+	}
+	for name, breakIt := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture()
+			breakIt(f)
+			o, _, err := placeWithMethod(t, f, lan, "key-1", "Q-1", PaymentMethodCOD)
+			if err != nil || o.Status != string(saga.StateFailedClosed) {
+				t.Fatalf("place = %+v %v", o, err)
+			}
+			stored, _ := f.orders.Get(context.Background(), o.OrderID)
+			if stored.Status != string(saga.StateFailedClosed) || f.stock.releases != 1 || f.stock.committedReleases != 0 || len(f.payments.closes) != 1 {
+				t.Fatalf("stored=%+v releases=%d committed=%d closes=%v", stored, f.stock.releases, f.stock.committedReleases, f.payments.closes)
+			}
+			c, _ := f.vouchers.Get(context.Background(), "WELCOME10")
+			if c.ReservedQuota != 0 || c.ConsumedQuota != 0 || countEvents(f, events.EventOrderConfirmed) != 0 {
+				t.Fatalf("voucher reserved=%d consumed=%d events=%v", c.ReservedQuota, c.ConsumedQuota, f.eventTypes())
+			}
+		})
+	}
+}
+
+func TestCODConfirmationWhoseReplyWasLostKeepsTheStock(t *testing.T) {
+	f := newFixture()
+	f.svc.Orders = &failingConfirm{Store: f.orders, replyLost: true}
+	o, _, err := placeWithMethod(t, f, lan, "key-1", "Q-1", PaymentMethodCOD)
+	if err != nil || o.Status != string(saga.StateConfirmed) {
+		t.Fatalf("place = %+v %v", o, err)
+	}
+	if f.stock.releases != 0 || len(f.payments.closes) != 0 {
+		t.Fatalf("releases=%d closes=%v", f.stock.releases, f.payments.closes)
 	}
 }

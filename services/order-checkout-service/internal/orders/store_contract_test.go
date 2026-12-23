@@ -283,11 +283,62 @@ func runCaptureContract(t *testing.T, newStore func(t *testing.T) Store, uniq fu
 	if err := s.RecordRefund(ctx, "O-missing", 1, 0, "REFUNDED"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing order = %v", err)
 	}
+	if err := s.RecordRefund(ctx, o.OrderID, 200000, 460000, "PARTIALLY_REFUNDED"); err != nil {
+		t.Fatalf("older payout = %v", err)
+	}
+	if err := s.RecordCapture(ctx, o.OrderID, 660000, 660000); err != nil {
+		t.Fatalf("late capture = %v", err)
+	}
+	if _, err := s.Transition(ctx, o.OrderID, got.Status, got.Status, "REFUND_PENDING", ""); err != nil {
+		t.Fatalf("stale status write = %v", err)
+	}
+	late, _ := s.Get(ctx, o.OrderID)
+	if late.RefundedVND != 660000 || late.RefundPendingVND != 0 || late.PaymentStatus != "REFUNDED" {
+		t.Fatalf("after late messages = %+v", late)
+	}
+}
+
+func runClaimContract(t *testing.T, newStore func(t *testing.T) Store, uniq func(string) string) {
+	ctx := context.Background()
+	s := newStore(t)
+	user := uniq("u")
+	o, _, err := s.Create(ctx, uniq("k"), HashIntent(user, "Q-1"), sampleOrder(uniq("O"), user, "Q-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Claim(ctx, o.OrderID, StatusPending, "", "FAILED_CLOSED", "OUT_OF_STOCK"); err != nil {
+		t.Fatalf("first claim = %v", err)
+	}
+	if err := s.Claim(ctx, o.OrderID, StatusPending, "", "FAILED_CLOSED", "OUT_OF_STOCK"); err != nil {
+		t.Fatalf("same claim again = %v", err)
+	}
+	if err := s.Claim(ctx, o.OrderID, StatusPending, "", "CONFIRMED", ""); !errors.Is(err, ErrStaleState) {
+		t.Fatalf("other claim = %v", err)
+	}
+	if _, err := s.Transition(ctx, o.OrderID, StatusPending, "CONFIRMED", "CAPTURED", ""); !errors.Is(err, ErrStaleState) {
+		t.Fatalf("transition against the claim = %v", err)
+	}
+	got, _ := s.Get(ctx, o.OrderID)
+	if got.SettlingTo != "FAILED_CLOSED" || got.FailureCode != "OUT_OF_STOCK" || !got.UpdatedAt.Equal(o.UpdatedAt) {
+		t.Fatalf("claimed order = %+v", got)
+	}
+	closed, err := s.Transition(ctx, o.OrderID, StatusPending, "FAILED_CLOSED", "UNPAID", "OUT_OF_STOCK")
+	if err != nil || closed.SettlingTo != "" {
+		t.Fatalf("close = %+v %v", closed, err)
+	}
+	if err := s.Claim(ctx, "O-missing", StatusPending, "", "CONFIRMED", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing = %v", err)
+	}
 }
 
 func TestMemoryStoreCapture(t *testing.T) {
 	var n int
 	runCaptureContract(t, func(*testing.T) Store { return NewMemoryStore() }, func(p string) string { n++; return fmt.Sprintf("%s-%d", p, n) })
+}
+
+func TestMemoryStoreClaim(t *testing.T) {
+	var n int
+	runClaimContract(t, func(*testing.T) Store { return NewMemoryStore() }, func(p string) string { n++; return fmt.Sprintf("%s-%d", p, n) })
 }
 
 func TestMemoryStoreContract(t *testing.T) {

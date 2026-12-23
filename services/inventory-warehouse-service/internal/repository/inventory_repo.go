@@ -25,8 +25,9 @@ const (
 	ReservationTTL   = 10 * time.Minute
 	ExceptionHoldTTL = 30 * time.Minute
 
-	statusActive    = "ACTIVE_10M"
-	statusException = "EXCEPTION_HOLD_30M"
+	statusActive     = "ACTIVE_10M"
+	statusException  = "EXCEPTION_HOLD_30M"
+	statusHandedOver = "HANDED_OVER"
 )
 
 type ReservationRecord struct {
@@ -422,7 +423,12 @@ func (r *InventoryRepository) ReleaseOrderReservation(ctx context.Context, order
 			return nil, err
 		}
 		if len(recs) == 0 {
-			return nil, ErrReservationNotFound
+			return nil, nil
+		}
+		for _, rec := range recs {
+			if rec.Status == statusHandedOver {
+				return nil, domain.ErrStockHandedOver
+			}
 		}
 		allReleased := true
 		for _, rec := range recs {
@@ -437,13 +443,16 @@ func (r *InventoryRepository) ReleaseOrderReservation(ctx context.Context, order
 		}
 		for i := range recs {
 			rec := &recs[i]
-			if rec.Status == "RELEASED" {
+			var err error
+			switch rec.Status {
+			case "RELEASED":
 				continue
+			case "COMMITTED":
+				err = releaseCommittedStock(ctx, tx, rec, domain.SystemActor, "reservation released")
+			default:
+				err = releaseHeldStock(ctx, tx, rec, domain.SystemActor, "reservation released")
 			}
-			if rec.Status != statusActive && rec.Status != statusException {
-				return nil, domain.ErrInvalidReservationState
-			}
-			if err := releaseHeldStock(ctx, tx, rec, domain.SystemActor, "reservation released"); err != nil {
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -457,7 +466,12 @@ func (r *InventoryRepository) ReleaseOrderReservation(ctx context.Context, order
 	defer r.mu.Unlock()
 	recs, ok := r.reservations[orderID]
 	if !ok || len(recs) == 0 {
-		return nil, ErrReservationNotFound
+		return nil, nil
+	}
+	for _, rec := range recs {
+		if rec.Status == statusHandedOver {
+			return nil, domain.ErrStockHandedOver
+		}
 	}
 	allReleased := true
 	for _, rec := range recs {
@@ -471,13 +485,16 @@ func (r *InventoryRepository) ReleaseOrderReservation(ctx context.Context, order
 		return &cp, nil
 	}
 	for _, rec := range recs {
-		if rec.Status == "RELEASED" {
+		var err error
+		switch rec.Status {
+		case "RELEASED":
 			continue
+		case "COMMITTED":
+			err = r.engine.ReleaseCommitted(rec.WarehouseID, rec.Lines)
+		default:
+			err = r.engine.ReleaseReservation(rec.WarehouseID, rec.Lines)
 		}
-		if rec.Status != statusActive && rec.Status != statusException {
-			return nil, domain.ErrInvalidReservationState
-		}
-		if err := r.engine.ReleaseReservation(rec.WarehouseID, rec.Lines); err != nil {
+		if err != nil {
 			return nil, err
 		}
 		r.logLines(domain.MovementRelease, rec.WarehouseID, orderID, rec.Lines, "reservation released")

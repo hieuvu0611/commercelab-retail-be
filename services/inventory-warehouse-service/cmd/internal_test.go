@@ -216,3 +216,50 @@ func TestReturnReceiveAndQC_SC07(t *testing.T) {
 		t.Fatalf("unexpected stock after qc pass: %+v, want onHand=11, unsellable=0, available=11", res.Data)
 	}
 }
+
+func TestReleaseGivesBackAnyStockThatHasNotShipped(t *testing.T) {
+	authtest.Configure(t)
+	srv := newTestServer(repository.NewInventoryRepository(nil), false)
+	post := func(path, body string, id *auth.Identity) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if id != nil {
+			req.Header.Set("Authorization", bearerFor(t, *id))
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	available := func() float64 {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/inventory/SKU-BALO-BLACK-20L", nil)
+		req.Header.Set("Authorization", bearerFor(t, hcmStaff))
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		var st struct {
+			Data map[string]any `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &st)
+		return st.Data["available"].(float64)
+	}
+	post("/api/v1/inventory/reservations", `{"orderId":"O-RL","warehouseId":"WH-HCM-01","lines":[{"skuId":"SKU-BALO-BLACK-20L","quantity":2}]}`, nil)
+	post("/api/v1/inventory/reservations/O-RL/commit", "", nil)
+	for i := 0; i < 2; i++ {
+		if rec := post("/api/v1/inventory/reservations/O-RL/release", "", nil); rec.Code != http.StatusOK {
+			t.Fatalf("release of committed stock #%d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if available() != 10 {
+		t.Fatalf("available = %v, want 10", available())
+	}
+	post("/api/v1/inventory/reservations", `{"orderId":"O-HO","warehouseId":"WH-HCM-01","lines":[{"skuId":"SKU-BALO-BLACK-20L","quantity":1}]}`, nil)
+	post("/api/v1/inventory/reservations/O-HO/commit", "", nil)
+	post("/api/v1/inventory/shipments/handover", `{"orderId":"O-HO"}`, &hcmStaff)
+	if rec := post("/api/v1/inventory/reservations/O-HO/release", "", nil); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "STOCK_HANDED_OVER") {
+		t.Fatalf("release after handover = %d %s, want 409 STOCK_HANDED_OVER", rec.Code, rec.Body)
+	}
+	if available() != 9 {
+		t.Fatalf("available after a refused release = %v, want 9", available())
+	}
+	if rec := post("/api/v1/inventory/reservations/O-UNKNOWN/release", "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("release of an unknown order = %d %s, want 200", rec.Code, rec.Body)
+	}
+}

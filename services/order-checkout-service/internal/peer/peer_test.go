@@ -79,22 +79,27 @@ func TestStockReserveSendsTheInternalTokenAndAnIdempotencyKey(t *testing.T) {
 	}
 }
 
-func TestStockReserveMapsInsufficientStockAndReleaseTreatsMissingAsDone(t *testing.T) {
+func TestStockReserveMapsInsufficientStockAndReleaseReportsHandedOverStock(t *testing.T) {
+	releaseBody := `{"message":"handed over","code":"STOCK_HANDED_OVER","status":409}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)
 		if r.URL.Path == "/api/v1/inventory/reservations" {
 			_, _ = w.Write([]byte(`{"message":"not enough","code":"INSUFFICIENT_STOCK","status":409}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"message":"reservation not found","code":"RELEASE_RESERVATION_FAILED","status":409}`))
+		_, _ = w.Write([]byte(releaseBody))
 	}))
 	defer srv.Close()
 	s := NewStock(srv.URL, client())
 	if err := s.Reserve(context.Background(), "O-1", "WH", nil); !errors.Is(err, checkout.ErrOutOfStock) {
 		t.Fatalf("reserve err = %v", err)
 	}
-	if err := s.Release(context.Background(), "O-1"); err != nil {
-		t.Fatalf("release of nothing = %v", err)
+	if err := s.Release(context.Background(), "O-1"); !errors.Is(err, checkout.ErrStockHandedOver) {
+		t.Fatalf("release of handed over stock = %v", err)
+	}
+	releaseBody = `{"message":"refused","code":"RELEASE_RESERVATION_FAILED","status":409}`
+	if err := s.Release(context.Background(), "O-1"); err == nil {
+		t.Fatal("a refused release counted as done")
 	}
 }
 

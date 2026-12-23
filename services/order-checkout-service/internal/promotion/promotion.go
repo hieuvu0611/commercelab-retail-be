@@ -146,6 +146,7 @@ type Store interface {
 	Reserve(ctx context.Context, campaignID, userID, orderID string, discountVND int64, now time.Time) error
 	ConsumeOrder(ctx context.Context, orderID string) error
 	ReleaseOrder(ctx context.Context, orderID string) error
+	ReservedOrders(ctx context.Context, cutoff time.Time, limit int) ([]string, error)
 }
 
 func NormalizeCode(code string) string {

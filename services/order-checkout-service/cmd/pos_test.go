@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth/authtest"
@@ -36,6 +37,7 @@ func (f *fakePOSCatalog) GetSKUPrice(_ context.Context, skuID string) (checkout.
 type fakePOSStock struct {
 	reserves, commits, handovers, releases, committedReleases atomic.Int32
 	reserveErr, commitErr, handoverErr                        error
+	releaseErr                                                error
 	lastWH                                                    string
 }
 
@@ -47,7 +49,7 @@ func (f *fakePOSStock) Reserve(_ context.Context, _ string, warehouseID string, 
 
 func (f *fakePOSStock) Release(context.Context, string) error {
 	f.releases.Add(1)
-	return nil
+	return f.releaseErr
 }
 
 func (f *fakePOSStock) Commit(context.Context, string) error {
@@ -72,6 +74,7 @@ type posFixture struct {
 	snaps   *snapshot.MemoryStore
 	catalog *fakePOSCatalog
 	stock   *fakePOSStock
+	svc     *checkout.Service
 	srv     http.Handler
 }
 
@@ -95,8 +98,10 @@ func newPOSFixture(t *testing.T) *posFixture {
 		Catalog:     f.catalog,
 		Stock:       f.stock,
 		Snapshots:   f.snaps,
+		Vouchers:    vouchers,
 		WarehouseID: "WH-HCM-01",
 	})
+	f.svc = svc
 	f.srv = NewServer(svc, voucher.NewService(vouchers), voucher.NewAdmin(vouchers))
 	return f
 }
@@ -309,8 +314,8 @@ func TestPOSSale_InventoryInsufficientStockAndCompensation(t *testing.T) {
 		if rec.Code != http.StatusBadGateway || decodeJSON[orderError](t, rec).Code != "INVENTORY_UNAVAILABLE" {
 			t.Fatalf("got %d %s, want 502 INVENTORY_UNAVAILABLE", rec.Code, rec.Body.String())
 		}
-		if f.stock.committedReleases.Load() != 1 {
-			t.Fatalf("expected release-committed=1, got %d", f.stock.committedReleases.Load())
+		if f.stock.releases.Load() != 1 || f.stock.committedReleases.Load() != 0 {
+			t.Fatalf("expected release=1, got %d/%d", f.stock.releases.Load(), f.stock.committedReleases.Load())
 		}
 		list, _, _ := f.orders.Query(context.Background(), orders.Filter{Channel: orders.ChannelPOS, Statuses: []string{orders.StatusDeliveryComplete}})
 		if len(list) != 0 {
@@ -443,5 +448,66 @@ func TestPOSSale_RBACAndWarehouseScopeAndListFiltering(t *testing.T) {
 	limitList := decodeJSON[posListEnvelope](t, recLimit).Data
 	if recLimit.Code != http.StatusOK || len(limitList) != 1 || limitList[0].WarehouseID != "WH-HN-01" || limitList[0].ItemCount != 2 {
 		t.Fatalf("filtered list = %d %+v", recLimit.Code, limitList)
+	}
+}
+
+const oneBackpack = `{"warehouseId":"WH-HCM-01","paymentMethod":"POS_CARD","items":[{"skuId":"BP-CITY-BLK-20L","quantity":1}]}`
+
+func (f *posFixture) onlySale(t *testing.T) orders.Order {
+	t.Helper()
+	list, _, err := f.orders.Query(context.Background(), orders.Filter{Channel: orders.ChannelPOS})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("sales = %+v %v", list, err)
+	}
+	return list[0]
+}
+
+func TestPOSSale_GoodsThatLeftStockAreRecordedAtOnce(t *testing.T) {
+	f := newPOSFixture(t)
+	f.stock.handoverErr = errors.New("reply lost")
+	f.stock.releaseErr = checkout.ErrStockHandedOver
+	token := scopedBearer(t, "usr-staff-hcm", []string{"WAREHOUSE_STAFF"}, "WH-HCM-01")
+	rec := f.postSale(t, token, "k-left", oneBackpack)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("got %d %s, want 201", rec.Code, rec.Body.String())
+	}
+	got := decodeJSON[posReceiptEnvelope](t, rec).Data
+	if got.Status != "DELIVERY_COMPLETE" || got.ReceiptNumber == "" || len(f.orders.Outbox()) != 1 {
+		t.Fatalf("receipt = %+v events=%d", got, len(f.orders.Outbox()))
+	}
+}
+
+func TestPOSSale_UnconfirmedSaleIsFinishedByTheSameKey(t *testing.T) {
+	f := newPOSFixture(t)
+	f.stock.handoverErr = errors.New("unreachable")
+	f.stock.releaseErr = errors.New("unreachable")
+	token := scopedBearer(t, "usr-staff-hcm", []string{"WAREHOUSE_STAFF"}, "WH-HCM-01")
+	rec := f.postSale(t, token, "k-unsure", oneBackpack)
+	if rec.Code != http.StatusBadGateway || decodeJSON[orderError](t, rec).Code != "SALE_NOT_CONFIRMED" {
+		t.Fatalf("got %d %s, want 502 SALE_NOT_CONFIRMED", rec.Code, rec.Body.String())
+	}
+	if got := f.onlySale(t); got.Status != orders.StatusPending {
+		t.Fatalf("sale = %s, want PENDING", got.Status)
+	}
+	f.stock.releaseErr = checkout.ErrStockHandedOver
+	again := f.postSale(t, token, "k-unsure", oneBackpack)
+	if again.Code != http.StatusOK || decodeJSON[posReceiptEnvelope](t, again).Data.Status != "DELIVERY_COMPLETE" {
+		t.Fatalf("retry = %d %s", again.Code, again.Body.String())
+	}
+	if f.stock.reserves.Load() != 1 || len(f.orders.Outbox()) != 1 {
+		t.Fatalf("reserves=%d events=%d", f.stock.reserves.Load(), len(f.orders.Outbox()))
+	}
+}
+
+func TestPOSSale_UnconfirmedSaleIsFinishedByTheSweeper(t *testing.T) {
+	f := newPOSFixture(t)
+	f.stock.handoverErr = errors.New("unreachable")
+	f.stock.releaseErr = errors.New("unreachable")
+	token := scopedBearer(t, "usr-staff-hcm", []string{"WAREHOUSE_STAFF"}, "WH-HCM-01")
+	f.postSale(t, token, "k-swept", oneBackpack)
+	f.stock.releaseErr = checkout.ErrStockHandedOver
+	f.svc.WithClock(func() time.Time { return time.Now().Add(time.Hour) }).Sweep(context.Background())
+	if got := f.onlySale(t); got.Status != orders.StatusDeliveryComplete || got.CapturedVND != 300_000 || len(f.orders.Outbox()) != 1 {
+		t.Fatalf("sale = %+v events=%d", got, len(f.orders.Outbox()))
 	}
 }

@@ -233,6 +233,16 @@ func (s *PostgresStore) ReleaseOrder(ctx context.Context, orderID string) error 
 	return s.transitionOrder(ctx, orderID, "RESERVED", "RELEASED")
 }
 
+func (s *PostgresStore) ReservedOrders(ctx context.Context, cutoff time.Time, limit int) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT order_id FROM orders.promotion_usages WHERE state = 'RESERVED' AND created_at <= $1
+		GROUP BY order_id ORDER BY MIN(created_at) LIMIT $2`, cutoff, limit)
+	if err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return ids, dependency.Wrap(err)
+}
+
 func (s *PostgresStore) transitionOrder(ctx context.Context, orderID, fromState, toState string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

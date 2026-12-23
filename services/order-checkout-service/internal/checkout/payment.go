@@ -40,8 +40,6 @@ type PaymentReport struct {
 	CapturedVND int64
 }
 
-// lockStripes serialise the saga steps of one order inside this process: a payment callback and the sweeper must
-// not run opposite effects (commit versus release) for the same order at the same time.
 const lockStripes = 64
 
 type orderLocks [lockStripes]sync.Mutex
@@ -63,15 +61,25 @@ func (s *Service) ApplyPayment(ctx context.Context, orderID string, r PaymentRep
 		return orders.Order{}, ErrAttemptMismatch
 	}
 	defer s.locks.lock(orderID)()
-	o, err := s.Orders.Get(ctx, orderID)
-	if err != nil {
-		return orders.Order{}, err
+	for attempt := 0; ; attempt++ {
+		o, err := s.Orders.Get(ctx, orderID)
+		if err != nil {
+			return orders.Order{}, err
+		}
+		moved, err := s.applyPaymentTo(ctx, o, r)
+		if errors.Is(err, orders.ErrStaleState) && attempt < maxCancelRetries {
+			continue
+		}
+		return moved, err
 	}
-	return s.applyPaymentTo(ctx, o, r)
 }
 
 // applyPaymentTo is ApplyPayment for a caller that already holds the order's lock and has read the order.
 func (s *Service) applyPaymentTo(ctx context.Context, o orders.Order, r PaymentReport) (orders.Order, error) {
+	o, err := s.finishClaimed(ctx, o)
+	if err != nil {
+		return o, err
+	}
 	events, err := paymentEvents(o, r)
 	if err != nil {
 		return o, err
@@ -130,8 +138,33 @@ func paymentEvents(o orders.Order, r PaymentReport) ([]saga.Event, error) {
 	return nil, ErrUnknownPaymentStatus
 }
 
-// step applies one saga event: effects first (they are idempotent, so a crash is repaired by a retry), then the
-// compare-and-set of the new state. A step that changes nothing stores nothing.
+func (s *Service) claim(ctx context.Context, o *orders.Order, prior string, to saga.State, failureCode string) error {
+	if err := s.Orders.Claim(ctx, o.OrderID, o.Status, prior, string(to), failureCode); err != nil {
+		return err
+	}
+	o.SettlingTo, o.FailureCode = string(to), failureCode
+	return nil
+}
+
+func (s *Service) finishClaimed(ctx context.Context, o orders.Order) (orders.Order, error) {
+	if o.Status != string(saga.StateReserved) && o.Status != string(saga.StateUnknownHold) {
+		return o, nil
+	}
+	switch saga.State(o.SettlingTo) {
+	case saga.StateCancelled:
+		return s.cancelUnpaid(ctx, o)
+	case saga.StateFailedClosed:
+		switch o.FailureCode {
+		case FailureStockLost:
+			return s.closeLost(ctx, o, saga.State(o.Status))
+		case FailureReservationExpired, FailureUnknownExpired:
+			return s.step(ctx, o, saga.HoldExpired{})
+		}
+		return s.step(ctx, o, saga.PaymentFailed{})
+	}
+	return o, nil
+}
+
 func (s *Service) step(ctx context.Context, o orders.Order, ev saga.Event) (orders.Order, error) {
 	from := saga.State(o.Status)
 	res, err := saga.Next(from, ev)
@@ -145,6 +178,11 @@ func (s *Service) step(ctx context.Context, o orders.Order, ev saga.Event) (orde
 	}
 	if refundSettled(o.PaymentStatus) {
 		payStatus = o.PaymentStatus // a replayed report never undoes a payout
+	}
+	if res.State != from && (res.State == saga.StateConfirmed || res.State == saga.StateFailedClosed) {
+		if err := s.claim(ctx, &o, "", res.State, failure); err != nil {
+			return o, err
+		}
 	}
 	if lost, err := s.runEffects(ctx, o, res.Effects); lost {
 		return s.closeLost(ctx, o, from)
@@ -178,6 +216,9 @@ func (s *Service) step(ctx context.Context, o orders.Order, ev saga.Event) (orde
 
 // failureAfter is the failure code stored when the order closes; an order that stays as it is keeps its code.
 func failureAfter(o orders.Order, res saga.Result, ev saga.Event) string {
+	if o.SettlingTo == string(saga.StateFailedClosed) {
+		return o.FailureCode
+	}
 	if res.State != saga.StateFailedClosed || o.Status == string(saga.StateFailedClosed) {
 		return o.FailureCode
 	}
@@ -231,9 +272,13 @@ func (s *Service) runEffects(ctx context.Context, o orders.Order, effects []saga
 				return false, err
 			}
 		case saga.ReleaseStock:
-			s.releaseStock(ctx, o.OrderID)
+			if err := s.Stock.Release(ctx, o.OrderID); err != nil {
+				return false, err
+			}
 		case saga.ReleaseVoucher:
-			s.releaseVoucher(ctx, o)
+			if err := s.releaseVoucher(ctx, o); err != nil {
+				return false, err
+			}
 		case saga.RecordRefundObligation:
 			if err := s.Payments.CloseAttempt(ctx, ids.PaymentAttemptID(o.OrderID)); err != nil {
 				return false, err
@@ -248,7 +293,12 @@ func (s *Service) runEffects(ctx context.Context, o orders.Order, effects []saga
 // closeLost closes an order whose money was captured but whose stock reservation is gone: nothing can be shipped,
 // so the voucher goes back and the money is owed back to the customer.
 func (s *Service) closeLost(ctx context.Context, o orders.Order, from saga.State) (orders.Order, error) {
-	s.releaseVoucher(ctx, o)
+	if err := s.claim(ctx, &o, o.SettlingTo, saga.StateFailedClosed, FailureStockLost); err != nil {
+		return o, err
+	}
+	if err := s.releaseVoucher(ctx, o); err != nil {
+		return o, err
+	}
 	if err := s.Payments.CloseAttempt(ctx, ids.PaymentAttemptID(o.OrderID)); err != nil {
 		return o, err
 	}

@@ -33,7 +33,7 @@ type SweepStats struct {
 }
 
 // Sweep repairs and times out orders. It is safe to run repeatedly and concurrently with payment callbacks:
-// every action is idempotent and the saga steps of one order are serialised. It never fails as a whole; a
+// every action is idempotent. It never fails as a whole; a
 // problem with one order is logged and retried on the next tick.
 func (s *Service) Sweep(ctx context.Context) SweepStats {
 	var st SweepStats
@@ -45,6 +45,7 @@ func (s *Service) Sweep(ctx context.Context) SweepStats {
 	}
 	held := []string{string(saga.StateReserved), string(saga.StateUnknownHold)}
 	for _, o := range s.list(ctx, orders.Filter{Statuses: held, UpdatedBefore: now.Add(-ReconcileAfter)}) {
+		s.resume(ctx, o.OrderID)
 		reconciled, expired := s.settleHeld(ctx, o.OrderID)
 		if reconciled {
 			st.Reconciled++
@@ -74,6 +75,7 @@ func (s *Service) Sweep(ctx context.Context) SweepStats {
 		}
 	}
 	st.VouchersReleased = s.reconcileVouchers(ctx, now)
+	s.reconcilePromotions(ctx, now)
 	return st
 }
 
@@ -87,18 +89,39 @@ func (s *Service) list(ctx context.Context, f orders.Filter) []orders.Order {
 	return list
 }
 
-// interrupt closes a PENDING order whose placement never finished (a crash). Whatever it may have taken is given
-// back: the voucher through the saga effect and the stock explicitly (a reservation may exist without the order
-// knowing). Both releases are idempotent.
 func (s *Service) interrupt(ctx context.Context, orderID string) bool {
 	defer s.locks.lock(orderID)()
 	o, err := s.Orders.Get(ctx, orderID)
 	if err != nil || o.Status != orders.StatusPending {
 		return false
 	}
-	s.releaseStock(ctx, o.OrderID)
-	closed := s.close(ctx, o, saga.StatePending, saga.ReserveFailed{}, FailurePlacementInterrupted)
-	return closed.Status == string(saga.StateFailedClosed)
+	if o.Channel == orders.ChannelPOS {
+		var settled orders.Order
+		settled, err = s.settleSale(ctx, o, saleFailureCode(o))
+		o = settled
+	} else {
+		code := FailurePlacementInterrupted
+		if o.SettlingTo != "" {
+			code = o.FailureCode
+		}
+		o, err = s.closePending(ctx, o, code, true)
+	}
+	if err != nil {
+		log.Printf("[order] sweep: finishing the interrupted order %s failed: %s", orderID, redact(err))
+		return false
+	}
+	return o.Status != orders.StatusPending
+}
+
+func (s *Service) resume(ctx context.Context, orderID string) {
+	defer s.locks.lock(orderID)()
+	o, err := s.Orders.Get(ctx, orderID)
+	if err == nil {
+		_, err = s.finishClaimed(ctx, o)
+	}
+	if err != nil && !errors.Is(err, orders.ErrStaleState) {
+		log.Printf("[order] sweep: finishing the decision on order %s failed: %s", orderID, redact(err))
+	}
 }
 
 // settleHeld first asks the payment service where the order's payment stands (a capture or a failure whose
@@ -162,28 +185,69 @@ func (s *Service) reconcileVouchers(ctx context.Context, now time.Time) int {
 	}
 	released := 0
 	for _, u := range uses {
-		o, err := s.Orders.Get(ctx, u.OrderID)
-		switch {
-		case errors.Is(err, orders.ErrNotFound) || (err == nil && o.Status == string(saga.StateFailedClosed)):
+		switch s.useOf(ctx, u.OrderID) {
+		case useReturned:
 			if err := s.Vouchers.Release(ctx, u.Code, u.OrderID); err != nil {
 				log.Printf("[order] sweep: voucher release for order %s failed: %s", u.OrderID, redact(err))
 				continue
 			}
 			released++
-		case err == nil && o.Status == string(saga.StateCancelled) && o.CapturedVND == 0:
-			// An unpaid cancellation gives the use back; a paid one keeps it consumed (P12).
-			if err := s.Vouchers.Release(ctx, u.Code, u.OrderID); err != nil {
-				log.Printf("[order] sweep: voucher release for order %s failed: %s", u.OrderID, redact(err))
-				continue
-			}
-			released++
-		case err == nil && (saga.State(o.Status).IsPaid() || o.Status == string(saga.StateCancelled) || o.Status == string(saga.StateCancelRequested)):
+		case useSpent:
 			if err := s.Vouchers.Consume(ctx, u.Code, u.OrderID); err != nil {
 				log.Printf("[order] sweep: voucher consume for order %s failed: %s", u.OrderID, redact(err))
 			}
 		}
 	}
 	return released
+}
+
+func (s *Service) reconcilePromotions(ctx context.Context, now time.Time) {
+	if s.Promotions == nil {
+		return
+	}
+	orderIDs, err := s.Promotions.ReservedOrders(ctx, now.Add(-VoucherGrace), SweepBatch)
+	if err != nil {
+		log.Printf("[order] sweep: listing reserved promotions failed: %s", redact(err))
+		return
+	}
+	for _, id := range orderIDs {
+		var err error
+		switch s.useOf(ctx, id) {
+		case useReturned:
+			err = s.Promotions.ReleaseOrder(ctx, id)
+		case useSpent:
+			err = s.Promotions.ConsumeOrder(ctx, id)
+		}
+		if err != nil {
+			log.Printf("[order] sweep: settling the promotion of order %s failed: %s", id, redact(err))
+		}
+	}
+}
+
+type use int
+
+const (
+	useWaits use = iota
+	useReturned
+	useSpent
+)
+
+func (s *Service) useOf(ctx context.Context, orderID string) use {
+	o, err := s.Orders.Get(ctx, orderID)
+	switch {
+	case errors.Is(err, orders.ErrNotFound):
+		return useReturned
+	case err != nil:
+		return useWaits
+	case o.Status == string(saga.StateFailedClosed):
+		return useReturned
+	case o.Status == string(saga.StateCancelled) && o.CapturedVND == 0:
+		// An unpaid cancellation gives the use back; a paid one keeps it consumed (P12).
+		return useReturned
+	case saga.State(o.Status).IsPaid() || o.Status == string(saga.StateCancelled) || o.Status == string(saga.StateCancelRequested):
+		return useSpent
+	}
+	return useWaits
 }
 
 // RunSweeper sweeps every interval until ctx is cancelled.

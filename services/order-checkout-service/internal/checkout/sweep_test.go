@@ -8,6 +8,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/orders"
+	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/promotion"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/saga"
 )
 
@@ -217,11 +218,14 @@ func TestAnAttemptWhoseCreationResponseWasLostIsClosedForTheClosedOrder(t *testi
 	if o.Status != "FAILED_CLOSED" || o.FailureCode != FailureDependencyUnavailable {
 		t.Fatalf("order = %+v", o)
 	}
+	if got := f.order(t, o.OrderID); got.Status != "RESERVED" {
+		t.Fatalf("stored = %s: not closed while the attempt cannot be closed", got.Status)
+	}
 	before := len(f.payments.closes)
 	f.payments.closeErr = nil // the payment service is back
-	stats := f.sweep(t, 10, 2)
-	if stats.AttemptsClosed != 1 || len(f.payments.closes) != before+1 {
-		t.Fatalf("stats=%+v closes=%v", stats, f.payments.closes)
+	f.sweep(t, 10, 2)
+	if got := f.order(t, o.OrderID); got.Status != "FAILED_CLOSED" || len(f.payments.closes) <= before {
+		t.Fatalf("order = %+v closes=%v", got, f.payments.closes)
 	}
 }
 
@@ -245,5 +249,74 @@ func TestRunSweeperSweepsUntilCancelled(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("RunSweeper did not stop after cancel")
+	}
+}
+
+func TestAReleaseThatFailsIsRepeatedUntilItSucceeds(t *testing.T) {
+	f := newClockFixture(at(10, 0))
+	o := placed(t, f.fixture)
+	f.apply(t, o, "UNKNOWN", 0)
+	f.payments.states[o.OrderID] = PaymentState{AttemptID: "PAY-" + o.OrderID, Status: "UNKNOWN"}
+	f.stock.releaseErr = dependency.Wrap(errors.New("warehouse down"))
+	f.sweep(t, 10, 31)
+	if got := f.order(t, o.OrderID); got.Status != "UNKNOWN_HOLD" {
+		t.Fatalf("order = %s: it must not close while its stock is still held", got.Status)
+	}
+	f.stock.releaseErr = nil
+	f.sweep(t, 10, 32)
+	got := f.order(t, o.OrderID)
+	if got.Status != "FAILED_CLOSED" || got.FailureCode != FailureUnknownExpired || f.stock.releases != 1 {
+		t.Fatalf("order = %+v releases=%d", got, f.stock.releases)
+	}
+	if reserved, _ := f.voucherBuckets(t); reserved != 0 {
+		t.Fatalf("voucher still reserved: %d", reserved)
+	}
+}
+
+func TestAFailedPlacementWithTheWarehouseDownStaysPendingUntilTheSweeperFinishes(t *testing.T) {
+	f := newClockFixture(at(10, 0))
+	f.payments.failure = dependency.Wrap(errors.New("payment down"))
+	f.stock.releaseErr = dependency.Wrap(errors.New("warehouse down"))
+	o, _, err := placeWithMethod(t, f.fixture, lan, "key-1", "Q-1", PaymentMethodCOD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.order(t, o.OrderID); got.Status != "PENDING" {
+		t.Fatalf("stored = %s", got.Status)
+	}
+	f.stock.releaseErr = nil
+	f.sweep(t, 10, 3)
+	got := f.order(t, o.OrderID)
+	if got.Status != "FAILED_CLOSED" || got.FailureCode != FailureDependencyUnavailable || f.stock.releases != 1 {
+		t.Fatalf("order = %+v releases=%d", got, f.stock.releases)
+	}
+}
+
+type flakyConsume struct {
+	promotion.Store
+	failed bool
+}
+
+func (f *flakyConsume) ConsumeOrder(ctx context.Context, orderID string) error {
+	if !f.failed {
+		f.failed = true
+		return dependency.Wrap(errors.New("store down"))
+	}
+	return f.Store.ConsumeOrder(ctx, orderID)
+}
+
+func TestSweeperConsumesAPromotionUseThatCouldNotBeMarked(t *testing.T) {
+	f := newClockFixture(at(10, 0))
+	promos := promotion.NewMemoryStore(promotion.DevCampaigns()...)
+	f.svc.Promotions = &flakyConsume{Store: promos}
+	f.quotes.quote.AppliedPromotions = []orders.AppliedPromotion{{CampaignID: "CAMP-GEAR15", Code: "GEAR15", DiscountVND: 1000}}
+	o, _, err := placeWithMethod(t, f.fixture, lan, "key-1", "Q-1", PaymentMethodCOD)
+	if err != nil || o.Status != "CONFIRMED" {
+		t.Fatalf("place = %+v %v", o, err)
+	}
+	f.sweep(t, 10, 2)
+	c, _ := promos.Get(context.Background(), "CAMP-GEAR15")
+	if c.ConsumedQuota != 1 || c.ReservedQuota != 0 {
+		t.Fatalf("reserved=%d consumed=%d", c.ReservedQuota, c.ConsumedQuota)
 	}
 }

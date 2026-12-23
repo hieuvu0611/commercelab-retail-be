@@ -2,6 +2,7 @@ package promotion
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ type Usage struct {
 	OrderID     string
 	DiscountVND int64
 	State       string
+	CreatedAt   time.Time
 }
 
 func NewMemoryStore(seed ...Campaign) *MemoryStore {
@@ -298,7 +300,7 @@ func (m *MemoryStore) Reserve(_ context.Context, campaignID, userID, orderID str
 	c.BudgetReservedVND += discountVND
 	c.Version++
 	c.UpdatedAt = now
-	m.usages[uk] = Usage{CampaignID: campaignID, UserID: userID, OrderID: orderID, DiscountVND: discountVND, State: "RESERVED"}
+	m.usages[uk] = Usage{CampaignID: campaignID, UserID: userID, OrderID: orderID, DiscountVND: discountVND, State: "RESERVED", CreatedAt: now}
 	return nil
 }
 
@@ -328,6 +330,26 @@ func (m *MemoryStore) ConsumeOrder(_ context.Context, orderID string) error {
 		}
 	}
 	return nil
+}
+
+func (m *MemoryStore) ReservedOrders(_ context.Context, cutoff time.Time, limit int) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	oldest := map[string]time.Time{}
+	for k, u := range m.usages {
+		if u.State != "RESERVED" || u.CreatedAt.After(cutoff) {
+			continue
+		}
+		if at, seen := oldest[k.orderID]; !seen || u.CreatedAt.Before(at) {
+			oldest[k.orderID] = u.CreatedAt
+		}
+	}
+	out := make([]string, 0, len(oldest))
+	for id := range oldest {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return oldest[out[i]].Before(oldest[out[j]]) })
+	return out[:min(limit, len(out))], nil
 }
 
 func (m *MemoryStore) ReleaseOrder(_ context.Context, orderID string) error {

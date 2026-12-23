@@ -27,6 +27,7 @@ var (
 	ErrDuplicateSKU         = errors.New("duplicate SKU in POS sale items")
 	ErrInsufficientCash     = errors.New("cash received is less than total amount")
 	ErrInventoryUnavailable = errors.New("inventory service unavailable during POS sale")
+	ErrSaleNotConfirmed     = errors.New("the outcome of the POS sale is not known yet")
 	ErrInvalidPOSRequest    = errors.New("invalid POS sale request")
 )
 
@@ -221,7 +222,7 @@ func (s *Service) CreatePOSSale(ctx context.Context, in POSSaleInput) (POSSaleRe
 		if err != nil {
 			return POSSaleReceipt{}, false, err
 		}
-		return s.posReplayResult(existing)
+		return s.posReplayResult(ctx, existing)
 	}
 
 	if s.Catalog == nil {
@@ -230,7 +231,6 @@ func (s *Service) CreatePOSSale(ctx context.Context, in POSSaleInput) (POSSaleRe
 
 	orderItems := make([]orders.Item, len(in.Items))
 	stockLines := make([]StockLine, len(in.Items))
-	snapLines := make([]snapshot.Line, len(in.Items))
 	var subtotalVND int64
 	for i, it := range in.Items {
 		priced, err := s.Catalog.GetSKUPrice(ctx, it.SkuID)
@@ -254,14 +254,6 @@ func (s *Service) CreatePOSSale(ctx context.Context, in POSSaleInput) (POSSaleRe
 			AllocatedUnitPaidVND: priced.UnitPriceVND,
 		}
 		stockLines[i] = StockLine{SkuID: it.SkuID, Quantity: it.Quantity}
-		snapLines[i] = snapshot.Line{
-			SkuID:                it.SkuID,
-			SkuName:              name,
-			Quantity:             it.Quantity,
-			UnitPriceVND:         priced.UnitPriceVND,
-			LineDiscountVND:      0,
-			AllocatedUnitPaidVND: priced.UnitPriceVND,
-		}
 	}
 	totalVND := subtotalVND
 
@@ -307,88 +299,166 @@ func (s *Service) CreatePOSSale(ctx context.Context, in POSSaleInput) (POSSaleRe
 		return POSSaleReceipt{}, false, err
 	}
 	if replayed {
-		return s.posReplayResult(stored)
+		return s.posReplayResult(ctx, stored)
 	}
 
-	failPOS := func(failureCode string, retErr error) (POSSaleReceipt, bool, error) {
-		if _, trErr := s.Orders.Transition(ctx, stored.OrderID, orders.StatusPending, string(saga.StateFailedClosed), orders.PaymentUnpaid, failureCode); trErr != nil {
-			log.Printf("[pos] failed to mark POS order %s failed: %s", stored.OrderID, redact(trErr))
+	giveUp := func(failureCode string) (POSSaleReceipt, bool, error) {
+		settled, err := s.settleSale(ctx, stored, failureCode)
+		if err != nil {
+			return POSSaleReceipt{}, false, err
 		}
-		return POSSaleReceipt{}, false, retErr
+		return saleResult(settled, false)
 	}
 
 	if err := s.Stock.Reserve(ctx, stored.OrderID, in.WarehouseID, stockLines); err != nil {
 		if errors.Is(err, ErrOutOfStock) {
-			return failPOS(FailureOutOfStock, ErrOutOfStock)
+			return giveUp(FailureOutOfStock)
 		}
-		s.releaseStock(ctx, stored.OrderID)
-		return failPOS(FailureDependencyUnavailable, ErrInventoryUnavailable)
+		return giveUp(FailureDependencyUnavailable)
 	}
 
 	if err := s.Stock.Commit(ctx, stored.OrderID); err != nil {
-		s.releaseStock(ctx, stored.OrderID)
-		return failPOS(FailureDependencyUnavailable, ErrInventoryUnavailable)
+		return giveUp(FailureDependencyUnavailable)
 	}
 
 	handoverStock, ok := s.Stock.(HandoverStock)
 	if !ok {
-		if relErr := s.Stock.ReleaseCommitted(ctx, stored.OrderID); relErr != nil {
-			log.Printf("[pos] rollback release-committed failed for %s: %v", stored.OrderID, relErr)
-		}
-		return failPOS(FailureDependencyUnavailable, ErrInventoryUnavailable)
+		return giveUp(FailureDependencyUnavailable)
+	}
+	if err := s.claim(ctx, &stored, "", saga.State(orders.StatusDeliveryComplete), ""); err != nil {
+		return giveUp(FailureDependencyUnavailable)
 	}
 	if err := handoverStock.Handover(ctx, stored.OrderID, in.WarehouseID); err != nil {
-		if relErr := s.Stock.ReleaseCommitted(ctx, stored.OrderID); relErr != nil {
-			log.Printf("[pos] rollback release-committed failed for %s: %v", stored.OrderID, relErr)
-		}
-		return failPOS(FailureDependencyUnavailable, ErrInventoryUnavailable)
+		return giveUp(FailureDependencyUnavailable)
 	}
 
-	if err := s.Orders.RecordCapture(ctx, stored.OrderID, totalVND, 0); err != nil {
-		log.Printf("[pos] failed to record capture for %s: %s", stored.OrderID, redact(err))
-		return POSSaleReceipt{}, false, err
-	}
-
-	completed, err := s.Orders.Transition(ctx, stored.OrderID, orders.StatusPending, orders.StatusDeliveryComplete, orders.PaymentCollected, "", s.posSaleCompleted(stored))
+	completed, err := s.completeSale(ctx, stored)
 	if err != nil {
-		log.Printf("[pos] failed to complete POS order %s: %s", stored.OrderID, redact(err))
 		return POSSaleReceipt{}, false, err
 	}
-
-	if s.Snapshots != nil {
-		snap := snapshot.Snapshot{
-			OrderID:         completed.OrderID,
-			UserID:          completed.UserID,
-			Channel:         orders.ChannelPOS,
-			WarehouseID:     completed.WarehouseID,
-			ReceiptNumber:   completed.ReceiptNumber,
-			Lines:           snapLines,
-			SubtotalVND:     completed.SubtotalVND,
-			DiscountVND:     0,
-			ShippingFeeVND:  0,
-			TotalPayableVND: completed.TotalPayableVND,
-			CreatedAt:       completed.CreatedAt,
-		}
-		if snapErr := s.Snapshots.Save(ctx, snap); snapErr != nil {
-			log.Printf("[pos] failed to save commercial snapshot for %s: %s", completed.OrderID, redact(snapErr))
-		}
-	}
-
-	return receiptFromOrder(completed), false, nil
+	return saleResult(completed, false)
 }
 
-func (s *Service) posReplayResult(o orders.Order) (POSSaleReceipt, bool, error) {
-	switch o.Status {
-	case orders.StatusDeliveryComplete:
-		return receiptFromOrder(o), true, nil
-	case string(saga.StateFailedClosed):
-		if o.FailureCode == FailureOutOfStock {
-			return POSSaleReceipt{}, false, ErrOutOfStock
+func (s *Service) settleSale(ctx context.Context, o orders.Order, code string) (orders.Order, error) {
+	if o.SettlingTo == "" {
+		if err := s.claim(ctx, &o, "", saga.StateFailedClosed, code); err != nil {
+			return s.settledElsewhere(ctx, o, code, err)
 		}
-		return POSSaleReceipt{}, false, ErrInventoryUnavailable
-	default:
-		return POSSaleReceipt{}, false, ErrInventoryUnavailable
 	}
+	err := s.Stock.Release(ctx, o.OrderID)
+	if errors.Is(err, ErrStockHandedOver) {
+		return s.completeSale(ctx, o)
+	}
+	if err != nil {
+		return o, saleNotConfirmed(o, err)
+	}
+	if o.SettlingTo != string(saga.StateFailedClosed) {
+		if err := s.claim(ctx, &o, o.SettlingTo, saga.StateFailedClosed, code); err != nil {
+			return s.settledElsewhere(ctx, o, code, err)
+		}
+	}
+	failed, err := s.Orders.Transition(ctx, o.OrderID, orders.StatusPending, string(saga.StateFailedClosed), orders.PaymentUnpaid, o.FailureCode)
+	if err != nil {
+		return s.settledElsewhere(ctx, o, code, err)
+	}
+	return failed, nil
+}
+
+func (s *Service) settledElsewhere(ctx context.Context, o orders.Order, code string, cause error) (orders.Order, error) {
+	if !errors.Is(cause, orders.ErrStaleState) {
+		return o, saleNotConfirmed(o, cause)
+	}
+	stored, err := s.Orders.Get(ctx, o.OrderID)
+	if err != nil {
+		return o, saleNotConfirmed(o, err)
+	}
+	if stored.Status == orders.StatusPending {
+		if stored.SettlingTo == "" {
+			return o, saleNotConfirmed(o, cause)
+		}
+		return s.settleSale(ctx, stored, code)
+	}
+	if stored.Status == string(saga.StateFailedClosed) {
+		if err := s.Stock.Release(ctx, o.OrderID); err != nil {
+			log.Printf("[pos] stock release failed for failed sale %s (the reservation expires on its own): %s", o.OrderID, redact(err))
+		}
+	}
+	return stored, nil
+}
+
+func saleNotConfirmed(o orders.Order, cause error) error {
+	log.Printf("[pos] the outcome of sale %s is not confirmed (the sweeper repeats it): %s", o.OrderID, redact(cause))
+	return ErrSaleNotConfirmed
+}
+
+func (s *Service) completeSale(ctx context.Context, o orders.Order) (orders.Order, error) {
+	if o.SettlingTo != orders.StatusDeliveryComplete {
+		if err := s.claim(ctx, &o, o.SettlingTo, saga.State(orders.StatusDeliveryComplete), ""); err != nil {
+			return s.settledElsewhere(ctx, o, saleFailureCode(o), err)
+		}
+	}
+	if err := s.Orders.RecordCapture(ctx, o.OrderID, o.TotalPayableVND, 0); err != nil {
+		return o, saleNotConfirmed(o, err)
+	}
+	completed, err := s.Orders.Transition(ctx, o.OrderID, orders.StatusPending, orders.StatusDeliveryComplete, orders.PaymentCollected, "", s.posSaleCompleted(o))
+	if err != nil {
+		return s.settledElsewhere(ctx, o, saleFailureCode(o), err)
+	}
+	s.saveSaleSnapshot(ctx, completed)
+	return completed, nil
+}
+
+func (s *Service) saveSaleSnapshot(ctx context.Context, o orders.Order) {
+	if s.Snapshots == nil {
+		return
+	}
+	lines := make([]snapshot.Line, len(o.Items))
+	for i, it := range o.Items {
+		lines[i] = snapshot.Line{SkuID: it.SkuID, SkuName: it.SkuName, Quantity: it.Quantity, UnitPriceVND: it.UnitPriceVND,
+			LineDiscountVND: it.LineDiscountVND, AllocatedUnitPaidVND: it.AllocatedUnitPaidVND}
+	}
+	snap := snapshot.Snapshot{
+		OrderID:         o.OrderID,
+		UserID:          o.UserID,
+		Channel:         orders.ChannelPOS,
+		WarehouseID:     o.WarehouseID,
+		ReceiptNumber:   o.ReceiptNumber,
+		Lines:           lines,
+		SubtotalVND:     o.SubtotalVND,
+		TotalPayableVND: o.TotalPayableVND,
+		CreatedAt:       o.CreatedAt,
+	}
+	if err := s.Snapshots.Save(ctx, snap); err != nil {
+		log.Printf("[pos] failed to save commercial snapshot for %s: %s", o.OrderID, redact(err))
+	}
+}
+
+func saleFailureCode(o orders.Order) string {
+	if o.SettlingTo == string(saga.StateFailedClosed) {
+		return o.FailureCode
+	}
+	return FailurePlacementInterrupted
+}
+
+func (s *Service) posReplayResult(ctx context.Context, o orders.Order) (POSSaleReceipt, bool, error) {
+	if o.Status == orders.StatusPending {
+		settled, err := s.settleSale(ctx, o, saleFailureCode(o))
+		if err != nil {
+			return POSSaleReceipt{}, false, err
+		}
+		o = settled
+	}
+	return saleResult(o, true)
+}
+
+func saleResult(o orders.Order, replayed bool) (POSSaleReceipt, bool, error) {
+	switch {
+	case o.Status == orders.StatusDeliveryComplete:
+		return receiptFromOrder(o), replayed, nil
+	case o.FailureCode == FailureOutOfStock:
+		return POSSaleReceipt{}, false, ErrOutOfStock
+	}
+	return POSSaleReceipt{}, false, ErrInventoryUnavailable
 }
 
 func (s *Service) ListPOSSales(ctx context.Context, warehouseIDs []string, limit int) ([]POSSaleSummary, int, error) {

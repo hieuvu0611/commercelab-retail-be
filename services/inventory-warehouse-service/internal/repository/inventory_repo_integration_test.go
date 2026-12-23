@@ -358,3 +358,34 @@ func TestHandoverAndCommittedReleaseRaceHasOneWinnerAgainstPostgres_SC06(t *test
 		}
 	}
 }
+
+func TestReleaseReturnsCommittedStockAgainstPostgres(t *testing.T) {
+	pool := integrationPool(t)
+	repo := NewInventoryRepository(pool)
+	ctx := context.Background()
+	sku := seedStock(t, pool, 10)
+	orderID := fmt.Sprintf("IT-REL-%d", time.Now().UnixNano())
+	if _, err := repo.ReserveForOrder(ctx, orderID, testWarehouse, []domain.ReserveLine{{SkuID: sku, Quantity: 3}}); err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	if _, err := repo.CommitOrderReservation(ctx, orderID); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := repo.ReleaseOrderReservation(ctx, orderID); err != nil {
+			t.Fatalf("release #%d: %v", i, err)
+		}
+	}
+	if got := stockOf(t, repo, sku); got.Committed != 0 || got.Available() != 10 {
+		t.Fatalf("stock = %+v, want committed 0 and available 10", got)
+	}
+	var releases int
+	for _, typ := range movementTypes(t, repo, sku) {
+		if typ == domain.MovementRelease {
+			releases++
+		}
+	}
+	if releases != 1 {
+		t.Fatalf("release movements = %d, want 1", releases)
+	}
+}
