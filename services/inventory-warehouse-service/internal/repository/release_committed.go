@@ -73,6 +73,9 @@ func releaseCommittedStock(ctx context.Context, tx pgx.Tx, rec *ReservationRecor
 		if err := insertMovement(ctx, tx, m); err != nil {
 			return err
 		}
+		if err := quarantinePendingShortages(ctx, tx, line.SkuID, rec.WarehouseID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE reservations SET status = 'RELEASED', version = version + 1 WHERE reservation_id = $1`, rec.ReservationID); err != nil {
 		return dependency.Wrap(err)
@@ -122,6 +125,9 @@ func (r *InventoryRepository) releaseCommittedInMemory(orderID, warehouseID, act
 		}
 		r.logLines(domain.MovementRelease, rec.WarehouseID, orderID, rec.Lines, "paid order cancelled before handover")
 		rec.Status = "RELEASED"
+		if err := r.feedShortagesInMemory(rec.WarehouseID, rec.Lines); err != nil {
+			return nil, err
+		}
 	}
 	cp := *matched[0]
 	return &cp, nil

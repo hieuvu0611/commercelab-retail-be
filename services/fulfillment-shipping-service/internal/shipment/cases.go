@@ -12,6 +12,7 @@ const (
 	CaseDeliveryFailed  = "DELIVERY_FAILED"
 	CasePartialDelivery = "PARTIAL_DELIVERY"
 	CaseOpen            = "OPEN"
+	CaseClosed          = "CLOSED"
 )
 
 // Case is an exception that Support or Operations must resolve.

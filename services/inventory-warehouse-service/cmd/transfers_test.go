@@ -128,18 +128,6 @@ func TestTransferListingRequiresScopeAndIncludesEveryAssignedWarehouse(t *testin
 
 func TestInterWarehouseTransferLifecycleAndSC09Discrepancy(t *testing.T) {
 	authtest.Configure(t)
-	var openedCase bool
-	boSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/backoffice/exception-cases" && r.Method == http.MethodPost {
-			openedCase = true
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"caseId": "CASE-TRF-001"}})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer boSrv.Close()
-	t.Setenv("BACKOFFICE_SERVICE_URL", boSrv.URL)
-
 	repo := repository.NewInventoryRepository(nil)
 	srv := newTestServer(repo, false)
 	hcmMgr := auth.Identity{UserID: "staff-whm-hcm", Roles: []string{"WAREHOUSE_MGR"}, WarehouseScopes: []string{"WH-HCM-01"}}
@@ -188,8 +176,8 @@ func TestInterWarehouseTransferLifecycleAndSC09Discrepancy(t *testing.T) {
 		Data domain.WarehouseTransfer `json:"data"`
 	}
 	_ = json.Unmarshal(recRec.Body.Bytes(), &recResp)
-	if recResp.Data.Status != domain.TransferStatusReceivedWithDiscrepancy || recResp.Data.ExceptionCaseID != "CASE-TRF-001" || !openedCase {
-		t.Fatalf("expected SC09 discrepancy case, got %+v (opened=%v)", recResp.Data, openedCase)
+	if recResp.Data.Status != domain.TransferStatusReceivedWithDiscrepancy || recResp.Data.ExceptionCaseID != "CASE-TRF-"+trfID || len(repo.PendingEvents()) != 1 {
+		t.Fatalf("expected SC09 discrepancy case, got %+v (events=%d)", recResp.Data, len(repo.PendingEvents()))
 	}
 	stHN, _, _ = repo.GetStock(t.Context(), "WH-HN-01", "SKU-BALO-BLACK-20L")
 	if stHN.InTransit != 0 || stHN.Available() != 8 || stHN.OnHand != 8 {

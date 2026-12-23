@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -17,13 +18,13 @@ func TestIdempotentNotificationDelivery(t *testing.T) {
 		Message:        "Đã thu 660.000đ và cam kết giữ 2 Balo + 1 Bình nước.",
 	}
 
-	_, duplicate := d.Dispatch(item)
+	_, duplicate, _ := d.Dispatch(context.Background(), item)
 	if duplicate {
 		t.Fatalf("expected first dispatch not to be duplicate")
 	}
 
 	// Kafka replay of the same event -> must not duplicate notification in user's inbox
-	_, duplicate = d.Dispatch(item)
+	_, duplicate, _ = d.Dispatch(context.Background(), item)
 	if !duplicate {
 		t.Fatalf("expected second dispatch of same eventId to be deduplicated")
 	}
@@ -48,7 +49,7 @@ func TestRealTimeNotificationBroadcast(t *testing.T) {
 		Message:        "Bưu phẩm đã sẵn sàng bàn giao cho bưu tá",
 	}
 
-	_, dup := d.Dispatch(item)
+	_, dup, _ := d.Dispatch(context.Background(), item)
 	if dup {
 		t.Fatalf("expected first dispatch not to be duplicate")
 	}
@@ -66,14 +67,14 @@ func TestRealTimeNotificationBroadcast(t *testing.T) {
 func TestReadStateManagement(t *testing.T) {
 	d := NewDispatcher()
 
-	d.Dispatch(NotificationItem{
+	d.Dispatch(context.Background(), NotificationItem{
 		NotificationID: "NOTI-101",
 		EventID:        "evt-101",
 		RecipientID:    "staff-minh",
 		Channel:        "IN_APP",
 		Title:          "Task 1",
 	})
-	d.Dispatch(NotificationItem{
+	d.Dispatch(context.Background(), NotificationItem{
 		NotificationID: "NOTI-102",
 		EventID:        "evt-102",
 		RecipientID:    "staff-minh",

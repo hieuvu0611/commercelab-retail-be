@@ -37,6 +37,9 @@ func releaseHeldStock(ctx context.Context, tx pgx.Tx, rec *ReservationRecord, ac
 		if err := insertMovement(ctx, tx, m); err != nil {
 			return err
 		}
+		if err := quarantinePendingShortages(ctx, tx, line.SkuID, rec.WarehouseID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE reservations SET status = 'RELEASED', version = version + 1 WHERE reservation_id = $1`, rec.ReservationID); err != nil {
 		return dependency.Wrap(err)
@@ -229,6 +232,9 @@ func (r *InventoryRepository) expireInMemory(now time.Time) int {
 			}
 			rec.Status = "RELEASED"
 			released++
+			if err := r.feedShortagesInMemory(rec.WarehouseID, rec.Lines); err != nil {
+				log.Printf("[inventory-warehouse-service] blocking short stock after the expiry of %s failed: %v", orderID, err)
+			}
 		}
 	}
 	return released

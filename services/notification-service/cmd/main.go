@@ -104,7 +104,11 @@ func NewServer(dispatcher *domain.Dispatcher, hub *stopalert.Hub, keepAlive time
 		if req.Channel == "" {
 			req.Channel = "IN_APP"
 		}
-		item, deduplicated := dispatcher.Dispatch(req)
+		item, deduplicated, err := dispatcher.Dispatch(r.Context(), req)
+		if err != nil {
+			dependency.WriteUnavailable(w, r, dependency.Wrap(err))
+			return
+		}
 		msg := "Notification dispatched"
 		if deduplicated {
 			msg = "Duplicate notification ignored (idempotent delivery)"
@@ -218,6 +222,10 @@ func main() {
 			log.Printf("[notification-service] privacy event consumer stopped: %v", err)
 		}
 	}()
+
+	if err := startBusinessNotifications(ctx, brokers, pool, dispatcher); err != nil {
+		log.Fatalf("[notification-service] %v", err)
+	}
 
 	log.Printf("[notification-service] listening on :%s (schema: notifications, mongo: notify_user_inboxes)", port)
 	if err := httpserver.ListenAndServe(":"+port, NewServer(dispatcher, hub, defaultKeepAlive)); err != nil {

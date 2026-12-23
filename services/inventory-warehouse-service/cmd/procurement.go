@@ -654,6 +654,10 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			response.Error(w, r, http.StatusConflict, "ADJUSTMENT_NOT_PENDING", err.Error(), nil)
 			return
 		}
+		if errors.Is(err, domain.ErrShortageStillCommitted) {
+			response.Error(w, r, http.StatusConflict, "SHORTAGE_STILL_COMMITTED", "Orders still hold this stock. Release or cancel them before approving", nil)
+			return
+		}
 		if err != nil {
 			response.Error(w, r, http.StatusForbidden, "ADJUSTMENT_DECISION_FAILED", err.Error(), nil)
 			return

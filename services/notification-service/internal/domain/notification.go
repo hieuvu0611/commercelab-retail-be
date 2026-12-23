@@ -50,38 +50,37 @@ func NewDispatcherWithStore(store InboxStore) *Dispatcher {
 }
 
 // Dispatch saves and broadcasts a notification, strictly enforcing idempotency per (eventId + recipientId + channel).
-func (d *Dispatcher) Dispatch(n NotificationItem) (NotificationItem, bool) {
+func (d *Dispatcher) Dispatch(ctx context.Context, n NotificationItem) (NotificationItem, bool, error) {
 	n = normalizeItem(n)
 
 	if d.store != nil {
-		saved, dup, err := d.store.InsertIdempotent(context.Background(), n)
+		saved, dup, err := d.store.InsertIdempotent(ctx, n)
 		if err != nil {
-			log.Printf("[notification-service] store dispatch failed: %v", err)
-			return n, false
+			return n, false, err
 		}
 		if dup {
-			return saved, true
+			return saved, true, nil
 		}
 		d.broadcast(saved)
-		return saved, false
+		return saved, false, nil
 	}
 
 	d.mu.Lock()
 	if d.erased[n.RecipientID] {
 		d.mu.Unlock()
-		return n, true
+		return n, true, nil
 	}
 	dedupKey := n.EventID + "|" + n.RecipientID + "|" + n.Channel
 	if d.dedup[dedupKey] {
 		d.mu.Unlock()
-		return n, true // Already dispatched, drop duplicate to avoid spamming
+		return n, true, nil // Already dispatched, drop duplicate to avoid spamming
 	}
 	d.dedup[dedupKey] = true
 	d.inboxes[n.RecipientID] = append([]NotificationItem{n}, d.inboxes[n.RecipientID]...)
 	d.mu.Unlock()
 
 	d.broadcast(n)
-	return n, false
+	return n, false, nil
 }
 
 func (d *Dispatcher) EraseUser(ctx context.Context, userID string, erasedAt, retentionUntil time.Time) error {

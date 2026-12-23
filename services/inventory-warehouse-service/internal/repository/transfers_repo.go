@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -364,10 +365,19 @@ func (r *InventoryRepository) ReceiveTransfer(ctx context.Context, transferID, a
 					RefType: "TRANSFER", RefID: transferID, ActorID: actorID, Reason: "transfer received damaged",
 				})
 			}
+			if err := r.quarantinePendingShortagesInMemory(recLine.SkuID, t.ToWarehouseID); err != nil {
+				return nil, false, err
+			}
 		}
 		t.Status = domain.TransferStatusReceived
 		if hasDiscrepancy {
 			t.Status = domain.TransferStatusReceivedWithDiscrepancy
+		}
+		if hasDiscrepancy {
+			t.ExceptionCaseID = transferCaseID(transferID)
+			if err := r.recordEvent(ctx, nil, r.transferDiscrepancy(transferID, t.ToWarehouseID)); err != nil {
+				return nil, false, err
+			}
 		}
 		t.ReceivedBy = actorID
 		t.ReceivedAt = &now
@@ -443,6 +453,9 @@ func (r *InventoryRepository) ReceiveTransfer(ctx context.Context, transferID, a
 		if stockTag.RowsAffected() != 1 {
 			return nil, false, domain.ErrTransferInsufficientInTransit
 		}
+		if err := quarantinePendingShortages(ctx, tx, it.SkuID, toWH); err != nil {
+			return nil, false, err
+		}
 		itemTag, err := tx.Exec(ctx, `
 			UPDATE inventory.warehouse_transfer_items
 			SET received_good_qty = $1, damaged_qty = $2, missing_qty = $3
@@ -472,15 +485,18 @@ func (r *InventoryRepository) ReceiveTransfer(ctx context.Context, transferID, a
 		}
 	}
 
-	nextStatus := domain.TransferStatusReceived
+	nextStatus, caseID := domain.TransferStatusReceived, ""
 	if hasDiscrepancy {
-		nextStatus = domain.TransferStatusReceivedWithDiscrepancy
+		nextStatus, caseID = domain.TransferStatusReceivedWithDiscrepancy, transferCaseID(transferID)
+		if err := r.recordEvent(ctx, tx, r.transferDiscrepancy(transferID, toWH)); err != nil {
+			return nil, false, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE inventory.warehouse_transfers
-		SET status = $2, received_by = $3, received_at = $4, updated_at = $4
+		SET status = $2, received_by = $3, received_at = $4, updated_at = $4, exception_case_id = $5
 		WHERE transfer_id = $1
-	`, transferID, nextStatus, actorID, now); err != nil {
+	`, transferID, nextStatus, actorID, now, caseID); err != nil {
 		return nil, false, dependency.Wrap(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -490,18 +506,9 @@ func (r *InventoryRepository) ReceiveTransfer(ctx context.Context, transferID, a
 	return t, hasDiscrepancy, err
 }
 
-func (r *InventoryRepository) SetTransferExceptionCase(ctx context.Context, transferID, caseID string) error {
-	if caseID == "" {
-		return nil
-	}
-	if r.pool == nil {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if t, ok := r.transfers[transferID]; ok {
-			t.ExceptionCaseID = caseID
-		}
-		return nil
-	}
-	_, err := r.pool.Exec(ctx, `UPDATE inventory.warehouse_transfers SET exception_case_id = $2 WHERE transfer_id = $1`, transferID, caseID)
-	return dependency.Wrap(err)
+func transferCaseID(transferID string) string { return "CASE-TRF-" + transferID }
+
+func (r *InventoryRepository) transferDiscrepancy(transferID, warehouseID string) events.DomainEvent {
+	return r.caseEvent(transferCaseID(transferID), caseTransferDiscrepancy, transferID, warehouseID,
+		"Transfer received with missing or damaged units", nil)
 }

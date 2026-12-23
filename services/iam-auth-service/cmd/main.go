@@ -17,6 +17,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
@@ -125,6 +126,7 @@ type Deps struct {
 	Admin  AdminStore
 	// Addresses serves the customer address book; without it the endpoints are absent.
 	Addresses     repository.AddressStore
+	Staff         StaffDirectory
 	MFA           *MFA
 	Limiter       ratelimit.Limiter
 	RegisterLimit ratelimit.Limiter
@@ -678,6 +680,9 @@ func NewServerFromDeps(d Deps) http.Handler {
 	if d.Addresses != nil {
 		registerAddressRoutes(mux, d.Addresses)
 	}
+	if d.Staff != nil {
+		registerContactRoutes(mux, d.Staff)
+	}
 
 	return middleware.Chain(mux)
 }
@@ -719,6 +724,7 @@ func mfaRequired(setting string, isDev bool) bool {
 func loadConfig() (Config, error) {
 	l := config.NewLoader()
 	auth.LoadSecrets(l)
+	internalauth.LoadToken(l)
 	cfg := Config{
 		Port:          l.Optional("IAM_AUTH_PORT", "8087"),
 		DatabaseURL:   l.Optional("DATABASE_URL_IAM", "postgres://iam_svc_user:iam_secret@localhost:5432/commerce_lab?sslmode=disable&search_path=iam"),
@@ -782,6 +788,7 @@ func main() {
 		Tokens:        repository.NewRefreshRepository(repo),
 		Admin:         adminRepo,
 		Addresses:     repository.NewAddressRepository(pool),
+		Staff:         repository.NewStaffDirectory(pool),
 		Limiter:       ratelimit.NewRedis(redisClient, ratelimit.MaxFailures, ratelimit.Window),
 		RegisterLimit: newLimiter(redisClient, cfg.RegisterLimit, ratelimit.Window),
 		RefreshLimit:  newLimiter(redisClient, refreshLimit, ratelimit.Window),

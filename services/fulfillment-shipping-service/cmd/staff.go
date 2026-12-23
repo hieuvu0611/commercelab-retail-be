@@ -84,6 +84,7 @@ func registerStaffRoutes(mux *http.ServeMux, d Deps) {
 	}
 	mux.Handle("GET /api/v1/admin/shipments", staff(listShipments(d)))
 	mux.Handle("GET /api/v1/shipments/internal", internalauth.Require(listShipments(d)))
+	registerInternalCaseRoutes(mux, d.Shipments)
 	mux.Handle("GET /api/v1/shipments/internal/orders/{orderId}", internalauth.Require(listOrderShipments(d)))
 	mux.Handle("GET /api/v1/admin/orders/{orderId}/shipments", auth.RequireAuth(auth.RequireRole("WAREHOUSE_STAFF", "WAREHOUSE_MGR", "DELIVERY_COORD", "OPS_MGR", "CSKH", "SUPPORT_AGENT", "SUPPORT_LEAD", "FINANCE", "FINANCE_MGR")(listOrderShipments(d))))
 	mux.Handle("GET /api/v1/admin/fulfillment-cases", auth.RequireAuth(auth.RequireRole("WAREHOUSE_STAFF", "WAREHOUSE_MGR", "DELIVERY_COORD")(listCases(d))))

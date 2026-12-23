@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,7 @@ const (
 	statusActive     = "ACTIVE_10M"
 	statusException  = "EXCEPTION_HOLD_30M"
 	statusHandedOver = "HANDED_OVER"
+	statusCommitted  = "COMMITTED"
 )
 
 type ReservationRecord struct {
@@ -53,6 +55,8 @@ type InventoryRepository struct {
 	adjustments     map[string]*domain.StockAdjustment
 	transfers       map[string]*domain.WarehouseTransfer
 	returnSteps     map[string]returnStockChange
+	events          []events.DomainEvent
+	pickIntakeSince time.Time
 	now             func() time.Time
 }
 
@@ -79,6 +83,7 @@ func NewInventoryRepository(pool *pgxpool.Pool) *InventoryRepository {
 		transfers:       make(map[string]*domain.WarehouseTransfer),
 		returnSteps:     make(map[string]returnStockChange),
 		now:             time.Now,
+		pickIntakeSince: time.Now(),
 	}
 	// Seed memory suppliers
 	repo.suppliers["SUP-EVEREST-01"] = &domain.Supplier{
@@ -499,6 +504,9 @@ func (r *InventoryRepository) ReleaseOrderReservation(ctx context.Context, order
 		}
 		r.logLines(domain.MovementRelease, rec.WarehouseID, orderID, rec.Lines, "reservation released")
 		rec.Status = "RELEASED"
+		if err := r.feedShortagesInMemory(rec.WarehouseID, rec.Lines); err != nil {
+			return nil, err
+		}
 	}
 	cp := *recs[0]
 	return &cp, nil

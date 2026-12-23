@@ -492,6 +492,9 @@ func (r *InventoryRepository) RecordReceivingInspection(ctx context.Context, poI
 				pol.DamagedQty += l.DamagedQty
 				pol.ShortQty = l.ShortQty
 			}
+			if err := r.quarantinePendingShortagesInMemory(l.SkuID, po.WarehouseID); err != nil {
+				return domain.ReceivingInspection{}, err
+			}
 		}
 
 		po.Status = domain.POStatusPartiallyReceived
@@ -507,6 +510,9 @@ func (r *InventoryRepository) RecordReceivingInspection(ctx context.Context, poI
 		po.UpdatedAt = now
 		r.purchaseOrders[poID] = &po
 		r.inspections[inspectionID] = &insp
+		if err := r.recordReceivingShortage(ctx, nil, insp); err != nil {
+			return domain.ReceivingInspection{}, err
+		}
 		return insp, nil
 	}
 
@@ -541,6 +547,9 @@ func (r *InventoryRepository) RecordReceivingInspection(ctx context.Context, poI
 			`, l.SkuID, po.WarehouseID, deliveredTotal, l.DamagedQty)
 			if err != nil {
 				return domain.ReceivingInspection{}, dependency.Wrap(err)
+			}
+			if err := quarantinePendingShortages(ctx, tx, l.SkuID, po.WarehouseID); err != nil {
+				return domain.ReceivingInspection{}, err
 			}
 		}
 
@@ -598,6 +607,9 @@ func (r *InventoryRepository) RecordReceivingInspection(ctx context.Context, poI
 	}
 	if tag.RowsAffected() != 1 {
 		return domain.ReceivingInspection{}, errors.New("PO is not in an approved/receivable state")
+	}
+	if err := r.recordReceivingShortage(ctx, tx, insp); err != nil {
+		return domain.ReceivingInspection{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -1039,11 +1051,17 @@ func (r *InventoryRepository) SubmitStocktakeCount(ctx context.Context, stocktak
 					Reason:        fmt.Sprintf("Discrepancy identified during stocktake %s", stocktakeID),
 					CreatedAt:     now,
 				}
-				// If shortage, immediately block sales for discrepancy (I01)
-				if diff < 0 {
-					_ = r.engine.QuarantineDiscrepancy(stk.WarehouseID, c.SkuID, -diff)
-				}
 				r.adjustments[adjID] = &adj
+				if diff < 0 {
+					if err := r.quarantinePendingShortagesInMemory(c.SkuID, stk.WarehouseID); err != nil {
+						return domain.Stocktake{}, nil, err
+					}
+					if adj.QuarantinedQty < -diff {
+						if err := r.openShortageCase(ctx, nil, adj); err != nil {
+							return domain.Stocktake{}, nil, err
+						}
+					}
+				}
 				adjustments = append(adjustments, adj)
 			}
 		}
@@ -1117,25 +1135,21 @@ func (r *InventoryRepository) SubmitStocktakeCount(ctx context.Context, stocktak
 				CreatedAt:     now,
 			}
 
-			// If shortage: block sales immediately by quarantining into unsellable (I01)
+			if err := insertAdjustment(ctx, tx, adj); err != nil {
+				return domain.Stocktake{}, nil, err
+			}
 			if diff < 0 {
-				shortageQty := -diff
-				_, err = tx.Exec(ctx, `
-					UPDATE stock_items
-					SET unsellable = unsellable + $1, version = version + 1, updated_at = NOW()
-					WHERE sku_id = $2 AND warehouse_id = $3
-				`, shortageQty, c.SkuID, stk.WarehouseID)
-				if err != nil {
+				if err := quarantinePendingShortages(ctx, tx, c.SkuID, stk.WarehouseID); err != nil {
+					return domain.Stocktake{}, nil, err
+				}
+				if err := tx.QueryRow(ctx, `SELECT quarantined_qty FROM stock_adjustments WHERE adjustment_id = $1`, adjID).Scan(&adj.QuarantinedQty); err != nil {
 					return domain.Stocktake{}, nil, dependency.Wrap(err)
 				}
-			}
-
-			_, err = tx.Exec(ctx, `
-				INSERT INTO stock_adjustments (adjustment_id, stocktake_id, warehouse_id, sku_id, diff_qty, unit_cost_vnd, diff_amount_vnd, status, maker_id, reason, created_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-			`, adj.AdjustmentID, adj.StocktakeID, adj.WarehouseID, adj.SkuID, adj.DiffQty, adj.UnitCostVND, adj.DiffAmountVND, adj.Status, adj.MakerID, adj.Reason, adj.CreatedAt)
-			if err != nil {
-				return domain.Stocktake{}, nil, dependency.Wrap(err)
+				if adj.QuarantinedQty < -diff {
+					if err := r.openShortageCase(ctx, tx, adj); err != nil {
+						return domain.Stocktake{}, nil, err
+					}
+				}
 			}
 			adjustments = append(adjustments, adj)
 		}
@@ -1173,11 +1187,14 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 			return domain.StockAdjustment{}, err
 		}
 		if action == "APPROVE" {
+			if adj.QuarantinedQty < -adj.DiffQty {
+				return domain.StockAdjustment{}, domain.ErrShortageStillCommitted
+			}
 			if err := r.engine.ApplyAdjustment(adj.WarehouseID, adj.SkuID, adj.DiffQty, adj.DiffQty < 0); err != nil {
 				return domain.StockAdjustment{}, err
 			}
-		} else if adj.DiffQty < 0 {
-			if err := r.engine.ReleaseDiscrepancy(adj.WarehouseID, adj.SkuID, -adj.DiffQty); err != nil {
+		} else if adj.QuarantinedQty > 0 {
+			if err := r.engine.ReleaseDiscrepancy(adj.WarehouseID, adj.SkuID, adj.QuarantinedQty); err != nil {
 				return domain.StockAdjustment{}, err
 			}
 		}
@@ -1197,6 +1214,9 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 			adj.Status = "REJECTED"
 		}
 		r.adjustments[adjustmentID] = adj
+		if err := r.quarantinePendingShortagesInMemory(adj.SkuID, adj.WarehouseID); err != nil {
+			return domain.StockAdjustment{}, err
+		}
 		return *adj, nil
 	}
 
@@ -1207,13 +1227,20 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var adj domain.StockAdjustment
+	if _, err := tx.Exec(ctx, `
+		SELECT 1 FROM stock_items
+		WHERE (sku_id, warehouse_id) = (SELECT sku_id, warehouse_id FROM stock_adjustments WHERE adjustment_id = $1)
+		FOR UPDATE
+	`, adjustmentID); err != nil {
+		return domain.StockAdjustment{}, dependency.Wrap(err)
+	}
 	err = tx.QueryRow(ctx, `
 		SELECT adjustment_id, stocktake_id, warehouse_id, sku_id, diff_qty, unit_cost_vnd, diff_amount_vnd,
-		       status, maker_id, checker_id, decided_at, reason, created_at
+		       status, maker_id, checker_id, decided_at, reason, created_at, quarantined_qty
 		FROM stock_adjustments WHERE adjustment_id = $1 FOR UPDATE
 	`, adjustmentID).Scan(
 		&adj.AdjustmentID, &adj.StocktakeID, &adj.WarehouseID, &adj.SkuID, &adj.DiffQty, &adj.UnitCostVND, &adj.DiffAmountVND,
-		&adj.Status, &adj.MakerID, &adj.CheckerID, &adj.DecidedAt, &adj.Reason, &adj.CreatedAt,
+		&adj.Status, &adj.MakerID, &adj.CheckerID, &adj.DecidedAt, &adj.Reason, &adj.CreatedAt, &adj.QuarantinedQty,
 	)
 	if err == pgx.ErrNoRows {
 		return domain.StockAdjustment{}, domain.ErrAdjustmentNotFound
@@ -1237,6 +1264,9 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 		adj.Status = "APPROVED"
 		if adj.DiffQty < 0 {
 			absShort := -adj.DiffQty
+			if adj.QuarantinedQty < absShort {
+				return domain.StockAdjustment{}, domain.ErrShortageStillCommitted
+			}
 			// OnHand decreases by shortage, and Unsellable decreases by shortage (releasing the quarantine)
 			_, err = tx.Exec(ctx, `
 				UPDATE stock_items
@@ -1266,12 +1296,12 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 		}
 	} else {
 		adj.Status = "REJECTED"
-		if adj.DiffQty < 0 {
+		if adj.QuarantinedQty > 0 {
 			_, err = tx.Exec(ctx, `
 				UPDATE stock_items
 				SET unsellable = GREATEST(0, unsellable - $1), version = version + 1, updated_at = NOW()
 				WHERE sku_id = $2 AND warehouse_id = $3
-			`, -adj.DiffQty, adj.SkuID, adj.WarehouseID)
+			`, adj.QuarantinedQty, adj.SkuID, adj.WarehouseID)
 			if err != nil {
 				return domain.StockAdjustment{}, dependency.Wrap(err)
 			}
@@ -1289,6 +1319,9 @@ func (r *InventoryRepository) DecideStockAdjustment(ctx context.Context, adjustm
 
 	if updated.RowsAffected() == 0 {
 		return domain.StockAdjustment{}, domain.ErrAdjustmentNotPending
+	}
+	if err := quarantinePendingShortages(ctx, tx, adj.SkuID, adj.WarehouseID); err != nil {
+		return domain.StockAdjustment{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -1429,7 +1462,7 @@ func (r *InventoryRepository) ListStockAdjustments(ctx context.Context, warehous
 	var sb strings.Builder
 	sb.WriteString(`
 		SELECT adjustment_id, stocktake_id, warehouse_id, sku_id, diff_qty, unit_cost_vnd, diff_amount_vnd,
-		       status, maker_id, checker_id, decided_at, reason, created_at
+		       status, maker_id, checker_id, decided_at, reason, created_at, quarantined_qty
 		FROM stock_adjustments WHERE 1=1
 	`)
 	args := []any{}
@@ -1456,7 +1489,7 @@ func (r *InventoryRepository) ListStockAdjustments(ctx context.Context, warehous
 	for rows.Next() {
 		var a domain.StockAdjustment
 		if err := rows.Scan(&a.AdjustmentID, &a.StocktakeID, &a.WarehouseID, &a.SkuID, &a.DiffQty, &a.UnitCostVND, &a.DiffAmountVND,
-			&a.Status, &a.MakerID, &a.CheckerID, &a.DecidedAt, &a.Reason, &a.CreatedAt); err != nil {
+			&a.Status, &a.MakerID, &a.CheckerID, &a.DecidedAt, &a.Reason, &a.CreatedAt, &a.QuarantinedQty); err != nil {
 			return nil, dependency.Wrap(err)
 		}
 		list = append(list, a)
@@ -1465,4 +1498,12 @@ func (r *InventoryRepository) ListStockAdjustments(ctx context.Context, warehous
 		return nil, dependency.Wrap(err)
 	}
 	return list, nil
+}
+
+func (r *InventoryRepository) recordReceivingShortage(ctx context.Context, tx pgx.Tx, insp domain.ReceivingInspection) error {
+	if !slices.ContainsFunc(insp.Lines, func(l domain.ReceivingInspectionLine) bool { return l.ShortQty > 0 }) {
+		return nil
+	}
+	return r.recordEvent(ctx, tx, r.caseEvent("CASE-RCV-"+insp.InspectionID, caseReceivingShortage, insp.InspectionID, insp.WarehouseID,
+		"Supplier delivery is short", map[string]any{"poId": insp.POID}))
 }

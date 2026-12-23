@@ -30,6 +30,7 @@ func registerOrderAdminRoutes(mux *http.ServeMux, svc *checkout.Service) {
 	}
 	mux.Handle("GET /api/v1/admin/orders", staff(listStaffOrders(svc)))
 	mux.Handle("GET /api/v1/orders/internal", internalauth.Require(listStaffOrders(svc)))
+	mux.Handle("GET /api/v1/orders/internal/{orderId}/owner", internalauth.Require(getOrderOwner(svc)))
 	mux.Handle("GET /api/v1/admin/orders/{orderId}", staff(getStaffOrder(svc)))
 }
 

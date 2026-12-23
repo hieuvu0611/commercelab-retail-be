@@ -267,6 +267,26 @@ func saveShipmentWith(ctx context.Context, tx pgx.Tx, s Shipment, expectedVersio
 	return nil
 }
 
+func (p *PostgresStore) CloseCase(ctx context.Context, caseID string) error {
+	_, err := p.pool.Exec(ctx, `UPDATE fulfillment.cases SET status = $2 WHERE case_id = $1`, caseID, CaseClosed)
+	return dependency.Wrap(err)
+}
+
+func (p *PostgresStore) GetCase(ctx context.Context, caseID string) (Case, error) {
+	var c Case
+	err := p.pool.QueryRow(ctx, `SELECT case_id, case_type, status, shipment_id, order_id, warehouse_id, sku_id, quantity, reason, created_at
+		FROM fulfillment.cases WHERE case_id = $1`, caseID).
+		Scan(&c.CaseID, &c.Type, &c.Status, &c.ShipmentID, &c.OrderID, &c.WarehouseID, &c.SkuID, &c.Quantity, &c.Reason, &c.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Case{}, ErrNotFound
+	}
+	if err != nil {
+		return Case{}, dependency.Wrap(err)
+	}
+	c.SkuBlocked = c.Type == CasePickShortage && c.Status == CaseOpen
+	return c, nil
+}
+
 func (p *PostgresStore) ListCases(ctx context.Context, f CaseFilter) ([]Case, int, error) {
 	warehouses := f.Warehouses
 	if warehouses == nil {

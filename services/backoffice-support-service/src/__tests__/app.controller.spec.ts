@@ -1,3 +1,4 @@
+import { FulfillmentCaseClient } from '../modules/exception-cases/fulfillment-case.client';
 import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
 import { AppController } from '../app.controller';
 import { MakerCheckerPolicyService } from '../common/guards/maker-checker.guard';
@@ -24,6 +25,7 @@ describe('AppController security & policy enforcement (BE-T2, BE-T3, BE-T4)', ()
       undefined as any,
       undefined as any,
       undefined as any,
+      new FulfillmentCaseClient(),
     );
   });
 

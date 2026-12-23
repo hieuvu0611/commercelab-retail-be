@@ -25,7 +25,7 @@ func TestNotificationInboxAndStreamRequireRecipientOwnership(t *testing.T) {
 	internalauth.Configure(testInternalToken)
 
 	dispatcher := domain.NewDispatcher()
-	dispatcher.Dispatch(domain.NotificationItem{
+	dispatcher.Dispatch(context.Background(), domain.NotificationItem{
 		NotificationID: "NOTI-1",
 		EventID:        "evt-1",
 		RecipientID:    "user-lan",

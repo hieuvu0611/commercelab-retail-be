@@ -179,6 +179,8 @@ type Store interface {
 	SaveWith(ctx context.Context, s Shipment, expectedVersion int64, o SaveOptions) error
 	// ListCases returns cases oldest first and the number of matches ignoring paging.
 	ListCases(ctx context.Context, f CaseFilter) ([]Case, int, error)
+	CloseCase(ctx context.Context, caseID string) error
+	GetCase(ctx context.Context, caseID string) (Case, error)
 }
 
 // MultiParcelStore is an optional extension of Store returning all parcels of an order.

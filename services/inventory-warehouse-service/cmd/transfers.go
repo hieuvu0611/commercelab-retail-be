@@ -1,20 +1,12 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
 	"strings"
-	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
-	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
-	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/request"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/domain"
@@ -154,7 +146,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 			auth.ForbiddenWarehouse(w, r)
 			return
 		}
-		updated, hasDiscrepancy, err := repo.ReceiveTransfer(r.Context(), id, claims.UserID, req.Lines)
+		updated, _, err := repo.ReceiveTransfer(r.Context(), id, claims.UserID, req.Lines)
 		switch {
 		case dependency.IsUnavailable(err):
 			dependency.WriteUnavailable(w, r, err)
@@ -165,60 +157,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 		case err != nil:
 			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
 		default:
-			if hasDiscrepancy && updated.ExceptionCaseID == "" {
-				if caseID := openTransferExceptionCase(r.Context(), updated); caseID != "" {
-					_ = repo.SetTransferExceptionCase(r.Context(), updated.TransferID, caseID)
-					updated.ExceptionCaseID = caseID
-				}
-			}
 			response.JSON(w, http.StatusOK, "Warehouse transfer received", updated, nil)
 		}
 	}))
-}
-
-func openTransferExceptionCase(ctx context.Context, trf *domain.WarehouseTransfer) string {
-	base := strings.TrimRight(os.Getenv("BACKOFFICE_SERVICE_URL"), "/")
-	if base == "" {
-		return ""
-	}
-	var parts []string
-	for _, it := range trf.Items {
-		if it.MissingQty > 0 || it.DamagedQty > 0 {
-			parts = append(parts, fmt.Sprintf("%s (good=%d, damaged=%d, missing=%d / %d)",
-				it.SkuID, it.ReceivedGoodQty, it.DamagedQty, it.MissingQty, it.Quantity))
-		}
-	}
-	payload := map[string]any{
-		"referenceId": trf.TransferID,
-		"category":    "TRANSFER_DISCREPANCY",
-		"summary":     fmt.Sprintf("SC09 transfer discrepancy %s (%s -> %s): %s", trf.TransferID, trf.FromWarehouseID, trf.ToWarehouseID, strings.Join(parts, "; ")),
-	}
-	raw, _ := json.Marshal(payload)
-	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/api/v1/backoffice/exception-cases", bytes.NewReader(raw))
-	if err != nil {
-		return ""
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if tok := config.EnvOrDefault("INTERNAL_SERVICE_TOKEN", ""); tok != "" {
-		req.Header.Set(internalauth.Header, tok)
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return ""
-	}
-	var body struct {
-		Data struct {
-			CaseID string `json:"caseId"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
-		return ""
-	}
-	return body.Data.CaseID
 }

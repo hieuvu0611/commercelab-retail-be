@@ -19,6 +19,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/redact"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/telemetry"
@@ -456,6 +457,12 @@ func main() {
 
 	repo := repository.NewInventoryRepository(pgPool)
 	go repo.RunExpiryWorker(context.Background(), cfg.ExpirySweepEvery)
+	if pgPool != nil {
+		if err := outbox.Start(context.Background(), "inventory-warehouse-service", pgPool, repository.OutboxTable); err != nil {
+			log.Fatalf("[inventory-warehouse-service] %v", err)
+		}
+	}
+	startPickShortageConsumer(context.Background(), config.EnvOrDefault("REDPANDA_BROKERS", "localhost:19092"), repo, newFulfillmentCases(config.EnvOrDefault("FULFILLMENT_SERVICE_URL", "http://localhost:8085")))
 	log.Printf("[inventory-warehouse-service] listening on :%s (schema: inventory, pgConnected: %v)", port, pgPool != nil)
 	if err := httpserver.ListenAndServe(":"+port, NewServer(repo, pgPool != nil, WithLowStockThreshold(cfg.LowStockThreshold))); err != nil {
 		log.Fatal(err)
