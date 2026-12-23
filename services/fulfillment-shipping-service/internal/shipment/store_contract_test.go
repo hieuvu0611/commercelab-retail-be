@@ -3,6 +3,7 @@ package shipment
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +116,37 @@ func runStoreContract(t *testing.T, store Store, uniq func(string) string, outbo
 		}
 		if n := len(outboxTypes(s.ShipmentID)); n != 1 {
 			t.Fatalf("outbox rows = %d", n)
+		}
+	})
+
+	t.Run("closing a case is repeatable and ignores unknown ids", func(t *testing.T) {
+		s := newShipment(uniq("O"))
+		stored, _, err := store.Create(ctx, s, uniq("evt"), createdEvent(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewCase(stored, CaseDeliveryFailed, "", 0, "absent", now)
+		if err := store.SaveWith(ctx, stored, stored.Version, SaveOptions{Case: &c}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := store.GetCase(ctx, c.CaseID); err != nil || got.Status != CaseOpen || got.OrderID != stored.OrderID {
+			t.Fatalf("get case = %+v, %v", got, err)
+		}
+		if _, err := store.GetCase(ctx, uniq("CASE-UNKNOWN")); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unknown case = %v", err)
+		}
+		for _, id := range []string{c.CaseID, c.CaseID, uniq("CASE-UNKNOWN")} {
+			if err := store.CloseCase(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		all, _, err := store.ListCases(ctx, CaseFilter{AllWarehouses: true, Limit: 1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(all, func(got Case) bool { return got.CaseID == c.CaseID })
+		if at < 0 || all[at].Status != CaseClosed || all[at].SkuBlocked {
+			t.Fatalf("cases = %+v", all)
 		}
 	})
 

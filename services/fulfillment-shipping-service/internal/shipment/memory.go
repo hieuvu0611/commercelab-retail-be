@@ -163,6 +163,26 @@ func (m *MemoryStore) SaveStopUpdates(_ context.Context, updates []StopUpdate) e
 	return nil
 }
 
+func (m *MemoryStore) CloseCase(_ context.Context, caseID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c, ok := m.cases[caseID]; ok {
+		c.Status, c.SkuBlocked = CaseClosed, false
+		m.cases[caseID] = c
+	}
+	return nil
+}
+
+func (m *MemoryStore) GetCase(_ context.Context, caseID string) (Case, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.cases[caseID]
+	if !ok {
+		return Case{}, ErrNotFound
+	}
+	return c, nil
+}
+
 func (m *MemoryStore) ListCases(_ context.Context, f CaseFilter) ([]Case, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

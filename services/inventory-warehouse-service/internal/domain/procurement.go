@@ -190,6 +190,7 @@ var (
 	ErrStocktakeNotInProgress = errors.New("stocktake is not in progress")
 	ErrAdjustmentNotFound     = errors.New("adjustment not found")
 	ErrAdjustmentNotPending   = errors.New("adjustment is not pending approval")
+	ErrShortageStillCommitted = errors.New("orders still hold the short stock")
 )
 
 const (
@@ -220,19 +221,20 @@ type Stocktake struct {
 }
 
 type StockAdjustment struct {
-	AdjustmentID  string     `json:"adjustmentId"`
-	StocktakeID   string     `json:"stocktakeId"`
-	WarehouseID   string     `json:"warehouseId"`
-	SkuID         string     `json:"skuId"`
-	DiffQty       int64      `json:"diffQty"`
-	UnitCostVND   int64      `json:"unitCostVnd"`
-	DiffAmountVND int64      `json:"diffAmountVnd"`
-	Status        string     `json:"status"` // PENDING_APPROVAL, APPROVED, REJECTED
-	MakerID       string     `json:"makerId"`
-	CheckerID     string     `json:"checkerId,omitempty"`
-	DecidedAt     *time.Time `json:"decidedAt,omitempty"`
-	Reason        string     `json:"reason"`
-	CreatedAt     time.Time  `json:"createdAt"`
+	AdjustmentID   string     `json:"adjustmentId"`
+	StocktakeID    string     `json:"stocktakeId"`
+	WarehouseID    string     `json:"warehouseId"`
+	SkuID          string     `json:"skuId"`
+	DiffQty        int64      `json:"diffQty"`
+	QuarantinedQty int64      `json:"quarantinedQty"`
+	UnitCostVND    int64      `json:"unitCostVnd"`
+	DiffAmountVND  int64      `json:"diffAmountVnd"`
+	Status         string     `json:"status"` // PENDING_APPROVAL, APPROVED, REJECTED
+	MakerID        string     `json:"makerId"`
+	CheckerID      string     `json:"checkerId,omitempty"`
+	DecidedAt      *time.Time `json:"decidedAt,omitempty"`
+	Reason         string     `json:"reason"`
+	CreatedAt      time.Time  `json:"createdAt"`
 }
 
 // CanApproveAdjustment verifies P10 maker != checker and threshold authority:

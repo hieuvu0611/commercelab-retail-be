@@ -13,7 +13,8 @@ import {
 } from '@nestjs/common';
 import { ApprovalCandidate, ApprovalType, MakerCheckerPolicyService } from './common/guards/maker-checker.guard';
 import { ReturnsRmaService } from './modules/returns-rma/returns.service';
-import { ExceptionCasesService } from './modules/exception-cases/exception-cases.service';
+import { ExceptionCasesService, CaseCategory } from './modules/exception-cases/exception-cases.service';
+import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-case.client';
 import { AuditLogsService } from './modules/audit-logs/audit-logs.service';
 import { ManagementMetricsService } from './modules/metrics/management-metrics.service';
 import { ClickhouseAnalyticsService } from './modules/analytics/clickhouse-analytics.service';
@@ -50,6 +51,8 @@ const BACKOFFICE_STAFF_ROLES = new Set([
   'ADMIN',
 ]);
 
+const WAREHOUSE_CASE_CATEGORIES = new Set<CaseCategory>(['PICK_SHORTFALL', 'DELIVERY_FAILED', 'PARTIAL_DELIVERY']);
+
 @Controller()
 export class AppController {
   constructor(
@@ -60,6 +63,7 @@ export class AppController {
     private readonly auditLogs: AuditLogsService,
     private readonly metricsService: ManagementMetricsService,
     private readonly clickhouseAnalytics: ClickhouseAnalyticsService,
+    private readonly fulfillmentCases: FulfillmentCaseClient,
   ) {}
 
   @Get('/health')
@@ -374,11 +378,13 @@ export class AppController {
       category: any;
       summary: string;
       evidenceUrl?: string;
+      caseId?: string;
     },
   ) {
     const actor = req.user?.userId || 'system-staff';
     const item = await this.exceptionCases.createCase({
       ...body,
+      caseId: req.user?.isInternal ? body.caseId : undefined,
       actor,
     });
     return new ApiResult(item, 'Exception case created successfully');
@@ -454,6 +460,10 @@ export class AppController {
     @Body('note') note?: string,
   ) {
     const actor = req.user?.userId || 'ops-lead';
+    const found = await this.exceptionCases.ensureResolvable(caseId, evidence, note);
+    if (found.status !== 'RESOLVED_WITH_EVIDENCE' && WAREHOUSE_CASE_CATEGORIES.has(found.category)) {
+      await this.fulfillmentCases.close(caseId);
+    }
     const item = await this.exceptionCases.resolveCase(caseId, actor, evidence, note);
     return new ApiResult(item, 'Exception case resolved with evidence successfully');
   }

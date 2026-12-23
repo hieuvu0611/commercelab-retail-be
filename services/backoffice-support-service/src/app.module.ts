@@ -6,6 +6,8 @@ import { RolesGuard } from './common/guards/roles.guard';
 import { WarehouseScopeGuard } from './common/guards/warehouse.guard';
 import { ReturnsRmaService } from './modules/returns-rma/returns.service';
 import { ExceptionCasesService } from './modules/exception-cases/exception-cases.service';
+import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-case.client';
+import { StuckRefundSweeper } from './modules/exception-cases/stuck-refund.sweeper';
 import { DatabaseModule } from './database/database.module';
 import { PaymentClient } from './modules/returns-rma/payment.client';
 import { AuditLogsService } from './modules/audit-logs/audit-logs.service';
@@ -27,6 +29,8 @@ import { MonitoringModule } from './modules/monitoring/monitoring.module';
     WarehouseScopeGuard,
     ReturnsRmaService,
     ExceptionCasesService,
+    FulfillmentCaseClient,
+    StuckRefundSweeper,
     PaymentClient,
     AuditLogsService,
     ManagementMetricsService,

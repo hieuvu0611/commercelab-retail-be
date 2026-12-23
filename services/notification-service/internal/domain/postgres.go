@@ -2,6 +2,8 @@ package domain
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -19,6 +21,8 @@ type InboxStore interface {
 	EraseUser(ctx context.Context, userID string, erasedAt, retentionUntil time.Time) error
 	IsUserErased(ctx context.Context, userID string) (bool, error)
 }
+
+const notificationIDBytes = 16
 
 // PostgresStore persists notifications in the `notifications` schema.
 type PostgresStore struct {
@@ -217,7 +221,8 @@ func normalizeItem(n NotificationItem) NotificationItem {
 		n.Channel = "IN_APP"
 	}
 	if n.NotificationID == "" {
-		n.NotificationID = "NOTI-" + time.Now().UTC().Format("20060102150405") + "-" + n.EventID
+		sum := sha256.Sum256([]byte(n.EventID + "|" + n.RecipientID + "|" + n.Channel))
+		n.NotificationID = "NOTI-" + hex.EncodeToString(sum[:notificationIDBytes])
 	}
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now().UTC()

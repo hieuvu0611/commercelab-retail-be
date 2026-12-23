@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { DatabaseService } from '../../database/database.service';
 
 export type CaseCategory =
@@ -7,7 +7,12 @@ export type CaseCategory =
   | 'TRANSFER_DISCREPANCY'
   | 'SETTLEMENT_MISMATCH'
   | 'RECEIVING_SHORTAGE'
-  | 'CANCEL_ARBITRATION';
+  | 'CANCEL_ARBITRATION'
+  | 'PAYMENT_AMOUNT_MISMATCH'
+  | 'DELIVERY_FAILED'
+  | 'PARTIAL_DELIVERY'
+  | 'STOCKTAKE_SHORTAGE'
+  | 'REFUND_STUCK';
 
 export type CaseStatus =
   | 'OPEN_UNASSIGNED'
@@ -36,6 +41,16 @@ export interface ExceptionCaseDoc {
   updatedAt: string;
   timeline: TimelineEntry[];
   isSlaOverdue?: boolean;
+  isActionOverdue?: boolean;
+}
+
+function withOverdueFlags(item: ExceptionCaseDoc): ExceptionCaseDoc {
+  const now = Date.now();
+  return {
+    ...item,
+    isSlaOverdue: item.status === 'OPEN_UNASSIGNED' && now > new Date(item.slaFirstAssignDueAt).getTime(),
+    isActionOverdue: item.status !== 'RESOLVED_WITH_EVIDENCE' && now > new Date(item.nextActionDeadline).getTime(),
+  };
 }
 
 @Injectable()
@@ -108,25 +123,24 @@ export class ExceptionCasesService {
       : typeof row.timeline_json === 'string'
       ? JSON.parse(row.timeline_json)
       : [];
-    const slaDue = new Date(row.sla_first_assign_due_at);
-    return {
+    return withOverdueFlags({
       caseId: row.case_id,
       referenceId: row.reference_id,
       category: row.category,
       status: row.status,
       ownerId: row.owner_id ?? null,
-      slaFirstAssignDueAt: slaDue.toISOString(),
+      slaFirstAssignDueAt: new Date(row.sla_first_assign_due_at).toISOString(),
       nextActionDeadline: new Date(row.next_action_deadline).toISOString(),
       summary: row.summary,
       resolutionEvidence: row.resolution_evidence ?? undefined,
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
       timeline,
-      isSlaOverdue: row.status === 'OPEN_UNASSIGNED' && Date.now() > slaDue.getTime(),
-    };
+    });
   }
 
   async createCase(data: {
+    caseId?: string;
     referenceId: string;
     category: CaseCategory;
     summary: string;
@@ -138,7 +152,7 @@ export class ExceptionCasesService {
     }
 
     const now = new Date();
-    const caseId = `CASE-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const caseId = data.caseId || `CASE-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const slaFirstAssignDueAt = new Date(now.getTime() + 30 * 60 * 1000).toISOString();
     const nextActionDeadline = new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString();
     const nowIso = now.toISOString();
@@ -165,16 +179,19 @@ export class ExceptionCasesService {
     };
 
     if (!this.db) {
-      this.cases.set(caseId, record);
-      return record;
+      if (!this.cases.has(caseId)) {
+        this.cases.set(caseId, record);
+      }
+      return this.getCase(caseId);
     }
 
-    await this.db.query(
+    const inserted = await this.db.query(
       `INSERT INTO support.exception_cases (
         case_id, reference_id, category, status, owner_id,
         sla_first_assign_due_at, next_action_deadline, summary,
         timeline_json, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
+      ON CONFLICT (case_id) DO NOTHING`,
       [
         record.caseId,
         record.referenceId,
@@ -189,11 +206,12 @@ export class ExceptionCasesService {
         record.updatedAt,
       ],
     );
-    return { ...record, isSlaOverdue: false };
+    return inserted.rowCount ? withOverdueFlags(record) : this.getCase(caseId);
   }
 
   async assignCase(caseId: string, ownerId: string, actor: string): Promise<ExceptionCaseDoc> {
-    const item = await this.getCase(caseId);
+    const found = await this.getCase(caseId);
+    const item = { ...found, timeline: [...found.timeline] };
     if (!ownerId) {
       throw new BadRequestException('ownerId is required for assignment');
     }
@@ -212,7 +230,8 @@ export class ExceptionCasesService {
     });
 
     if (!this.db) {
-      return item;
+      this.cases.set(caseId, item);
+      return withOverdueFlags(item);
     }
 
     await this.db.query(
@@ -221,15 +240,15 @@ export class ExceptionCasesService {
        WHERE case_id = $5`,
       [item.ownerId, item.status, JSON.stringify(item.timeline), item.updatedAt, caseId],
     );
-    item.isSlaOverdue = false;
-    return item;
+    return withOverdueFlags(item);
   }
 
   async appendTimeline(
     caseId: string,
     entry: { actor: string; action: string; evidenceUrl?: string; note?: string },
   ): Promise<ExceptionCaseDoc> {
-    const item = await this.getCase(caseId);
+    const found = await this.getCase(caseId);
+    const item = { ...found, timeline: [...found.timeline] };
     const nowIso = new Date().toISOString();
     item.updatedAt = nowIso;
     item.timeline.push({
@@ -247,6 +266,25 @@ export class ExceptionCasesService {
          WHERE case_id = $3`,
         [JSON.stringify(item.timeline), item.updatedAt, caseId],
       );
+    } else {
+      this.cases.set(caseId, item);
+    }
+    return withOverdueFlags(item);
+  }
+
+  async ensureResolvable(caseId: string, evidence: string, note?: string): Promise<ExceptionCaseDoc> {
+    const item = await this.getCase(caseId);
+    if (item.status === 'RESOLVED_WITH_EVIDENCE') {
+      return item;
+    }
+    if (!item.ownerId) {
+      throw new ConflictException({
+        code: 'CASE_HAS_NO_OWNER',
+        message: 'Assign an owner before resolving this case',
+      });
+    }
+    if (!evidence && !note) {
+      throw new BadRequestException('Resolution requires evidence or detailed explanation note (Section 17)');
     }
     return item;
   }
@@ -257,10 +295,11 @@ export class ExceptionCasesService {
     evidence: string,
     note?: string,
   ): Promise<ExceptionCaseDoc> {
-    const item = await this.getCase(caseId);
-    if (!evidence && !note) {
-      throw new BadRequestException('Resolution requires evidence or detailed explanation note (Section 17)');
+    const found = await this.ensureResolvable(caseId, evidence, note);
+    if (found.status === 'RESOLVED_WITH_EVIDENCE') {
+      return found;
     }
+    const item = { ...found, timeline: [...found.timeline] };
 
     const nowIso = new Date().toISOString();
     item.status = 'RESOLVED_WITH_EVIDENCE';
@@ -281,9 +320,10 @@ export class ExceptionCasesService {
          WHERE case_id = $5`,
         [item.status, item.resolutionEvidence, JSON.stringify(item.timeline), item.updatedAt, caseId],
       );
+    } else {
+      this.cases.set(caseId, item);
     }
-    item.isSlaOverdue = false;
-    return item;
+    return withOverdueFlags(item);
   }
 
   async getCase(caseId: string): Promise<ExceptionCaseDoc> {
@@ -292,7 +332,7 @@ export class ExceptionCasesService {
       if (!item) {
         throw new NotFoundException(`Exception case ${caseId} not found`);
       }
-      return item;
+      return withOverdueFlags(item);
     }
 
     const res = await this.db.query(
@@ -311,14 +351,10 @@ export class ExceptionCasesService {
     ownerId?: string;
     overdueOnly?: boolean;
   }): Promise<ExceptionCaseDoc[]> {
-    const now = new Date();
     let list: ExceptionCaseDoc[];
 
     if (!this.db) {
-      list = Array.from(this.cases.values()).map((c) => ({
-        ...c,
-        isSlaOverdue: c.status === 'OPEN_UNASSIGNED' && now > new Date(c.slaFirstAssignDueAt),
-      }));
+      list = Array.from(this.cases.values()).map(withOverdueFlags);
     } else {
       const res = await this.db.query(
         'SELECT * FROM support.exception_cases ORDER BY created_at DESC',

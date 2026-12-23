@@ -14,6 +14,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth/authtest"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/password"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/repository"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -451,8 +452,10 @@ func TestLoadConfigAcceptsStrongSecrets(t *testing.T) {
 	t.Setenv("JWT_ACCESS_SECRET", "0123456789abcdef0123456789abcdef")
 	t.Setenv("JWT_REFRESH_SECRET", "fedcba9876543210fedcba9876543210")
 	t.Setenv("MFA_ENCRYPTION_KEY", "mfa-key-0123456789abcdef0123456789")
+	t.Setenv("INTERNAL_SERVICE_TOKEN", "internal-0123456789abcdef0123456789")
 	auth.Reset()
 	t.Cleanup(auth.Reset)
+	t.Cleanup(internalauth.Reset)
 
 	if _, err := loadConfig(); err != nil {
 		t.Fatalf("unexpected error: %v", err)

@@ -731,6 +731,11 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: DATABASE_URL_IAM
+            - name: INTERNAL_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN
             - name: MFA_ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:

@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
+	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/casefeed"
+	customernotice "github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/customer"
+	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/domain"
+	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/peers"
+	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/refundwatch"
+	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/staffalert"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const refundCheckInterval = time.Minute
+
+func positiveDuration(name, fallback string) (time.Duration, error) {
+	d, err := time.ParseDuration(config.EnvOrDefault(name, fallback))
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration such as %s", name, fallback)
+	}
+	return d, nil
+}
+
+func startBusinessNotifications(ctx context.Context, brokers string, pool *pgxpool.Pool, dispatcher *domain.Dispatcher) error {
+	alertEvery, err := positiveDuration("STAFF_ALERT_INTERVAL", "30s")
+	if err != nil {
+		return err
+	}
+	refundLimit, err := positiveDuration("REFUND_STUCK_AFTER", "24h")
+	if err != nil {
+		return err
+	}
+	lookups := peers.New(
+		config.EnvOrDefault("ORDER_SERVICE_URL", "http://localhost:8083"),
+		config.EnvOrDefault("IAM_SERVICE_URL", "http://localhost:8087"),
+	)
+	backoffice := casefeed.NewBackoffice(config.EnvOrDefault("BACKOFFICE_SERVICE_URL", "http://localhost:8088"))
+
+	var store refundwatch.Store = refundwatch.NewMemoryStore()
+	if pool != nil {
+		store = refundwatch.NewPostgresStore(pool)
+	}
+	refunds := refundwatch.New(store, backoffice, refundLimit, time.Now)
+	cases := casefeed.NewHandler(backoffice)
+	messages := customernotice.NewHandler(lookups, dispatcher)
+
+	for _, consumer := range []struct {
+		group, aggregate string
+		handle           eventconsumer.Handler
+	}{
+		{"notification-cases-order", "Order", cases.Order},
+		{"notification-cases-shipment", "Shipment", cases.Shipment},
+		{"notification-cases-inventory", "Inventory", cases.Inventory},
+		{"notification-customer-order", "Order", messages.Handle},
+		{"notification-customer-payment", "Payment", messages.Handle},
+		{"notification-customer-shipment", "Shipment", messages.Handle},
+		{"notification-refunds-order", "Order", refunds.Handle},
+		{"notification-refunds-payment", "Payment", refunds.Handle},
+	} {
+		go func() {
+			err := eventconsumer.Run(ctx, eventconsumer.Config{Brokers: brokers, Group: consumer.group, Topic: outbox.TopicFor(consumer.aggregate)}, consumer.handle)
+			if err != nil {
+				log.Printf("[notification-service] consumer %s stopped: %v", consumer.group, err)
+			}
+		}()
+	}
+
+	go staffalert.New(backoffice, lookups, dispatcher).Run(ctx, alertEvery)
+	go refunds.Run(ctx, refundCheckInterval)
+	return nil
+}

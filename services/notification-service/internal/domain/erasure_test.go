@@ -14,7 +14,7 @@ func TestEraseUserPurgesInboxAndClosesSSEStream(t *testing.T) {
 	ch, unsub := d.Subscribe("user-lan")
 	defer unsub()
 
-	d.Dispatch(NotificationItem{
+	d.Dispatch(context.Background(), NotificationItem{
 		NotificationID: "NOTI-ERASE-1",
 		EventID:        "evt-order-1",
 		RecipientID:    "user-lan",
@@ -23,7 +23,7 @@ func TestEraseUserPurgesInboxAndClosesSSEStream(t *testing.T) {
 		Title:          "Order confirmed",
 		Message:        "Your order is confirmed.",
 	})
-	d.Dispatch(NotificationItem{
+	d.Dispatch(context.Background(), NotificationItem{
 		NotificationID: "NOTI-OTHER-1",
 		EventID:        "evt-order-2",
 		RecipientID:    "user-other",
@@ -78,7 +78,7 @@ func TestDispatchAfterErasureSuppressesReplayInboxAndSSE(t *testing.T) {
 	ch, unsub := d.Subscribe("user-lan")
 	defer unsub()
 
-	_, dropped := d.Dispatch(NotificationItem{
+	_, dropped, _ := d.Dispatch(context.Background(), NotificationItem{
 		NotificationID: "NOTI-REPLAY-1",
 		EventID:        "evt-old-order-99",
 		RecipientID:    "user-lan",
@@ -107,7 +107,7 @@ func TestHandlePrivacyEventIsIdempotent(t *testing.T) {
 	store := newFakeInboxStore()
 	d := NewDispatcherWithStore(store)
 
-	d.Dispatch(NotificationItem{
+	d.Dispatch(context.Background(), NotificationItem{
 		NotificationID: "NOTI-STORE-1",
 		EventID:        "evt-store-1",
 		RecipientID:    "user-lan",
@@ -146,7 +146,7 @@ func TestHandlePrivacyEventIsIdempotent(t *testing.T) {
 		t.Fatalf("expected 0 inbox items in store after erasure, got %d", len(items))
 	}
 
-	_, dropped := d.Dispatch(NotificationItem{
+	_, dropped, _ := d.Dispatch(context.Background(), NotificationItem{
 		NotificationID: "NOTI-STORE-REPLAY",
 		EventID:        "evt-store-replay",
 		RecipientID:    "user-lan",
