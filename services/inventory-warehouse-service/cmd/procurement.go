@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/repository"
@@ -113,6 +115,47 @@ func requireProcurementWarehouse(w http.ResponseWriter, r *http.Request, warehou
 		return false
 	}
 	return true
+}
+
+const adjustmentFeedWindow = 7 * 24 * time.Hour
+
+type adjustmentFeedEntry struct {
+	AdjustmentID          string    `json:"adjustmentId"`
+	Status                string    `json:"status"`
+	MakerID               string    `json:"makerId"`
+	RequiresJointApproval bool      `json:"requiresJointApproval"`
+	FirstCheckerRole      string    `json:"firstCheckerRole"`
+	ChangedAt             time.Time `json:"changedAt"`
+}
+
+func adjustmentFeed(repo *repository.InventoryRepository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		list, err := repo.ListStockAdjustments(r.Context(), nil, "")
+		if dependency.IsUnavailable(err) {
+			dependency.WriteUnavailable(w, r, err)
+			return
+		}
+		if err != nil {
+			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve adjustments", nil)
+			return
+		}
+		since := time.Now().Add(-adjustmentFeedWindow)
+		feed := []adjustmentFeedEntry{}
+		for _, adj := range list {
+			changedAt := adj.CreatedAt
+			if adj.DecidedAt != nil {
+				changedAt = *adj.DecidedAt
+			}
+			if changedAt.Before(since) {
+				continue
+			}
+			feed = append(feed, adjustmentFeedEntry{
+				AdjustmentID: adj.AdjustmentID, Status: adj.Status, MakerID: adj.MakerID,
+				RequiresJointApproval: domain.RequiresJointApproval(adj), FirstCheckerRole: adj.FirstCheckerRole, ChangedAt: changedAt,
+			})
+		}
+		response.JSON(w, http.StatusOK, "Adjustments for approval alerts", feed, nil)
+	}
 }
 
 // registerProcurementRoutes adds suppliers, PR, and PO management APIs (B02 Stage 2, P01, P10, SC09).
@@ -622,6 +665,8 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 		}
 		response.JSON(w, http.StatusOK, "Adjustments retrieved", list, nil)
 	}))
+
+	mux.Handle("GET /api/v1/inventory/internal/adjustments", internalauth.Require(adjustmentFeed(repo)))
 
 	// POST /api/v1/admin/inventory/adjustments/{adjustmentId}/decide
 	adjustmentApprover := func(h http.HandlerFunc) http.Handler {

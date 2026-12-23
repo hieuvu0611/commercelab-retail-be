@@ -9,6 +9,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
+	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/approvalfeed"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/casefeed"
 	customernotice "github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/customer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/domain"
@@ -28,6 +29,18 @@ func positiveDuration(name, fallback string) (time.Duration, error) {
 	return d, nil
 }
 
+func approvalAlertStart(ctx context.Context, pool *pgxpool.Pool) (time.Time, error) {
+	if pool == nil {
+		return time.Now(), nil
+	}
+	var startedAt time.Time
+	err := pool.QueryRow(ctx, `SELECT started_at FROM notifications.approval_alert_start WHERE id = 1`).Scan(&startedAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the start of approval alerts: %w", err)
+	}
+	return startedAt, nil
+}
+
 func startBusinessNotifications(ctx context.Context, brokers string, pool *pgxpool.Pool, dispatcher *domain.Dispatcher) error {
 	alertEvery, err := positiveDuration("STAFF_ALERT_INTERVAL", "30s")
 	if err != nil {
@@ -41,7 +54,12 @@ func startBusinessNotifications(ctx context.Context, brokers string, pool *pgxpo
 		config.EnvOrDefault("ORDER_SERVICE_URL", "http://localhost:8083"),
 		config.EnvOrDefault("IAM_SERVICE_URL", "http://localhost:8087"),
 	)
-	backoffice := casefeed.NewBackoffice(config.EnvOrDefault("BACKOFFICE_SERVICE_URL", "http://localhost:8088"))
+	backofficeURL := config.EnvOrDefault("BACKOFFICE_SERVICE_URL", "http://localhost:8088")
+	backoffice := casefeed.NewBackoffice(backofficeURL)
+	alertSince, err := approvalAlertStart(ctx, pool)
+	if err != nil {
+		return err
+	}
 
 	var store refundwatch.Store = refundwatch.NewMemoryStore()
 	if pool != nil {
@@ -72,7 +90,11 @@ func startBusinessNotifications(ctx context.Context, brokers string, pool *pgxpo
 		}()
 	}
 
-	go staffalert.New(backoffice, lookups, dispatcher).Run(ctx, alertEvery)
+	alerter := staffalert.New(backoffice, lookups, dispatcher).WithApprovals(alertSince,
+		approvalfeed.NewRefunds(backofficeURL),
+		approvalfeed.NewAdjustments(config.EnvOrDefault("INVENTORY_SERVICE_URL", "http://localhost:8082")),
+	)
+	go alerter.Run(ctx, alertEvery)
 	go refunds.Run(ctx, refundCheckInterval)
 	return nil
 }

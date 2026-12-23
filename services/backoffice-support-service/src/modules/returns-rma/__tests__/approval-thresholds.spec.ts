@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { ReturnsRmaService } from '../returns.service';
 import { PaymentClient } from '../payment.client';
 import { MakerCheckerPolicyService } from '../../../common/guards/maker-checker.guard';
@@ -88,14 +88,53 @@ describe('Shipping Refund Rules & Approval Thresholds (P8-T05, P09, P11, P10)', 
     await makerChecker.decideApproval(
       approval.approvalId,
       'manager-ops',
-      'WAREHOUSE_MGR',
+      'OPS_MGR',
       'APPROVE',
     );
-    expect((await makerChecker.getApprovalByReference(rma.returnId))?.status).toBe('APPROVED');
+    expect((await makerChecker.getApproval(approval.approvalId))?.status).toBe('APPROVED');
 
     // 5. Now refund disbursement succeeds
     const refunded = await service.disburseRefund(rma.returnId, 'finance-agent');
     expect(refunded.status).toBe('REFUNDED');
     expect(refunded.refund?.amountVnd).toBe(540_000);
+    expect((await makerChecker.getApproval(approval.approvalId))?.status).toBe('EXECUTED');
+  });
+
+  async function decidedReturn(quantity: number) {
+    const rma = await service.openRmaRequest({
+      orderId: 'O-001',
+      reason: 'CHANGED_MIND',
+      lines: [{ skuId: 'SKU-BALO-BLACK-20L', quantity }],
+    });
+    await service.receiveRma(rma.returnId, 'wh-staff');
+    await service.submitQcResult(
+      rma.returnId,
+      [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: quantity, failedQuantity: 0 }],
+      'qc-staff',
+    );
+    await service.decideRefund(rma.returnId, { lines: [{ skuId: 'SKU-BALO-BLACK-20L', acceptedQuantity: quantity }], sellerFault: false }, 'support');
+    return rma.returnId;
+  }
+
+  it.each([
+    ['another type', 'EXCEPTION_REFUND' as const, 540_000],
+    ['another amount', 'RETURN_REFUND' as const, 600_000],
+  ])('refuses to pay with an approval of %s', async (_label, requestType, amountVnd) => {
+    const returnId = await decidedReturn(2);
+    const approval = await makerChecker.createApprovalRequest({
+      requestType, referenceId: returnId, amountVnd, makerUserId: 'support', reason: 'r',
+    });
+    await makerChecker.decideApproval(approval.approvalId, 'manager-ops', 'OPS_MGR', 'APPROVE');
+
+    await expect(service.disburseRefund(returnId, 'finance')).rejects.toThrow(ForbiddenException);
+  });
+
+  it('refuses to raise an approval for a refund that does not need one or has no decision', async () => {
+    const small = await decidedReturn(1);
+    await expect(service.requestRefundApproval(small, 'support')).rejects.toThrow(ConflictException);
+    const open = await service.openRmaRequest({
+      orderId: 'O-001', reason: 'CHANGED_MIND', lines: [{ skuId: 'SKU-BALO-BLACK-20L', quantity: 1 }],
+    });
+    await expect(service.requestRefundApproval(open.returnId, 'support')).rejects.toThrow(ConflictException);
   });
 });

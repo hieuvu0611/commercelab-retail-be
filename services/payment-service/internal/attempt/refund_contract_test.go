@@ -196,11 +196,11 @@ func TestMemoryStoreRefunds(t *testing.T) {
 	if _, err := store.ReserveRefund(ctx, cod.OrderID, "res-cod", 660000); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CompleteRefundReservation(ctx, cod.OrderID, "res-cod", 660000, "SIM-RF-COD"); err != nil {
+	if _, err := store.CompleteRefundReservation(ctx, cod.OrderID, "res-cod", 660000, "SIM-RF-COD", ReasonExceptionRefund); err != nil {
 		t.Fatal(err)
 	}
 	events := store.Outbox()
-	if last := events[len(events)-1]; last.EventType != "payment.refunded.v1" || last.Payload["paymentMethod"] != MethodCOD {
+	if last := events[len(events)-1]; last.EventType != "payment.refunded.v1" || last.Payload["paymentMethod"] != MethodCOD || last.Payload["reason"] != ReasonExceptionRefund {
 		t.Fatalf("cash refund event = %+v", last)
 	}
 }

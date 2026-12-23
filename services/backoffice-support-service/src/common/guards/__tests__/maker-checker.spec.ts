@@ -12,8 +12,10 @@ describe('MakerCheckerPolicyService', () => {
   it('propagates approval insert failures and reads only persisted records when a database is configured', async () => {
     const db = new DatabaseService();
     const query = jest.spyOn(db, 'query')
+      .mockResolvedValueOnce({ rows: [], command: 'UPDATE', rowCount: 0, oid: 0, fields: [] })
       .mockRejectedValueOnce(new Error('write failed'))
       .mockResolvedValue({ rows: [], command: 'SELECT', rowCount: 0, oid: 0, fields: [] });
+    jest.spyOn(db, 'transaction').mockImplementation((work) => work({ query: db.query.bind(db) } as never));
     const environment = jest.replaceProperty(process, 'env', {
       ...process.env, DATABASE_URL_SUPPORT: 'postgres://test',
     });
@@ -23,8 +25,8 @@ describe('MakerCheckerPolicyService', () => {
         requestType: 'EXCEPTION_REFUND', referenceId: 'RMA-DB', amountVnd: 10,
         makerUserId: 'maker', reason: 'Refund',
       })).rejects.toThrow('write failed');
-      expect(query).toHaveBeenCalledTimes(1);
-      await expect(durable.getApprovalByReference('RMA-DB')).resolves.toBeUndefined();
+      expect(query).toHaveBeenCalledTimes(2);
+      await expect(durable.findUsableApproval('EXCEPTION_REFUND', 'RMA-DB', 10)).resolves.toBeUndefined();
     } finally {
       environment.restore();
       query.mockRestore();
@@ -192,6 +194,49 @@ describe('MakerCheckerPolicyService', () => {
           quantityDiff: 200,
         }),
       ).not.toThrow();
+    });
+  });
+
+  describe('one approval for one type, reference and amount', () => {
+    const request = (amountVnd: number, requestType: 'RETURN_REFUND' | 'EXCEPTION_REFUND' = 'RETURN_REFUND') =>
+      service.createApprovalRequest({ requestType, referenceId: 'RMA-BIND', amountVnd, makerUserId: 'maker', reason: 'r' });
+    const approve = (approvalId: string) => service.decideApproval(approvalId, 'checker', 'OPS_MGR', 'APPROVE');
+
+    it.each(['RETURN_REFUND', 'EXCEPTION_REFUND'] as const)('refuses a warehouse manager for %s above 500,000', async (type) => {
+      const created = await request(500_001, type);
+      await expect(
+        service.decideApproval(created.approvalId, 'wh', 'WAREHOUSE_MGR', 'APPROVE'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('refuses a second open request for the same amount, waiting or approved', async () => {
+      const first = await request(600_000);
+      await expect(request(600_000)).rejects.toThrow('An approval request is already open');
+      await approve(first.approvalId);
+      await expect(request(600_000)).rejects.toThrow('An approval request is already open');
+    });
+
+    it('replaces an open request for an old amount', async () => {
+      const old = await request(600_000);
+      await approve(old.approvalId);
+      const next = await request(700_000);
+
+      expect((await service.getApproval(old.approvalId))).toMatchObject({ status: 'REJECTED', decisionNote: 'superseded' });
+      expect(next.status).toBe('PENDING');
+    });
+
+    it('offers an approved record only until it is executed', async () => {
+      const created = await request(600_000);
+      await expect(service.findUsableApproval('RETURN_REFUND', 'RMA-BIND', 600_000)).resolves.toBeUndefined();
+      await approve(created.approvalId);
+      await expect(service.findUsableApproval('EXCEPTION_REFUND', 'RMA-BIND', 600_000)).resolves.toBeUndefined();
+      await expect(service.findUsableApproval('RETURN_REFUND', 'RMA-BIND', 600_001)).resolves.toBeUndefined();
+      await expect(service.findUsableApproval('RETURN_REFUND', 'RMA-BIND', 600_000)).resolves.toMatchObject({ approvalId: created.approvalId });
+
+      await service.markExecuted(created.approvalId);
+
+      await expect(service.findUsableApproval('RETURN_REFUND', 'RMA-BIND', 600_000)).resolves.toBeUndefined();
+      expect((await service.getApproval(created.approvalId))?.status).toBe('EXECUTED');
     });
   });
 

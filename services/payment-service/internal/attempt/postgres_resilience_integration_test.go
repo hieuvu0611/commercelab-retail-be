@@ -140,7 +140,7 @@ func TestPostgresADoubleRefundPaysOnce(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if _, err := r.store.CompleteRefundReservation(r.ctx, a.OrderID, reservation, orderAmount, "SIM-RF"); err != nil {
+				if _, err := r.store.CompleteRefundReservation(r.ctx, a.OrderID, reservation, orderAmount, "SIM-RF", ReasonRMARefund); err != nil {
 					t.Error(err)
 				}
 			}()

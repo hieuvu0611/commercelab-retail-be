@@ -32,6 +32,7 @@ describe('case queue', () => {
       null as never,
       null as never,
       fulfillment,
+      null as never,
     );
   });
 

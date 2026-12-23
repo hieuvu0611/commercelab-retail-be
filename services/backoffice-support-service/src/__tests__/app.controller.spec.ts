@@ -26,6 +26,7 @@ describe('AppController security & policy enforcement (BE-T2, BE-T3, BE-T4)', ()
       undefined as any,
       undefined as any,
       new FulfillmentCaseClient(),
+      undefined as never,
     );
   });
 
@@ -89,6 +90,23 @@ describe('AppController security & policy enforcement (BE-T2, BE-T3, BE-T4)', ()
     await expect(controller.receiveReturnParcel({ user: hcmUser }, hnRma.returnId)).rejects.toThrow(
       ForbiddenException,
     );
+  });
+
+  it('gives the approval feed to internal services only, without superseded requests', async () => {
+    const request = (amountVnd: number) => makerChecker.createApprovalRequest({
+      requestType: 'RETURN_REFUND', referenceId: 'RET-FEED', amountVnd, makerUserId: 'agent-1', reason: 'r',
+    });
+    await request(600_000);
+    const current = await request(700_000);
+
+    await expect(
+      controller.approvalFeed({ user: { userId: 'boss', roles: ['ADMIN'], warehouses: [] } }),
+    ).rejects.toThrow(ForbiddenException);
+    const feed = await controller.approvalFeed({ user: { userId: 'system:internal', roles: ['ADMIN'], warehouses: ['*'], isInternal: true } });
+    expect(feed.data).toEqual([{
+      approvalId: current.approvalId, requestType: 'RETURN_REFUND', amountVnd: 700_000, status: 'PENDING',
+      makerUserId: 'agent-1', createdAt: current.createdAt, changedAt: current.updatedAt,
+    }]);
   });
 
   it('evaluates full roles array in decideApproval', async () => {

@@ -25,7 +25,9 @@ const (
 	// ReasonLateCapture: the money arrived (or the order closed) after the order's payment window.
 	ReasonLateCapture = "LATE_CAPTURE"
 	// ReasonOrderCancelled: the customer cancelled a paid order before handover.
-	ReasonOrderCancelled = "ORDER_CANCELLED"
+	ReasonOrderCancelled  = "ORDER_CANCELLED"
+	ReasonRMARefund       = "RMA_REFUND"
+	ReasonExceptionRefund = "EXCEPTION_REFUND"
 )
 
 // UnknownWindow is how long an UNKNOWN payment may still be captured normally (P05).

@@ -543,6 +543,30 @@ func TestCloseCODPendingCancelsAndCollectedConflicts(t *testing.T) {
 	}
 }
 
+func TestRefundPayoutRecordsTheStatedReason(t *testing.T) {
+	f := newFixture(t, true)
+	f.createAttempt("key-reason", "O-REASON", "user-lan", 500000)
+	if _, _, err := f.store.Apply(context.Background(), "PAY-O-REASON", attempt.OutcomeCaptured, 500000, "evt-reason"); err != nil {
+		t.Fatal(err)
+	}
+	post := func(path, body string) int {
+		return f.do(http.MethodPost, "/api/v1/payments/O-REASON/"+path, internalHeaders(""), body).Code
+	}
+	if code := post("refund-reservations", `{"amountVnd":100000,"referenceId":"EXR-1"}`); code != http.StatusCreated {
+		t.Fatalf("reserve = %d", code)
+	}
+	if code := post("refund-payouts", `{"amountVnd":100000,"referenceId":"EXR-1","reason":"GIFT"}`); code != http.StatusBadRequest {
+		t.Fatalf("unknown reason = %d, want 400", code)
+	}
+	if code := post("refund-payouts", `{"amountVnd":100000,"referenceId":"EXR-1","reason":"EXCEPTION_REFUND"}`); code != http.StatusOK {
+		t.Fatalf("payout = %d", code)
+	}
+	events := f.store.Outbox()
+	if last := events[len(events)-1]; last.Payload["reason"] != attempt.ReasonExceptionRefund {
+		t.Fatalf("event = %+v", last)
+	}
+}
+
 func TestRefundPayoutWithoutASimulatedProviderStaysPending(t *testing.T) {
 	f := newFixture(t, false)
 	f.createAttempt("key-no-provider", "O-NO-PROVIDER", "user-lan", 500000)

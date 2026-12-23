@@ -416,7 +416,7 @@ func (s *PostgresStore) ReserveRefund(ctx context.Context, orderID, reservationI
 	return sum, dependency.Wrap(tx.Commit(ctx))
 }
 
-func (s *PostgresStore) CompleteRefundReservation(ctx context.Context, orderID, reservationID string, amountVND int64, providerRef string) (Summary, error) {
+func (s *PostgresStore) CompleteRefundReservation(ctx context.Context, orderID, reservationID string, amountVND int64, providerRef, reason string) (Summary, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Summary{}, dependency.Wrap(err)
@@ -477,7 +477,7 @@ func (s *PostgresStore) CompleteRefundReservation(ctx context.Context, orderID, 
 	if err := tx.QueryRow(ctx, `SELECT attempt_id, payment_method FROM payments.payment_attempts WHERE order_id = $1 LIMIT 1`, orderID).Scan(&attemptID, &method); err != nil {
 		return Summary{}, dependency.Wrap(err)
 	}
-	o := Obligation{OrderID: orderID, AttemptID: attemptID, AmountVND: amountVND, Reason: "RMA_REFUND", Status: ObligationDone, ProviderRef: providerRef, RefundedAt: &at}
+	o := Obligation{OrderID: orderID, AttemptID: attemptID, AmountVND: amountVND, Reason: reason, Status: ObligationDone, ProviderRef: providerRef, RefundedAt: &at}
 	if err := outbox.Insert(ctx, tx, outbox.PaymentsTable, RefundedEvent(o, sum, Attempt{PaymentMethod: method}.Method(), at)); err != nil {
 		return Summary{}, dependency.Wrap(err)
 	}
