@@ -180,6 +180,7 @@ func changeOptions(next shipment.Shipment, d Deps, partialCashVND int64) shipmen
 	case shipment.StatusDeliveryFailed:
 		c := shipment.NewCase(next, shipment.CaseDeliveryFailed, "", 0, next.FailureReason, d.now())
 		o.Case, o.Events = &c, append(o.Events, caseOpenedEvent(c, d))
+	case shipment.StatusReturnToSender:
 		if next.PaymentMethod == "COD" {
 			o.Events = append(o.Events, codCancelledEvent(next, d, next.FailureReason))
 		}

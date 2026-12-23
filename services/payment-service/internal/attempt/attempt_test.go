@@ -255,3 +255,44 @@ func TestCloseOfFinishedAttemptsChangesNothing(t *testing.T) {
 		t.Fatalf("close expired = %+v %+v %v", got, ch, err)
 	}
 }
+
+func TestACancellationMayKeepPartOfTheCapturedMoney(t *testing.T) {
+	paid := Attempt{Status: StatusCaptured, AmountVND: 660000, CapturedAmountVND: 660000}
+	got, ch, err := CloseFor(paid, t0, ReasonOrderCancelled, 30000)
+	if err != nil || got.Status != StatusCapturedLate || ch.LateRefundVND != 630000 {
+		t.Fatalf("close = %+v %+v %v", got, ch, err)
+	}
+	if _, _, err := CloseFor(paid, t0, ReasonOrderCancelled, 660001); !errors.Is(err, ErrInvalidOutcome) {
+		t.Fatalf("keeping more than was captured = %v", err)
+	}
+	if _, ch, err := CloseFor(got, t0, ReasonOrderCancelled, 30000); err != nil || !ch.Replay {
+		t.Fatalf("repeat = %+v %v", ch, err)
+	}
+}
+
+func TestACancellationNeverOwesMoneyAlreadyRefundedOrReserved(t *testing.T) {
+	ch := Change{LateRefundVND: 660000}
+	if got := ch.withoutAlreadyRefunded(Summary{RefundedVND: 100000, RefundPending: 200000}); got.LateRefundVND != 360000 {
+		t.Fatalf("owed = %d", got.LateRefundVND)
+	}
+	if got := ch.withoutAlreadyRefunded(Summary{RefundedVND: 660000}); got.LateRefundVND != 0 {
+		t.Fatalf("owed = %d", got.LateRefundVND)
+	}
+}
+
+func TestAReturnedCashParcelAfterALegacyVoidOrAPartialReport(t *testing.T) {
+	cod := Attempt{AttemptID: "PAY-1", PaymentMethod: MethodCOD, Status: StatusCODPending, AmountVND: 100}
+	voided := CODParcel{ShipmentID: "SHP-1", TotalParcels: 1}
+	got, _, err := applyCODParcel(cod, voided, nil, 1, t0)
+	if err != nil || got.Status != StatusCODCancelled {
+		t.Fatalf("void = %+v %v", got, err)
+	}
+	collected := CODParcel{ShipmentID: "SHP-1", TotalParcels: 1, Collected: true, AmountVND: 100}
+	redelivered, ch, err := applyCODParcel(got, collected, &voided, 1, t0)
+	if err != nil || redelivered.Status != StatusCOLLECTED || ch.CapturedVND != 100 {
+		t.Fatalf("collection after a legacy void = %+v %+v %v", redelivered, ch, err)
+	}
+	if _, ch, err := applyCODParcel(redelivered, voided, &collected, 1, t0); err != nil || !ch.Replay {
+		t.Fatalf("return after cash was taken = %+v %v", ch, err)
+	}
+}

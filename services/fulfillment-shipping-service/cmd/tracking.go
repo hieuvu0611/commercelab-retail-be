@@ -93,6 +93,12 @@ func customerMessage(e timeline.Entry) string {
 		return "We asked the warehouse to stop your parcel"
 	case timeline.TypeStopped:
 		return "Your order was cancelled before it left the warehouse"
+	case timeline.TypeRedelivery:
+		return "We will try to deliver your parcel again"
+	case timeline.TypeReturning:
+		return "Your parcel is returning to our warehouse"
+	case timeline.TypeReturned:
+		return "Your parcel is back at our warehouse"
 	}
 	return e.Type
 }

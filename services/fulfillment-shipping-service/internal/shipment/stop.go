@@ -14,7 +14,8 @@ const (
 	// StopRequested: the parcel is being picked or packed; the warehouse must confirm the stop (SC06).
 	StopRequested StopOutcome = "STOP_REQUESTED"
 	// StopTooLate: the parcel was handed to the carrier or is beyond.
-	StopTooLate StopOutcome = "TOO_LATE"
+	StopTooLate  StopOutcome = "TOO_LATE"
+	StopReturned StopOutcome = "RETURNED"
 )
 
 var (
@@ -42,6 +43,10 @@ func (s Shipment) StopForCancel(now time.Time) (Shipment, StopOutcome) {
 		next := s.with(s.Status, append([]Item(nil), s.Items...), now)
 		next.StopRequestedAt = &at
 		return next, StopRequested
+	case StatusReturnedToWarehouse:
+		if !s.HasDeliveredUnits() {
+			return s, StopReturned
+		}
 	}
 	return s, StopTooLate
 }
@@ -52,7 +57,8 @@ func (s Shipment) ConfirmStop(now time.Time) (Shipment, error) {
 	switch s.Status {
 	case StatusStoppedForCancel:
 		return s, nil
-	case StatusHandedOver, StatusInTransit, StatusDelivered, StatusDeliveryFailed, StatusPartiallyDelivered:
+	case StatusHandedOver, StatusInTransit, StatusDelivered, StatusDeliveryFailed, StatusPartiallyDelivered,
+		StatusReturnToSender, StatusReturnedToWarehouse:
 		return Shipment{}, ErrAlreadyHandedOver
 	}
 	if s.StopRequestedAt == nil {

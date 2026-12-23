@@ -266,39 +266,40 @@ func (a *attemptAPI) byOrder(w http.ResponseWriter, r *http.Request) {
 
 // closeReason reads the optional body of a close: {"reason":"ORDER_CANCELLED"} says money already captured is owed
 // back because the customer cancelled; no body keeps the default (a late or lost order).
-func closeReason(w http.ResponseWriter, r *http.Request) (string, bool) {
+func closeReason(w http.ResponseWriter, r *http.Request) (string, int64, bool) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCloseBytes))
 	if err != nil {
 		response.Error(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Request body is too large", nil)
-		return "", false
+		return "", 0, false
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
-		return attempt.ReasonLateCapture, true
+		return attempt.ReasonLateCapture, 0, true
 	}
 	var body struct {
-		Reason string `json:"reason"`
+		Reason  string `json:"reason"`
+		KeepVND int64  `json:"keepVnd"`
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil || (body.Reason != "" && body.Reason != attempt.ReasonOrderCancelled) {
+	if err := dec.Decode(&body); err != nil || (body.Reason != "" && body.Reason != attempt.ReasonOrderCancelled) || body.KeepVND < 0 {
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "The request has invalid fields",
-			map[string][]string{"reason": {"reason must be ORDER_CANCELLED"}})
-		return "", false
+			map[string][]string{"reason": {"reason must be ORDER_CANCELLED and keepVnd cannot be negative"}})
+		return "", 0, false
 	}
 	if body.Reason == "" {
-		return attempt.ReasonLateCapture, true
+		return attempt.ReasonLateCapture, 0, true
 	}
-	return body.Reason, true
+	return body.Reason, body.KeepVND, true
 }
 
 // close ends an attempt because the order service closed its order. The order service already knows, so
 // nothing is reported back.
 func (a *attemptAPI) close(w http.ResponseWriter, r *http.Request) {
-	reason, ok := closeReason(w, r)
+	reason, keepVND, ok := closeReason(w, r)
 	if !ok {
 		return
 	}
-	closed, _, err := a.store.CloseFor(r.Context(), r.PathValue("attemptId"), reason)
+	closed, _, err := a.store.CloseFor(r.Context(), r.PathValue("attemptId"), reason, keepVND)
 	switch {
 	case errors.Is(err, attempt.ErrNotFound):
 		response.Error(w, r, http.StatusNotFound, "PAYMENT_NOT_FOUND", "Payment attempt not found", nil)

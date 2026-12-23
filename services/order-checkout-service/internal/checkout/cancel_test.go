@@ -470,3 +470,70 @@ func TestCODAttemptCreationFailureRollsBackConfirmation(t *testing.T) {
 		t.Fatalf("expected one release on CreateCODAttempt failure, got %d and %d", f.stock.releases, f.stock.committedReleases)
 	}
 }
+
+func (f *fixture) cancelByStaff(t *testing.T, o orders.Order, reason string) (orders.Order, error) {
+	t.Helper()
+	return f.svc.CancelByStaff(context.Background(), o.OrderID, StaffCancellation{ActorID: "staff-1", ReasonCode: reason, Note: "called in"})
+}
+
+func TestStaffCancelOfAPaidOrderRefundsInFullAndRecordsWhy(t *testing.T) {
+	f := newFixture()
+	o := f.paid(t)
+	got, err := f.cancelByStaff(t, o, "CUSTOMER_REFUSED")
+	if err != nil || got.Status != string(saga.StateCancelled) || got.RefundPendingVND != 660000 || f.payments.keeps[0] != 0 {
+		t.Fatalf("cancel = %+v %v keeps=%v", got, err, f.payments.keeps)
+	}
+	stored, _ := f.orders.Get(context.Background(), o.OrderID)
+	if stored.CancelledBy != "staff-1" || stored.CancelReason != "CUSTOMER_REFUSED: called in" {
+		t.Fatalf("recorded = %q %q", stored.CancelledBy, stored.CancelReason)
+	}
+	if f.stock.committedReleases != 1 {
+		t.Fatalf("committed releases = %d", f.stock.committedReleases)
+	}
+}
+
+func TestStaffCancelOfAReturnedParcelKeepsShippingOnlyWhenTheCustomerRefused(t *testing.T) {
+	for reason, want := range map[string]int64{"CUSTOMER_REFUSED": 630000, "SELLER_FAULT": 660000} {
+		f := newFixture()
+		o := f.paid(t)
+		f.ful.result = StopReturned
+		for range 2 {
+			got, err := f.cancelByStaff(t, o, reason)
+			if err != nil || got.Status != string(saga.StateCancelled) || got.RefundPendingVND != want || got.CapturedVND != 660000 {
+				t.Fatalf("%s: %+v %v", reason, got, err)
+			}
+		}
+		if f.stock.committedReleases != 0 || len(f.payments.keeps) != 1 || f.payments.keeps[0] != 660000-want {
+			t.Fatalf("%s: released=%d keeps=%v", reason, f.stock.committedReleases, f.payments.keeps)
+		}
+	}
+}
+
+func TestStaffCancelOfARefusedCashParcelOwesAndKeepsNothing(t *testing.T) {
+	f := newFixture()
+	o := f.paid(t)
+	o.PaymentMethod, o.OrderID, o.CapturedVND = PaymentMethodCOD, "O-COD-RET", 0
+	if _, _, err := f.orders.Create(context.Background(), "key-cod", "hash-cod", o); err != nil {
+		t.Fatal(err)
+	}
+	f.ful.result = StopReturned
+	got, err := f.cancelByStaff(t, o, "CUSTOMER_REFUSED")
+	if err != nil || got.PaymentStatus != PayCODCancelled || got.RefundPendingVND != 0 || f.payments.keeps[0] != 0 {
+		t.Fatalf("cancel = %+v %v keeps=%v", got, err, f.payments.keeps)
+	}
+}
+
+func TestACustomerCannotCancelAReturnedParcelAndStaffCannotCancelADeliveredOrder(t *testing.T) {
+	f := newFixture()
+	o := f.paid(t)
+	f.ful.result = StopReturned
+	if _, err := f.cancel(t, o); !errors.Is(err, ErrHandedOver) {
+		t.Fatalf("customer cancel = %v", err)
+	}
+	if _, err := f.orders.Transition(context.Background(), o.OrderID, o.Status, string(saga.StateDelivered), o.PaymentStatus, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cancelByStaff(t, o, "CUSTOMER_REQUEST"); !errors.Is(err, ErrNotCancellable) {
+		t.Fatalf("staff cancel = %v", err)
+	}
+}

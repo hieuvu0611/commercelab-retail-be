@@ -14,7 +14,8 @@ const MaxFailureReason = 255
 
 func (s Shipment) dispatched() bool {
 	switch s.Status {
-	case StatusHandedOver, StatusInTransit, StatusDelivered, StatusDeliveryFailed, StatusPartiallyDelivered:
+	case StatusHandedOver, StatusInTransit, StatusDelivered, StatusDeliveryFailed, StatusPartiallyDelivered,
+		StatusReturnToSender, StatusReturnedToWarehouse:
 		return true
 	}
 	return false
@@ -26,7 +27,8 @@ func (s Shipment) MarkInTransit(now time.Time) (Shipment, error) {
 	switch s.Status {
 	case StatusHandedOver:
 		return s.with(StatusInTransit, append([]Item(nil), s.Items...), now), nil
-	case StatusInTransit, StatusDelivered, StatusDeliveryFailed, StatusPartiallyDelivered:
+	case StatusInTransit, StatusDelivered, StatusDeliveryFailed, StatusPartiallyDelivered,
+		StatusReturnToSender, StatusReturnedToWarehouse:
 		return s, nil
 	}
 	return Shipment{}, ErrNotDispatched
@@ -35,7 +37,8 @@ func (s Shipment) MarkInTransit(now time.Time) (Shipment, error) {
 // MarkDelivered records delivery of every dispatched unit and starts the seven-day return window. A repeated
 // notice keeps the first delivery time.
 func (s Shipment) MarkDelivered(now time.Time) (Shipment, error) {
-	if s.Status == StatusDelivered {
+	switch s.Status {
+	case StatusDelivered, StatusReturnToSender, StatusReturnedToWarehouse:
 		return s, nil
 	}
 	if !s.dispatched() {
@@ -59,7 +62,7 @@ func (s Shipment) MarkDeliveryFailed(reason string, now time.Time) (Shipment, er
 		return Shipment{}, ErrInvalid
 	}
 	switch s.Status {
-	case StatusDeliveryFailed, StatusDelivered, StatusPartiallyDelivered:
+	case StatusDeliveryFailed, StatusDelivered, StatusPartiallyDelivered, StatusReturnToSender, StatusReturnedToWarehouse:
 		return s, nil
 	case StatusHandedOver, StatusInTransit:
 		next := s.with(StatusDeliveryFailed, append([]Item(nil), s.Items...), now)
@@ -71,3 +74,51 @@ func (s Shipment) MarkDeliveryFailed(reason string, now time.Time) (Shipment, er
 
 // Dispatched reports whether the parcel left the warehouse (handed over or beyond).
 func (s Shipment) Dispatched() bool { return s.dispatched() }
+
+func (s Shipment) Redeliver(now time.Time) (Shipment, error) {
+	if s.Status == StatusInTransit {
+		return s, nil
+	}
+	if s.Status != StatusDeliveryFailed {
+		return Shipment{}, ErrNotDispatched
+	}
+	next := s.with(StatusInTransit, append([]Item(nil), s.Items...), now)
+	next.DeliveryAttempts++
+	next.FailureReason = ""
+	return next, nil
+}
+
+func (s Shipment) MarkReturnToSender(reason string, now time.Time) (Shipment, error) {
+	if s.Status == StatusReturnToSender {
+		return s, nil
+	}
+	if s.Status != StatusDeliveryFailed && s.Status != StatusPartiallyDelivered {
+		return Shipment{}, ErrNotDispatched
+	}
+	reason, ok := validReason(reason)
+	if !ok {
+		return Shipment{}, ErrInvalid
+	}
+	next := s.with(StatusReturnToSender, append([]Item(nil), s.Items...), now)
+	next.FailureReason = reason
+	return next, nil
+}
+
+func (s Shipment) ReceiveBack(now time.Time) (Shipment, error) {
+	if s.Status == StatusReturnedToWarehouse {
+		return s, nil
+	}
+	if s.Status != StatusReturnToSender {
+		return Shipment{}, ErrNotReturning
+	}
+	return s.with(StatusReturnedToWarehouse, append([]Item(nil), s.Items...), now), nil
+}
+
+func (s Shipment) HasDeliveredUnits() bool {
+	for _, it := range s.Items {
+		if it.DeliveredQuantity > 0 {
+			return true
+		}
+	}
+	return false
+}

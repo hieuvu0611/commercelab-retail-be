@@ -23,18 +23,30 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
     seedSc01Order(service, paymentClient);
   });
 
+  const openUnits = (orderId: string, skuId: string): number =>
+    service
+      .listReturns({ orderId })
+      .filter((record) => record.status !== 'REJECTED' && record.status !== 'REFUNDED')
+      .flatMap((record) => record.items)
+      .filter((item) => item.skuId === skuId)
+      .reduce((total, item) => total + item.quantity, 0);
+
   it('leaves an RMA and its quantity ceiling unchanged when the database transaction fails', async () => {
     await service.ensureHydrated();
-    mockDb.query.mockRejectedValueOnce(new Error('write failed'));
+    mockDb.query.mockImplementation(async (text: string) => {
+      if (text.includes('INSERT INTO support.rma_requests')) throw new Error('write failed');
+      return { rows: [], rowCount: 1 };
+    });
     const skuId = 'SKU-BALO-BLACK-20L';
     const dto = {
       rmaId: 'RMA-WRITE-FAIL', orderId: 'O-001', reason: 'DEFECTIVE', lines: [{ skuId, quantity: 2 }],
     };
     await expect(service.openRmaRequest(dto)).rejects.toThrow('write failed');
     expect(service.listReturns({ orderId: dto.orderId })).toEqual([]);
-    expect(service.getCeiling(dto.orderId, skuId)?.returnOpenQty).toBe(0);
+    expect(openUnits(dto.orderId, skuId)).toBe(0);
+    mockDb.query.mockResolvedValue({ rows: [], rowCount: 1 });
     await expect(service.openRmaRequest(dto)).resolves.toMatchObject({ returnId: dto.rmaId });
-    expect(service.getCeiling(dto.orderId, skuId)?.returnOpenQty).toBe(2);
+    expect(openUnits(dto.orderId, skuId)).toBe(2);
   });
 
   it('creates an RMA request within 7 days and calculates SC07 refund amount for change of mind (P09)', async () => {
@@ -53,9 +65,7 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
     expect(res.refundableAmountVnd).toBe(270_000);
     expect(res.refund?.amountVnd).toBe(270_000);
 
-    // Ceiling returnOpenQty should now be 1
-    const ceiling = service.getCeiling('O-001', 'SKU-BALO-BLACK-20L');
-    expect(ceiling?.returnOpenQty).toBe(1);
+    expect(openUnits('O-001', 'SKU-BALO-BLACK-20L')).toBe(1);
   });
 
   it('rejects duplicate SKU lines before reserving a return ceiling', async () => {
@@ -63,7 +73,7 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
     await expect(service.openRmaRequest({
       orderId: 'O-001', reason: 'DAMAGED', lines: [line, line],
     })).rejects.toThrow(BadRequestException);
-    expect(service.getCeiling('O-001', line.skuId)?.returnOpenQty).toBe(0);
+    expect(openUnits('O-001', line.skuId)).toBe(0);
   });
 
   it('strictly enforces I07: rejects return quantity exceeding delivered ceiling', async () => {
@@ -99,8 +109,6 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
       orderId: 'O-OLD',
       skuId: 'SKU-BALO-BLACK-20L',
       deliveredQty: 1,
-      returnedAcceptedQty: 0,
-      returnOpenQty: 0,
       allocatedUnitPaidVnd: 270_000,
       shippingFeeVnd: 30_000,
       deliveredAt: eightDaysAgo,
@@ -126,8 +134,22 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
     });
 
     // Goods: 2*270,000 + 1*90,000 = 630,000. Shipping: 30,000. Total = 660,000 VND
-    expect(res.shippingRefundVnd).toBe(30_000);
-    expect(res.refundableAmountVnd).toBe(660_000);
+    expect(res.shippingRefundVnd).toBe(0);
+    expect(res.refundableAmountVnd).toBe(630_000);
+    await service.receiveRma(res.returnId, 'wh-staff');
+    await service.submitQcResult(
+      res.returnId,
+      res.items.map((item) => ({ skuId: item.skuId, passedQuantity: item.quantity, failedQuantity: 0 })),
+      'qc-staff',
+    );
+    mockDb.getPool = () => null;
+    const decided = await service.decideRefund(
+      res.returnId,
+      { lines: res.items.map((item) => ({ skuId: item.skuId, acceptedQuantity: item.quantity })), sellerFault: true },
+      'support',
+    );
+    expect(decided.shippingRefundVnd).toBe(30_000);
+    expect(decided.refundableAmountVnd).toBe(660_000);
   });
 
   it('releases returnOpenQty when support rejects return request', async () => {
@@ -137,11 +159,11 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
       lines: [{ skuId: 'SKU-BALO-BLACK-20L', quantity: 1 }],
     });
 
-    expect(service.getCeiling('O-001', 'SKU-BALO-BLACK-20L')?.returnOpenQty).toBe(1);
+    expect(openUnits('O-001', 'SKU-BALO-BLACK-20L')).toBe(1);
 
     const rejected = await service.rejectReturn(rma.returnId, 'Customer cancelled', 'support-user');
     expect(rejected.status).toBe('REJECTED');
-    expect(service.getCeiling('O-001', 'SKU-BALO-BLACK-20L')?.returnOpenQty).toBe(0);
+    expect(openUnits('O-001', 'SKU-BALO-BLACK-20L')).toBe(0);
   });
 
   it('handles warehouse receive and QC inspection workflow (SC07)', async () => {
@@ -261,6 +283,12 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
       });
       await service.receiveRma(rma.returnId, 'wh-staff');
       await service.submitQcResult(rma.returnId, [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 0 }], 'qc-staff');
+      const inspected = service.getReturn(rma.returnId);
+      mockDb.query.mockImplementation(async (text: string) => ({
+        rows: text.includes('FOR UPDATE') ? [{ status: inspected.status, decided_at: null, linked_order_id: null }] : [],
+        rowCount: 1,
+      }));
+      await service.decideRefund(rma.returnId, { lines: [{ skuId: 'SKU-BALO-BLACK-20L', acceptedQuantity: 1 }], sellerFault: false }, 'support');
       const stale = structuredClone(service.getReturn(rma.returnId));
       const payout = paymentClient.executeRefundPayout.bind(paymentClient);
       jest.spyOn(paymentClient, 'executeRefundPayout').mockImplementationOnce(async (orderId, amountVnd, referenceId) => {

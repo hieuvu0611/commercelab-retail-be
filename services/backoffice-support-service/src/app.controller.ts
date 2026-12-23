@@ -18,7 +18,7 @@ import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-cas
 import { AuditLogsService } from './modules/audit-logs/audit-logs.service';
 import { ManagementMetricsService } from './modules/metrics/management-metrics.service';
 import { ClickhouseAnalyticsService } from './modules/analytics/clickhouse-analytics.service';
-import { CreateOrderReturnRequestDto, CreateReturnRequestDto } from './modules/returns-rma/create-return.dto';
+import { CreateOrderReturnRequestDto, CreateReturnRequestDto, ExchangeRequestDto, RefundDecisionDto, UndeliveredRefundDto } from './modules/returns-rma/create-return.dto';
 import { ApiResult } from './common/http/api-response.interceptor';
 import { DatabaseService } from './database/database.service';
 import { AuthenticatedUser, JwtAuthGuard } from './common/guards/jwt-auth.guard';
@@ -194,11 +194,13 @@ export class AppController {
   @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'FINANCE', 'FINANCE_MGR', 'OPS_MGR', 'ADMIN')
   async getBackofficeReturnDetail(@Req() req: any, @Param('rmaId') rmaId: string) {
     await this.returnsService.ensureHydrated();
-    const item = this.returnsService.getReturn(rmaId);
     const user = req.user as AuthenticatedUser | undefined;
-    if (!canAccessWarehouse(user, item.warehouseId)) {
-      throw new ForbiddenException(`Warehouse scope does not grant access to ${item.warehouseId}`);
+    const { warehouseId } = this.returnsService.getReturn(rmaId);
+    if (!canAccessWarehouse(user, warehouseId)) {
+      throw new ForbiddenException(`Warehouse scope does not grant access to ${warehouseId}`);
     }
+    await this.returnsService.releaseCancelledExchange(rmaId);
+    const item = this.returnsService.getReturn(rmaId);
     return new ApiResult(item, 'Backoffice return detail retrieved successfully');
   }
 
@@ -242,6 +244,16 @@ export class AppController {
     const actor = req.user?.userId || 'qc-inspector';
     const item = await this.returnsService.submitQcResult(rmaId, results || [], actor);
     return new ApiResult(item, 'QC inspection recorded successfully (SC07)');
+  }
+
+  @Post('/api/v1/backoffice/returns/:rmaId/decision')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'OPS_MGR', 'ADMIN')
+  async decideReturnRefund(@Req() req: { user?: AuthenticatedUser }, @Param('rmaId') rmaId: string, @Body() body: RefundDecisionDto) {
+    await this.returnsService.ensureHydrated();
+    const actor = req.user?.userId || 'support-agent';
+    const item = await this.returnsService.decideRefund(rmaId, body, actor);
+    return new ApiResult(item, 'Refund decision saved');
   }
 
   @Post('/api/v1/backoffice/returns/:rmaId/refund')
@@ -350,18 +362,27 @@ export class AppController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'OPS_MGR', 'ADMIN')
   async createExchangeOrder(
-    @Req() req: any,
+    @Req() req: { user?: AuthenticatedUser },
     @Param('rmaId') rmaId: string,
-    @Body('replacementSkuId') replacementSkuId?: string,
+    @Body() body: ExchangeRequestDto,
   ) {
     await this.returnsService.ensureHydrated();
     const actor = req.user?.userId || 'support-agent';
-    const item = await this.returnsService.createLinkedExchangeOrder(
-      rmaId,
-      replacementSkuId,
-      actor,
-    );
-    return new ApiResult(item, 'Exchange order linked successfully (B06)');
+    const item = await this.returnsService.exchangeReturn(rmaId, body, actor);
+    return new ApiResult(item, 'Replacement order created');
+  }
+
+  @Post('/api/v1/backoffice/orders/:orderId/undelivered-refunds')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'OPS_MGR', 'ADMIN')
+  async createUndeliveredRefund(
+    @Req() req: { user?: AuthenticatedUser },
+    @Param('orderId') orderId: string,
+    @Body() body: UndeliveredRefundDto,
+  ) {
+    const actor = req.user?.userId || 'support-agent';
+    const item = await this.returnsService.openUndeliveredRefund(orderId, body.shipmentId, body.sellerFault, actor);
+    return new ApiResult(item, 'Undelivered units are ready to be refunded');
   }
 
   // ==========================================

@@ -193,11 +193,11 @@ func (s *PostgresStore) ApplyCODParcel(ctx context.Context, attemptID string, pa
 
 // Close implements Store.
 func (s *PostgresStore) Close(ctx context.Context, attemptID string) (Attempt, Change, error) {
-	return s.CloseFor(ctx, attemptID, ReasonLateCapture)
+	return s.CloseFor(ctx, attemptID, ReasonLateCapture, 0)
 }
 
 // CloseFor implements Store.
-func (s *PostgresStore) CloseFor(ctx context.Context, attemptID, reason string) (Attempt, Change, error) {
+func (s *PostgresStore) CloseFor(ctx context.Context, attemptID, reason string, keepVND int64) (Attempt, Change, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Attempt{}, Change{}, dependency.Wrap(err)
@@ -210,9 +210,17 @@ func (s *PostgresStore) CloseFor(ctx context.Context, attemptID, reason string) 
 	if err != nil {
 		return Attempt{}, Change{}, dependency.Wrap(err)
 	}
-	next, ch, err := CloseFor(cur, s.now(), reason)
+	next, ch, err := CloseFor(cur, s.now(), reason, keepVND)
 	if err != nil {
 		return cur, Change{}, err
+	}
+	if ch.LateRefundVND > 0 {
+		var sum Summary
+		if err := tx.QueryRow(ctx, `SELECT refunded_amount, refund_pending FROM payments.order_payment_summary WHERE order_id = $1 FOR UPDATE`, cur.OrderID).
+			Scan(&sum.RefundedVND, &sum.RefundPending); err != nil {
+			return Attempt{}, Change{}, dependency.Wrap(err)
+		}
+		ch = ch.withoutAlreadyRefunded(sum)
 	}
 	if !ch.Replay {
 		if err := persist(ctx, tx, cur, next, ch); err != nil {

@@ -229,9 +229,9 @@ func (p *Payments) CloseAttempt(ctx context.Context, attemptID string) error {
 
 // CloseAttemptForCancel tells the payment service the order was cancelled: captured money is owed back with the
 // reason ORDER_CANCELLED. Like CloseAttempt, an unknown attempt counts as closed.
-func (p *Payments) CloseAttemptForCancel(ctx context.Context, attemptID string) error {
+func (p *Payments) CloseAttemptForCancel(ctx context.Context, attemptID string, keepVND int64) error {
 	_, err := p.client.Do(ctx, http.MethodPost, p.base+"/api/v1/payments/attempts/"+url.PathEscape(attemptID)+"/close",
-		svcclient.Options{Internal: true, IdempotencyKey: "cancel-close-" + attemptID}, map[string]string{"reason": "ORDER_CANCELLED"}, nil)
+		svcclient.Options{Internal: true, IdempotencyKey: "cancel-close-" + attemptID}, map[string]any{"reason": "ORDER_CANCELLED", "keepVnd": keepVND}, nil)
 	if hasCode(err, http.StatusNotFound, "PAYMENT_NOT_FOUND") {
 		return nil
 	}
@@ -397,7 +397,7 @@ func (f *Fulfillment) StopShipment(ctx context.Context, r checkout.StopRequest) 
 		return "", err
 	}
 	switch res := checkout.StopResult(out.Result); res {
-	case checkout.StopStopped, checkout.StopRequested, checkout.StopTooLate:
+	case checkout.StopStopped, checkout.StopRequested, checkout.StopTooLate, checkout.StopReturned:
 		return res, nil
 	}
 	return "", dependency.Wrap(errors.New("fulfillment answered an unknown stop result"))

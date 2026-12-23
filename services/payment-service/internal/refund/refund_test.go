@@ -21,7 +21,7 @@ func cancelledOrder(t *testing.T, store *attempt.MemoryStore, order string, capt
 	if _, _, err := store.Apply(ctx, a.AttemptID, attempt.OutcomeCaptured, captured, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.CloseFor(ctx, a.AttemptID, attempt.ReasonOrderCancelled); err != nil {
+	if _, _, err := store.CloseFor(ctx, a.AttemptID, attempt.ReasonOrderCancelled, 0); err != nil {
 		t.Fatal(err)
 	}
 	return a

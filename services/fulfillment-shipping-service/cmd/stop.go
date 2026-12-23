@@ -182,12 +182,15 @@ func updateSplitStop(r *http.Request, d Deps, store shipment.SplitStopStore, sto
 	allStopped := allReady
 	tooLate := false
 	needsPreparation := false
+	if returned, ok := returnedParcel(list, result.TotalParcels); ok {
+		return returned, shipment.StopReturned, nil
+	}
 	for _, s := range list {
 		if s.ShipmentID == confirmedID {
 			result = s
 		}
 		_, outcome := s.StopForCancel(now)
-		if outcome == shipment.StopTooLate {
+		if outcome == shipment.StopTooLate || outcome == shipment.StopReturned {
 			result, tooLate = s, true
 			break
 		}
@@ -265,6 +268,20 @@ func updateSplitStop(r *http.Request, d Deps, store shipment.SplitStopStore, sto
 		return result, outcome, shipment.ErrStaleVersion
 	}
 	return result, outcome, nil
+}
+
+func returnedParcel(list []shipment.Shipment, total int) (shipment.Shipment, bool) {
+	var returned shipment.Shipment
+	found := false
+	for _, s := range list {
+		switch _, outcome := s.StopForCancel(s.UpdatedAt); {
+		case outcome == shipment.StopReturned:
+			returned, found = s, true
+		case s.Status != shipment.StatusStoppedForCancel:
+			return shipment.Shipment{}, false
+		}
+	}
+	return returned, found && len(list) == total
 }
 
 func loadOrderShipments(r *http.Request, d Deps, orderID string) ([]shipment.Shipment, error) {

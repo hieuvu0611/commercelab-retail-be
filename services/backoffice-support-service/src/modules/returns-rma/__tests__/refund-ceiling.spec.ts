@@ -16,6 +16,7 @@ describe('Refund Ceiling & Execution (P8-T04, I03, SC08)', () => {
       query: jest.fn().mockResolvedValue({ rows: [], rowCount: 1 }),
       transaction: (work: (client: typeof mockDb) => Promise<unknown>) => work(mockDb),
       ping: jest.fn().mockResolvedValue(true),
+      getPool: () => null,
     };
     paymentClient = new PaymentClient();
     makerChecker = new MakerCheckerPolicyService(mockDb as DatabaseService);
@@ -63,6 +64,7 @@ describe('Refund Ceiling & Execution (P8-T04, I03, SC08)', () => {
       [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 0 }],
       'qc-staff',
     );
+    await service.decideRefund(rma.returnId, { lines: [{ skuId: 'SKU-BALO-BLACK-20L', acceptedQuantity: 1 }], sellerFault: false }, 'support');
 
     // Disburse refund: 270,000 VND
     const refunded = await service.disburseRefund(rma.returnId, 'finance-lead');
@@ -93,6 +95,7 @@ describe('Refund Ceiling & Execution (P8-T04, I03, SC08)', () => {
       [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 1 }],
       'qc-staff',
     );
+    await service.decideRefund(rma.returnId, { lines: [{ skuId: 'SKU-BALO-BLACK-20L', acceptedQuantity: 1 }], sellerFault: false }, 'support');
 
     const refunded = await service.disburseRefund(rma.returnId, 'finance-lead');
     expect(refunded.status).toBe('REFUNDED');

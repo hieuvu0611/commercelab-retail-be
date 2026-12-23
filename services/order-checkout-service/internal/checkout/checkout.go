@@ -150,9 +150,7 @@ type Payments interface {
 	// CloseAttempt tells the payment service the order is closed: money that arrives later is refunded, and
 	// money already captured is owed back. Idempotent; an unknown attempt counts as closed.
 	CloseAttempt(ctx context.Context, attemptID string) error
-	// CloseAttemptForCancel is CloseAttempt for a cancelled order: captured money is owed back with the reason
-	// ORDER_CANCELLED. Idempotent.
-	CloseAttemptForCancel(ctx context.Context, attemptID string) error
+	CloseAttemptForCancel(ctx context.Context, attemptID string, keepVND int64) error
 }
 
 // Addresses reads the customer's delivery address with their own token, so IAM applies its owner check.

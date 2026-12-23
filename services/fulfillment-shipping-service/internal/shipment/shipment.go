@@ -26,7 +26,8 @@ const (
 	StatusPartiallyDelivered Status = "PARTIALLY_DELIVERED"
 	StatusPickBlocked        Status = "PICK_BLOCKED"
 	// StatusStoppedForCancel: the order was cancelled before handover; the parcel can never be handed over (B05, SC06).
-	StatusStoppedForCancel Status = "STOPPED_FOR_CANCEL"
+	StatusStoppedForCancel    Status = "STOPPED_FOR_CANCEL"
+	StatusReturnedToWarehouse Status = "RETURNED_TO_WAREHOUSE"
 )
 
 var (
@@ -37,7 +38,8 @@ var (
 	// ErrDuplicateEvent means the carrier event id was already applied, so nothing was stored.
 	ErrDuplicateEvent = errors.New("carrier event was already applied")
 	// ErrInvalid means a shipment cannot be built from the given data.
-	ErrInvalid = errors.New("invalid shipment")
+	ErrInvalid      = errors.New("invalid shipment")
+	ErrNotReturning = errors.New("the parcel is not on its way back to the warehouse")
 )
 
 // Item is one line of the pick list.
@@ -69,6 +71,7 @@ type Shipment struct {
 	// ReturnWindowEndsAt is DeliveredAt plus ReturnWindow (P07); nil until delivered.
 	ReturnWindowEndsAt *time.Time `json:"returnWindowEndsAt,omitempty"`
 	FailureReason      string     `json:"failureReason,omitempty"`
+	DeliveryAttempts   int        `json:"deliveryAttempts"`
 	CreatedAt          time.Time  `json:"createdAt"`
 	UpdatedAt          time.Time  `json:"updatedAt"`
 }
@@ -97,7 +100,7 @@ func New(orderID, userID, warehouseID string, items []Item, now time.Time) (Ship
 	return Shipment{ShipmentID: ID(orderID), OrderID: orderID, UserID: userID, WarehouseID: warehouseID,
 		ParcelIndex: 1, TotalParcels: 1,
 		PaymentMethod: "PREPAID", CodAmountToCollect: 0,
-		Status: StatusPendingPick, Items: merged, Version: 1, CreatedAt: now.UTC(), UpdatedAt: now.UTC()}, nil
+		Status: StatusPendingPick, Items: merged, Version: 1, DeliveryAttempts: 1, CreatedAt: now.UTC(), UpdatedAt: now.UTC()}, nil
 }
 
 // NewWithCOD builds a parcel with payment method and COD collection amount specified.
@@ -126,17 +129,6 @@ func NewParcel(orderID, userID, warehouseID, paymentMethod string, codAmount int
 	}
 	s.PaymentMethod = paymentMethod
 	s.CodAmountToCollect = codAmount
-	return s, nil
-}
-
-func (s Shipment) MarkReturnToSender(reason string, now time.Time) (Shipment, error) {
-	if s.Status == StatusReturnToSender {
-		return s, nil
-	}
-	s.Status = StatusReturnToSender
-	s.FailureReason = reason
-	s.Version++
-	s.UpdatedAt = now.UTC()
 	return s, nil
 }
 
