@@ -15,6 +15,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
@@ -452,5 +453,7 @@ func main() {
 	repo := repository.NewInventoryRepository(pgPool)
 	go repo.RunExpiryWorker(context.Background(), cfg.ExpirySweepEvery)
 	log.Printf("[inventory-warehouse-service] listening on :%s (schema: inventory, pgConnected: %v)", port, pgPool != nil)
-	log.Fatal(http.ListenAndServe(":"+port, NewServer(repo, pgPool != nil, WithLowStockThreshold(cfg.LowStockThreshold))))
+	if err := httpserver.ListenAndServe(":"+port, NewServer(repo, pgPool != nil, WithLowStockThreshold(cfg.LowStockThreshold))); err != nil {
+		log.Fatal(err)
+	}
 }

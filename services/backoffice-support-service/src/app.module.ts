@@ -13,10 +13,13 @@ import { ManagementMetricsService } from './modules/metrics/management-metrics.s
 import { ClickhouseAnalyticsService } from './modules/analytics/clickhouse-analytics.service';
 import { ObservabilityController } from './modules/observability/observability.controller';
 import { ObservabilityService } from './modules/observability/observability.service';
+import { ReliabilityController } from './modules/reliability/reliability.controller';
+import { ReliabilityService } from './modules/reliability/reliability.service';
+import { MonitoringModule } from './modules/monitoring/monitoring.module';
 
 @Module({
-  imports: [DatabaseModule],
-  controllers: [AppController, ObservabilityController],
+  imports: [DatabaseModule, MonitoringModule],
+  controllers: [AppController, ObservabilityController, ReliabilityController],
   providers: [
     MakerCheckerPolicyService,
     JwtAuthGuard,
@@ -29,6 +32,7 @@ import { ObservabilityService } from './modules/observability/observability.serv
     ManagementMetricsService,
     ClickhouseAnalyticsService,
     ObservabilityService,
+    ReliabilityService,
   ],
 })
 export class AppModule {}

@@ -59,6 +59,7 @@ export AWS_ACCESS_KEY_ID="devstorage" AWS_SECRET_ACCESS_KEY="devstorage-secret"
 
 echo "Applying migrations..."
 make migrate
+make seed-accounts
 
 echo "Running integration tests..."
 GO_ENV_PATH="$(GOTOOLCHAIN=local go env GOROOT)/bin"

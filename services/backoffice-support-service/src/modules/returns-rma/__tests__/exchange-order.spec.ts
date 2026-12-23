@@ -3,6 +3,7 @@ import { ReturnsRmaService } from '../returns.service';
 import { PaymentClient } from '../payment.client';
 import { MakerCheckerPolicyService } from '../../../common/guards/maker-checker.guard';
 import { DatabaseService } from '../../../database/database.service';
+import { seedSc01Order } from './sc01-order.fixture';
 
 describe('Exchange Orders (P8-T06, B06)', () => {
   let service: ReturnsRmaService;
@@ -19,6 +20,7 @@ describe('Exchange Orders (P8-T06, B06)', () => {
     paymentClient = new PaymentClient();
     makerChecker = new MakerCheckerPolicyService(mockDb as DatabaseService);
     service = new ReturnsRmaService(mockDb as DatabaseService, paymentClient, makerChecker);
+    seedSc01Order(service, paymentClient);
   });
 
   it('links a new exchange order without mutating old order lines (B06)', async () => {

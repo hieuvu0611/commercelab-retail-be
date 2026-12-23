@@ -8,6 +8,11 @@ metadata:
     tier: edge
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: api-gateway
@@ -89,6 +94,11 @@ metadata:
     tier: internal
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: catalog-pricing-service
@@ -185,6 +195,11 @@ metadata:
     tier: internal
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: inventory-warehouse-service
@@ -276,6 +291,11 @@ metadata:
     tier: internal
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: order-checkout-service
@@ -372,6 +392,11 @@ metadata:
     tier: internal
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: payment-service
@@ -468,6 +493,11 @@ metadata:
     tier: internal
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: fulfillment-shipping-service
@@ -569,6 +599,11 @@ metadata:
     tier: internal
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: ledger-reconciliation-service
@@ -655,6 +690,11 @@ metadata:
     tier: internal
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: iam-auth-service
@@ -691,6 +731,29 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: DATABASE_URL_IAM
+            - name: MFA_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: MFA_ENCRYPTION_KEY
+            - name: MFA_REQUIRED
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: MFA_REQUIRED
+                  optional: true
+            - name: BOOTSTRAP_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: BOOTSTRAP_ADMIN_EMAIL
+                  optional: true
+            - name: BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: BOOTSTRAP_ADMIN_PASSWORD
+                  optional: true
             - name: JWT_ACCESS_SECRET
               valueFrom:
                 secretKeyRef:
@@ -741,6 +804,11 @@ metadata:
     tier: internal
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: backoffice-support-service
@@ -837,6 +905,11 @@ metadata:
     tier: internal
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: notification-service

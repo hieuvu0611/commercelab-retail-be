@@ -370,16 +370,30 @@ func (f *Fulfillment) StopShipment(ctx context.Context, r checkout.StopRequest) 
 		SkuID    string `json:"skuId"`
 		Quantity int64  `json:"quantity"`
 	}
+	type parcel struct {
+		ParcelSeq    int    `json:"parcelSeq"`
+		WarehouseID  string `json:"warehouseId"`
+		CodAmountVND int64  `json:"codAmountVnd"`
+		Items        []line `json:"items"`
+	}
 	items := make([]line, len(r.Lines))
 	for i, l := range r.Lines {
 		items[i] = line{SkuID: l.SkuID, Quantity: l.Quantity}
+	}
+	parcels := make([]parcel, len(r.Parcels))
+	for i, p := range r.Parcels {
+		lines := make([]line, len(p.Items))
+		for j, it := range p.Items {
+			lines[j] = line{SkuID: it.SkuID, Quantity: it.Quantity}
+		}
+		parcels[i] = parcel{ParcelSeq: p.ParcelSeq, WarehouseID: p.WarehouseID, CodAmountVND: p.CodAmountVND, Items: lines}
 	}
 	var out struct {
 		Result string `json:"result"`
 	}
 	_, err := f.client.Do(ctx, http.MethodPost, f.base+"/api/v1/shipments/internal/orders/"+url.PathEscape(r.OrderID)+"/stop",
 		svcclient.Options{Internal: true, IdempotencyKey: "stop-" + r.OrderID},
-		map[string]any{"userId": r.UserID, "warehouseId": r.WarehouseID, "items": items, "parcels": r.Parcels, "paymentMethod": r.PaymentMethod}, &out)
+		map[string]any{"userId": r.UserID, "warehouseId": r.WarehouseID, "items": items, "parcels": parcels, "paymentMethod": r.PaymentMethod}, &out)
 	if err != nil {
 		return "", err
 	}

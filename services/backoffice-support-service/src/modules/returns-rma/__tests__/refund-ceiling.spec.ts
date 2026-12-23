@@ -3,6 +3,7 @@ import { ReturnsRmaService } from '../returns.service';
 import { PaymentClient } from '../payment.client';
 import { MakerCheckerPolicyService } from '../../../common/guards/maker-checker.guard';
 import { DatabaseService } from '../../../database/database.service';
+import { seedSc01Order } from './sc01-order.fixture';
 
 describe('Refund Ceiling & Execution (P8-T04, I03, SC08)', () => {
   let service: ReturnsRmaService;
@@ -19,6 +20,7 @@ describe('Refund Ceiling & Execution (P8-T04, I03, SC08)', () => {
     paymentClient = new PaymentClient();
     makerChecker = new MakerCheckerPolicyService(mockDb as DatabaseService);
     service = new ReturnsRmaService(mockDb as DatabaseService, paymentClient, makerChecker);
+    seedSc01Order(service, paymentClient);
   });
 
   it('enforces exact SC08 math: 660k captured, 270k refunded, 300k pending -> rejects 100k, allows 90k', async () => {

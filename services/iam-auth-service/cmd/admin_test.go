@@ -288,3 +288,10 @@ func TestAdminAPIIsAbsentWithoutAnAdminStore(t *testing.T) {
 }
 
 func repositoryUnavailable() error { return dependency.Wrap(errors.New("connection refused")) }
+
+func (f *fakeAdmin) ResetMFA(_ context.Context, actorID, targetID, _ string) error {
+	if actorID == targetID {
+		return repository.ErrSelfModification
+	}
+	return f.err
+}

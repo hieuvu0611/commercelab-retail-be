@@ -55,6 +55,14 @@ func (r *Redis) RecordFailure(ctx context.Context, key string) error {
 	return dependency.Wrap(recordScript.Run(ctx, r.client, []string{key}, r.window.Milliseconds()).Err())
 }
 
+func (r *Redis) Consume(ctx context.Context, key string) (bool, error) {
+	count, err := recordScript.Run(ctx, r.client, []string{key}, r.window.Milliseconds()).Int64()
+	if err != nil {
+		return false, dependency.Wrap(err)
+	}
+	return count <= r.max, nil
+}
+
 func (r *Redis) Reset(ctx context.Context, key string) error {
 	return dependency.Wrap(r.client.Del(ctx, key).Err())
 }

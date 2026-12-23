@@ -39,6 +39,7 @@ type Options struct {
 	SimulatorEnabled bool
 	// WebhookSecret signs webhook bodies (HMAC-SHA256, hex, X-Signature header).
 	WebhookSecret string
+	Local         LocalPayment
 	// Orders is told about every outcome so the order saga can confirm or close the order; nil disables it.
 	Orders OrderNotifier
 }
@@ -60,6 +61,8 @@ func registerAttemptRoutes(mux *http.ServeMux, store attempt.Store, opts Options
 	mux.Handle("POST /api/v1/payments/attempts", internalauth.Require(http.HandlerFunc(api.create)))
 	mux.Handle("GET /api/v1/payments/attempts/{attemptId}", auth.RequireAuth(http.HandlerFunc(api.get)))
 	mux.Handle("POST /api/v1/payments/simulator/{attemptId}/outcome", auth.RequireAuth(http.HandlerFunc(api.simulate)))
+	mux.Handle("GET /api/v1/payments/config", auth.RequireAuth(http.HandlerFunc(api.config)))
+	mux.Handle("POST /api/v1/payments/local/{attemptId}/process", auth.RequireAuth(http.HandlerFunc(api.processLocal)))
 	mux.Handle("GET /api/v1/payments/orders/{orderId}/attempt", internalauth.Require(http.HandlerFunc(api.byOrder)))
 	mux.Handle("POST /api/v1/payments/attempts/{attemptId}/close", internalauth.Require(http.HandlerFunc(api.close)))
 	mux.Handle("POST /api/v1/payments/orders/{orderId}/cod-collect", staffOrInternal(api.codCollect))

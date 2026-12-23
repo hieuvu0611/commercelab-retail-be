@@ -3,6 +3,7 @@ import { ReturnsRmaService } from '../returns.service';
 import { PaymentClient } from '../payment.client';
 import { MakerCheckerPolicyService } from '../../../common/guards/maker-checker.guard';
 import { DatabaseService } from '../../../database/database.service';
+import { seedSc01Order } from './sc01-order.fixture';
 
 describe('Shipping Refund Rules & Approval Thresholds (P8-T05, P09, P11, P10)', () => {
   let service: ReturnsRmaService;
@@ -19,6 +20,7 @@ describe('Shipping Refund Rules & Approval Thresholds (P8-T05, P09, P11, P10)', 
     paymentClient = new PaymentClient();
     makerChecker = new MakerCheckerPolicyService();
     service = new ReturnsRmaService(mockDb as DatabaseService, paymentClient, makerChecker);
+    seedSc01Order(service, paymentClient);
   });
 
   it('allows direct refund disbursement <= 500,000 VND without secondary approval', async () => {

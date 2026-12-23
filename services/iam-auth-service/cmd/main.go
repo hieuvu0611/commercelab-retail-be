@@ -15,6 +15,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
@@ -23,6 +24,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/telemetry"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/audit"
+	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/mfa"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/ratelimit"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/repository"
 	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/migrations"
@@ -122,6 +124,7 @@ type Deps struct {
 	Admin  AdminStore
 	// Addresses serves the customer address book; without it the endpoints are absent.
 	Addresses   repository.AddressStore
+	MFA         *MFA
 	Limiter     ratelimit.Limiter
 	Audit       audit.Recorder
 	DBConnected bool
@@ -247,6 +250,10 @@ func NewServerFromDeps(d Deps) http.Handler {
 			response.Error(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", err.Error(), nil)
 			return
 		}
+		if d.MFA.challenge(w, r, u) {
+			resetFailures(r, limiterKey)
+			return
+		}
 		profile, ok := issueSession(w, r, tokens, u)
 		if !ok {
 			return
@@ -318,6 +325,18 @@ func NewServerFromDeps(d Deps) http.Handler {
 			_ = tokens.RevokeFamilyOf(r.Context(), repository.HashToken(req.RefreshToken))
 			response.Error(w, r, http.StatusUnauthorized, "USER_INACTIVE", "The account does not exist or is disabled", nil)
 			return
+		}
+		if d.MFA != nil && d.MFA.Required && isStaff(u) {
+			enrolled, err := d.MFA.enrolled(r.Context(), u.ID)
+			if err != nil {
+				writeMFAError(w, r, err)
+				return
+			}
+			if !enrolled {
+				_ = tokens.RevokeFamilyOf(r.Context(), repository.HashToken(req.RefreshToken))
+				response.Error(w, r, http.StatusUnauthorized, "MFA_REQUIRED", "Sign in again to set up verification", nil)
+				return
+			}
 		}
 		nextID, err := repository.NewTokenID("rt-")
 		if err != nil {
@@ -541,12 +560,21 @@ func NewServerFromDeps(d Deps) http.Handler {
 			response.Error(w, r, http.StatusInternalServerError, "CHANGE_PASSWORD_FAILED", "Could not sign out other sessions", nil)
 			return
 		}
-		profile, ok := issueSession(w, r, tokens, u)
+		record(r, audit.PasswordChanged, audit.OutcomeSuccess, u.ID, nil)
+		changed, err := repo.FindByID(r.Context(), u.ID)
+		if err != nil {
+			writeLookupError(w, r, err)
+			return
+		}
+		if d.MFA.challenge(w, r, changed) {
+			resetFailures(r, limiterKey)
+			return
+		}
+		profile, ok := issueSession(w, r, tokens, changed)
 		if !ok {
 			return
 		}
 		resetFailures(r, limiterKey)
-		record(r, audit.PasswordChanged, audit.OutcomeSuccess, u.ID, nil)
 		response.JSON(w, http.StatusOK, "Password changed; other sessions were signed out", profile, nil)
 	})))
 
@@ -603,6 +631,9 @@ func NewServerFromDeps(d Deps) http.Handler {
 		}, nil)
 	})))
 
+	if d.MFA != nil {
+		mfaHandlers{mfa: d.MFA, users: repo, tokens: tokens, limiter: d.Limiter, record: record}.register(mux)
+	}
 	if admin != nil {
 		registerAdminRoutes(mux, admin)
 	}
@@ -619,6 +650,17 @@ type Config struct {
 	DatabaseURL string
 	RedisAddr   string
 	RedisPass   string
+	MFAKey      string
+	MFARequired bool
+}
+
+const minMFAKeyBytes = 32
+
+func mfaRequired(setting string, isDev bool) bool {
+	if setting == "" {
+		return !isDev
+	}
+	return setting != "false"
 }
 
 // loadConfig reads and validates the environment, including the mandatory JWT secrets.
@@ -631,6 +673,8 @@ func loadConfig() (Config, error) {
 		DatabaseURL: l.Optional("DATABASE_URL_IAM", "postgres://iam_svc_user:iam_secret@localhost:5432/commerce_lab?sslmode=disable&search_path=iam"),
 		RedisAddr:   l.Optional("REDIS_ADDR", "localhost:6379"),
 		RedisPass:   l.Optional("REDIS_PASSWORD", ""),
+		MFAKey:      l.Secret("MFA_ENCRYPTION_KEY", minMFAKeyBytes),
+		MFARequired: mfaRequired(l.Optional("MFA_REQUIRED", ""), config.IsDev()),
 	}
 	return cfg, l.Err()
 }
@@ -672,15 +716,26 @@ func main() {
 	defer func() { _ = redisClient.Close() }()
 
 	repo := repository.NewUserRepository(pool)
+	adminRepo := repository.NewAdminRepository(repo)
+	if err := runAdminBootstrap(ctx, adminRepo); err != nil {
+		log.Fatalf("[iam-auth-service] %v", err)
+	}
+	vault, err := mfa.NewVault(cfg.MFAKey)
+	if err != nil {
+		log.Fatalf("[iam-auth-service] %v", err)
+	}
 	handler := NewServerFromDeps(Deps{
+		MFA:         &MFA{Store: repository.NewMFARepository(pool), Vault: vault, Required: cfg.MFARequired},
 		Users:       repo,
 		Tokens:      repository.NewRefreshRepository(repo),
-		Admin:       repository.NewAdminRepository(repo),
+		Admin:       adminRepo,
 		Addresses:   repository.NewAddressRepository(pool),
 		Limiter:     ratelimit.NewRedis(redisClient, ratelimit.MaxFailures, ratelimit.Window),
 		Audit:       audit.NewPostgres(pool),
 		DBConnected: true,
 	})
 	log.Printf("[iam-auth-service] listening on :%s (schema: iam)", port)
-	log.Fatal(http.ListenAndServe(":"+port, handler))
+	if err := httpserver.ListenAndServe(":"+port, handler); err != nil {
+		log.Fatal(err)
+	}
 }

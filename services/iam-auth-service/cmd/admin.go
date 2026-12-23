@@ -21,6 +21,7 @@ type AdminStore interface {
 	SetRoles(ctx context.Context, actorID, targetID string, grants []repository.RoleGrant, reason string) (repository.User, error)
 	Deactivate(ctx context.Context, actorID, targetID, reason string) (repository.User, error)
 	ListUsers(ctx context.Context, f repository.ListFilter) ([]repository.User, int, error)
+	ResetMFA(ctx context.Context, actorID, targetID, reason string) error
 }
 
 const (
@@ -168,6 +169,25 @@ func registerAdminRoutes(mux *http.ServeMux, admin AdminStore) {
 			return
 		}
 		response.JSON(w, http.StatusCreated, "User created", toAdminUser(u), nil)
+	}))
+
+	mux.Handle("POST /api/v1/admin/users/{id}/mfa/reset", adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Reason string `json:"reason"`
+		}
+		if !request.DecodeJSON(w, r, &req) {
+			return
+		}
+		if problems := validateReason(req.Reason); len(problems) != 0 {
+			response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Request validation failed",
+				map[string][]string{"reason": problems})
+			return
+		}
+		if err := admin.ResetMFA(r.Context(), actorID(r), r.PathValue("id"), strings.TrimSpace(req.Reason)); err != nil {
+			writeAdminError(w, r, err)
+			return
+		}
+		response.JSON(w, http.StatusOK, "Verification reset", map[string]bool{"reset": true}, nil)
 	}))
 
 	mux.Handle("PUT /api/v1/admin/users/{id}/roles", adminOnly(func(w http.ResponseWriter, r *http.Request) {

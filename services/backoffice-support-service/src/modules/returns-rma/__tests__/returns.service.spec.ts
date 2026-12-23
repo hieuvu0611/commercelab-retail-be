@@ -3,6 +3,7 @@ import { ReturnsRmaService } from '../returns.service';
 import { PaymentClient } from '../payment.client';
 import { MakerCheckerPolicyService } from '../../../common/guards/maker-checker.guard';
 import { DatabaseService } from '../../../database/database.service';
+import { seedSc01Order } from './sc01-order.fixture';
 
 describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
   let service: ReturnsRmaService;
@@ -19,6 +20,7 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
     paymentClient = new PaymentClient();
     makerChecker = new MakerCheckerPolicyService(mockDb as DatabaseService);
     service = new ReturnsRmaService(mockDb as DatabaseService, paymentClient, makerChecker);
+    seedSc01Order(service, paymentClient);
   });
 
   it('leaves an RMA and its quantity ceiling unchanged when the database transaction fails', async () => {

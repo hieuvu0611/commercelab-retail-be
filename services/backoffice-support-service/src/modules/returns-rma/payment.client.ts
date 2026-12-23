@@ -24,17 +24,6 @@ export class PaymentClient {
     }
   >();
 
-  constructor() {
-    // Seed unit-test fixture only when running standalone without PAYMENT_SERVICE_URL
-    if (!this.isRemoteEnabled() && !process.env.DATABASE_URL_SUPPORT) {
-      this.paymentSummaries.set('O-001', {
-        capturedAmount: 660_000,
-        refundedAmount: 0,
-        refundPending: 0,
-      });
-    }
-  }
-
   private isRemoteEnabled(): boolean {
     return Boolean(process.env.PAYMENT_SERVICE_URL?.trim());
   }

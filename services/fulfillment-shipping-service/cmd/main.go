@@ -12,6 +12,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
@@ -139,5 +140,7 @@ func main() {
 	}()
 
 	log.Printf("[fulfillment-shipping-service] listening on :%s (schema: fulfillment, brokers: %s)", port, brokers)
-	log.Fatal(http.ListenAndServe(":"+port, NewServer(Deps{Shipments: store, Stock: stock, Timeline: timelines, WebhookSecret: webhookSecret})))
+	if err := httpserver.ListenAndServe(":"+port, NewServer(Deps{Shipments: store, Stock: stock, Timeline: timelines, WebhookSecret: webhookSecret})); err != nil {
+		log.Fatal(err)
+	}
 }

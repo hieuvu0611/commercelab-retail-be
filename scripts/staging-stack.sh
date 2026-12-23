@@ -11,6 +11,7 @@ usage() {
 Usage:
   staging-stack.sh up      --project <name> --state-dir <dir> [--be-dir <path>] [--cleanup-on-fail]
   staging-stack.sh smoke   --project <name> --state-dir <dir>
+  staging-stack.sh migrate --project <name> --state-dir <dir>
   staging-stack.sh redeploy --project <name> --state-dir <dir> --be-dir <path>
   staging-stack.sh backup  --project <name> --state-dir <dir> --backup-dir <dir>
   staging-stack.sh restore --project <name> --state-dir <dir> --backup-dir <dir> [--be-dir <path>] [--cleanup-on-fail]
@@ -84,6 +85,9 @@ INFRA_SERVICES=(
 
 init_env() {
   if [[ -f "${ENV_FILE}" ]]; then
+    if ! grep -q '^MFA_ENCRYPTION_KEY=' "${ENV_FILE}"; then
+      printf 'MFA_REQUIRED=false\nMFA_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" >> "${ENV_FILE}"
+    fi
     return
   fi
   local pg_port mongo_port redis_port s3_port rp_kafka_port rp_admin_port os_port ch_port gw_port bo_port noti_port
@@ -102,6 +106,8 @@ init_env() {
   cat > "${ENV_FILE}" <<EOF
 APP_ENV=staging
 PAYMENT_SIMULATOR_ENABLED=true
+MFA_REQUIRED=${MFA_REQUIRED:-false}
+MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)
 JWT_ACCESS_SECRET=$(openssl rand -hex 32)
 JWT_REFRESH_SECRET=$(openssl rand -hex 32)
 INTERNAL_SERVICE_TOKEN=$(openssl rand -hex 32)
@@ -333,6 +339,10 @@ case "${CMD}" in
     ;;
   smoke)
     run_smoke
+    ;;
+  migrate)
+    load_env
+    make -C "${TARGET_BE_DIR}" migrate
     ;;
   redeploy)
     load_env

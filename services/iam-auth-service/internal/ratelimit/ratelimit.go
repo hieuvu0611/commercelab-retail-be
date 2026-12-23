@@ -23,6 +23,7 @@ type Limiter interface {
 	Blocked(ctx context.Context, key string) (blocked bool, retryAfter time.Duration, err error)
 	// RecordFailure counts one failed attempt; the first failure starts the window.
 	RecordFailure(ctx context.Context, key string) error
+	Consume(ctx context.Context, key string) (allowed bool, err error)
 	// Reset forgets the key (after a successful sign-in).
 	Reset(ctx context.Context, key string) error
 }
@@ -81,6 +82,18 @@ func (m *Memory) RecordFailure(_ context.Context, key string) error {
 	}
 	w.count++
 	return nil
+}
+
+func (m *Memory) Consume(ctx context.Context, key string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.current(key)
+	if w == nil {
+		w = &window{resetAt: m.now().Add(m.length)}
+		m.keys[key] = w
+	}
+	w.count++
+	return w.count <= m.max, nil
 }
 
 func (m *Memory) Reset(_ context.Context, key string) error {

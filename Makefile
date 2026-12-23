@@ -1,4 +1,4 @@
-.PHONY: seed migrate test-integration infra-up infra-down benchmark-up benchmark-down benchmark-stats build test run-gateway run-iam run-catalog run-inventory run-order run-payment run-fulfillment run-ledger run-notification run-backoffice
+.PHONY: seed seed-accounts migrate test-integration infra-up infra-down benchmark-up benchmark-down benchmark-stats build test run-gateway run-iam run-catalog run-inventory run-order run-payment run-fulfillment run-ledger run-notification run-backoffice
 
 infra-up:
 	docker compose up -d
@@ -32,9 +32,12 @@ test:
 # Load the demo catalog (categories, ~30 products with variants, prices, placeholder images) and its opening stock
 # (mixed in stock / low / out) into the inventory schema. Idempotent.
 # Needs the migrated Postgres and MongoDB (see DATABASE_URL_PRICING, MONGO_URI, MONGO_DATABASE).
-seed:
+seed: seed-accounts
 	$(GO_ENV) go run ./services/catalog-pricing-service/cmd/seed
 	$(GO_ENV) go run ./services/catalog-pricing-service/cmd/seed-stock
+
+seed-accounts:
+	APP_ENV=$${APP_ENV:-dev} DEV_SEED_PASSWORD=$${DEV_SEED_PASSWORD:-Dev-Passw0rd-2026} $(GO_ENV) go run ./services/iam-auth-service/cmd/seed-demo
 
 # Run the integration tests against disposable Postgres, Mongo and Redis (own Compose project, always cleaned up).
 test-integration:
