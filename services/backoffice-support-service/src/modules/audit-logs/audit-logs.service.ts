@@ -71,11 +71,13 @@ interface SupportRow {
   actor_user_id: string;
   target_id: string;
   reason: string;
+  outcome: string;
   at: Date;
 }
 
 interface SupportSource {
   columns: string;
+  outcome: string;
   from: string;
   actor: string;
   event: string;
@@ -88,6 +90,7 @@ const SUPPORT_SOURCES: Record<Exclude<AuditSource, 'IAM'>, SupportSource> = {
     columns: `approval_id AS id, 'APPROVAL_' || status AS event,
       COALESCE(checker_user_id, maker_user_id) AS actor_user_id, reference_id AS target_id,
       COALESCE(decision_note, reason, '') AS reason, updated_at AS at`,
+    outcome: `CASE status WHEN 'REJECTED' THEN 'REJECTED' WHEN 'PENDING' THEN 'PENDING' ELSE 'SUCCESS' END`,
     from: 'support.approval_requests',
     actor: 'COALESCE(checker_user_id, maker_user_id)',
     event: `'APPROVAL_' || status`,
@@ -97,6 +100,7 @@ const SUPPORT_SOURCES: Record<Exclude<AuditSource, 'IAM'>, SupportSource> = {
   RETURNS: {
     columns: `id::text AS id, 'RETURN_' || status AS event, actor AS actor_user_id, rma_id AS target_id,
       COALESCE(note, '') AS reason, created_at AS at`,
+    outcome: `CASE WHEN status = 'REJECTED' THEN 'REJECTED' WHEN status = 'REQUESTED' AND EXISTS (SELECT 1 FROM support.rma_requests r WHERE r.rma_id = rma_timeline.rma_id AND r.status = 'REQUESTED') THEN 'PENDING' ELSE 'SUCCESS' END`,
     from: 'support.rma_timeline',
     actor: 'actor',
     event: `'RETURN_' || status`,
@@ -106,6 +110,7 @@ const SUPPORT_SOURCES: Record<Exclude<AuditSource, 'IAM'>, SupportSource> = {
   CASES: {
     columns: `c.case_id || '-' || t.position AS id, 'CASE_UPDATE' AS event, t.entry->>'actor' AS actor_user_id,
       c.case_id AS target_id, COALESCE(t.entry->>'action', '') AS reason, (t.entry->>'at')::timestamptz AS at`,
+    outcome: `'SUCCESS'`,
     from: `support.exception_cases c
       CROSS JOIN LATERAL jsonb_array_elements(c.timeline_json) WITH ORDINALITY AS t(entry, position)`,
     actor: `t.entry->>'actor'`,
@@ -222,7 +227,7 @@ export class AuditLogsService {
     const conditions = [filter.actorId, filter.event, filter.from, filter.to];
     const count = await this.db.query<{ total: string }>(`SELECT count(*) AS total ${where}`, conditions);
     const rows = await this.db.query<SupportRow>(
-      `SELECT ${table.columns} ${where}
+      `SELECT ${table.columns}, ${table.outcome} AS outcome ${where}
        ORDER BY ${table.at} DESC, ${table.tieBreaker} DESC
        LIMIT $5 OFFSET $6`,
       [...conditions, filter.limit, (filter.page - 1) * filter.limit],
@@ -235,7 +240,7 @@ export class AuditLogsService {
         event: row.event,
         actorUserId: row.actor_user_id,
         targetId: row.target_id,
-        outcome: 'SUCCESS',
+        outcome: row.outcome,
         reason: redactText(row.reason),
         detail: {},
         at: row.at.toISOString(),

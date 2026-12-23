@@ -8,4 +8,5 @@ resources:
   - network-policies.yaml
   - deployments.yaml
   - services.yaml
+  - migrate-job.yaml
   - hpa.yaml

@@ -26,5 +26,5 @@ func main() {
 	if err != nil {
 		log.Fatalf("[seed-stock] failed: %v", err)
 	}
-	log.Printf("[seed-stock] done: %d SKUs in plan, %d new stock rows in %s", len(plan), created, seed.SeedWarehouse)
+	log.Printf("[seed-stock] done: %d rows in plan, %d new stock rows", len(plan), created)
 }

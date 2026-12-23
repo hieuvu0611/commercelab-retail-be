@@ -1,6 +1,6 @@
 # Multi-stage Dockerfile cho NestJS Backoffice Support Service (tối ưu <= 250MB RAM & <= 0.25 CPU)
-FROM node:20-alpine AS builder
-RUN corepack enable && corepack prepare pnpm@latest --activate
+FROM node:24-alpine AS builder
+RUN corepack enable && corepack prepare pnpm@10.13.1 --activate
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml tsconfig.json ./
@@ -9,7 +9,7 @@ RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY src ./src
 RUN pnpm run build && pnpm prune --prod --ignore-scripts
 
-FROM node:20-alpine
+FROM node:24-alpine
 WORKDIR /app
 
 ENV NODE_ENV=production

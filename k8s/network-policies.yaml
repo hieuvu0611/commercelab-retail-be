@@ -169,6 +169,8 @@ spec:
           - fulfillment-shipping-service
           - iam-auth-service
           - backoffice-support-service
+          - ledger-reconciliation-service
+          - notification-service
   policyTypes:
     - Ingress
   ingress:
@@ -184,6 +186,7 @@ spec:
                   - payment-service
                   - fulfillment-shipping-service
                   - backoffice-support-service
+                  - notification-service
       ports:
         - protocol: TCP
           port: 8081
@@ -196,9 +199,13 @@ spec:
         - protocol: TCP
           port: 8085
         - protocol: TCP
+          port: 8086
+        - protocol: TCP
           port: 8087
         - protocol: TCP
           port: 8088
+        - protocol: TCP
+          port: 8089
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

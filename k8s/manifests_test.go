@@ -285,3 +285,298 @@ func TestResourceQuotaCoversAutoscalerCeilingPlusSurge(t *testing.T) {
 			pods, cpu, memory, allowedPods, allowedCPU, allowedMemory)
 	}
 }
+
+var requiredPeerCalls = map[string][]string{
+	"catalog-pricing-service":      {"inventory-warehouse-service", "order-checkout-service", "iam-auth-service"},
+	"inventory-warehouse-service":  {"fulfillment-shipping-service"},
+	"order-checkout-service":       {"iam-auth-service", "catalog-pricing-service", "inventory-warehouse-service", "payment-service", "fulfillment-shipping-service"},
+	"payment-service":              {"order-checkout-service"},
+	"fulfillment-shipping-service": {"inventory-warehouse-service"},
+	"notification-service":         {"order-checkout-service", "iam-auth-service", "backoffice-support-service", "inventory-warehouse-service"},
+	"backoffice-support-service":   {"order-checkout-service", "payment-service", "inventory-warehouse-service", "fulfillment-shipping-service", "iam-auth-service", "catalog-pricing-service", "ledger-reconciliation-service", "notification-service"},
+}
+
+var (
+	listedPortRe = regexp.MustCompile(`(?m)^\s+port:\s*(\d+)`)
+	listItemRe   = regexp.MustCompile(`(?m)^\s+- ([a-z-]+-(?:service|gateway))\s*$`)
+)
+
+func listedPorts(section string) map[string]bool {
+	ports := map[string]bool{}
+	for _, match := range listedPortRe.FindAllStringSubmatch(section, -1) {
+		ports[match[1]] = true
+	}
+	return ports
+}
+
+func selectorMatches(selector, app string, internal map[string]bool) bool {
+	switch {
+	case strings.Contains(selector, "podSelector: {}"):
+		return true
+	case strings.Contains(selector, "tier: internal"):
+		return internal[app]
+	case strings.Contains(selector, "app: "+app+"\n"):
+		return true
+	}
+	for _, item := range listItemRe.FindAllStringSubmatch(selector, -1) {
+		if item[1] == app {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNetworkPoliciesAllowEveryServiceCall(t *testing.T) {
+	internal := map[string]bool{}
+	for _, doc := range splitYAMLDocs(t, "deployments.yaml") {
+		if doc.kind == "Deployment" && strings.Contains(doc.raw, "tier: internal") {
+			internal[doc.name] = true
+		}
+	}
+	policies := splitYAMLDocs(t, "network-policies.yaml")
+
+	for caller, callees := range requiredPeerCalls {
+		for _, callee := range callees {
+			port := expectedServices[callee]
+			var egress, ingress bool
+			for _, doc := range policies {
+				if doc.name == "allow-intra-namespace-egress" && listedPorts(doc.raw)[port] {
+					egress = true
+				}
+				selector, rules, found := strings.Cut(doc.raw, "\n  ingress:")
+				if !found || !selectorMatches(selector+"\n", callee, internal) {
+					continue
+				}
+				from, ports, hasPorts := strings.Cut(rules, "\n      ports:")
+				if !hasPorts || strings.Contains(from, "namespaceSelector") {
+					continue
+				}
+				if strings.Contains(from, "from:") && !selectorMatches(from+"\n", caller, internal) {
+					continue
+				}
+				if listedPorts(ports)[port] {
+					ingress = true
+				}
+			}
+			if !egress || !ingress {
+				t.Errorf("%s -> %s:%s egress allowed=%v ingress allowed=%v", caller, callee, port, egress, ingress)
+			}
+		}
+	}
+}
+
+func blockScalar(t *testing.T, raw, key string) string {
+	t.Helper()
+	_, after, found := strings.Cut(raw, "\n  "+key+": |\n")
+	if !found {
+		t.Fatalf("ConfigMap has no %s", key)
+	}
+	var lines []string
+	for _, line := range strings.Split(after, "\n") {
+		if line != "" && !strings.HasPrefix(line, "    ") {
+			break
+		}
+		lines = append(lines, strings.TrimPrefix(line, "    "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestPrometheusLoadsAlertRulesThatUseEmittedMetrics(t *testing.T) {
+	var config string
+	for _, doc := range splitYAMLDocs(t, "../k8s-local-kind/prometheus.yaml") {
+		if doc.kind == "ConfigMap" {
+			config = doc.raw
+		}
+	}
+	if !strings.Contains(blockScalar(t, config, "prometheus.yml"), "rule_files:\n  - rules.yml") {
+		t.Errorf("prometheus.yml does not load rules.yml")
+	}
+	rules := blockScalar(t, config, "rules.yml")
+
+	for _, alert := range []string{"ServiceDown", "HighServerErrorRate", "SlowResponses", "TracesDropped", "ExceptionCasesOverdue"} {
+		if !strings.Contains(rules, "alert: "+alert+"\n") {
+			t.Errorf("rules.yml has no alert %s", alert)
+		}
+	}
+
+	if !strings.Contains(rules, `commercelab_http_request_duration_seconds_bucket{path!~".*/stream"}`) {
+		t.Errorf("SlowResponses counts long-lived event streams as slow requests")
+	}
+
+	var emitted strings.Builder
+	for _, file := range []string{"../pkg/telemetry/metrics.go", "../services/backoffice-support-service/src/modules/observability/observability.service.ts"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		emitted.Write(raw)
+	}
+	used := regexp.MustCompile(`commercelab_[a-z0-9_]+`).FindAllString(rules, -1)
+	if len(used) == 0 {
+		t.Fatal("rules.yml uses no platform metric")
+	}
+	for _, metric := range used {
+		family := regexp.MustCompile(`_(bucket|sum|count)$`).ReplaceAllString(metric, "")
+		if !strings.Contains(emitted.String(), "# TYPE "+family+" ") {
+			t.Errorf("rules.yml uses %s, which no service emits", metric)
+		}
+	}
+}
+
+func composeServiceBlocks(t *testing.T) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile("../docker-compose.yml")
+	if err != nil {
+		t.Fatalf("read docker-compose.yml: %v", err)
+	}
+	_, services, found := strings.Cut(string(raw), "\nservices:\n")
+	if !found {
+		t.Fatal("docker-compose.yml has no services")
+	}
+	services, _, _ = strings.Cut(services, "\nvolumes:\n")
+	headerRe := regexp.MustCompile(`(?m)^  ([a-z0-9-]+):\s*$`)
+	headers := headerRe.FindAllStringSubmatchIndex(services, -1)
+	blocks := map[string]string{}
+	for i, header := range headers {
+		end := len(services)
+		if i+1 < len(headers) {
+			end = headers[i+1][0]
+		}
+		blocks[services[header[2]:header[3]]] = services[header[0]:end]
+	}
+	return blocks
+}
+
+func TestEveryComposeServiceLimitsItsLogs(t *testing.T) {
+	raw, err := os.ReadFile("../docker-compose.yml")
+	if err != nil {
+		t.Fatalf("read docker-compose.yml: %v", err)
+	}
+	anchor := "x-logging: &logging\n  driver: json-file\n  options:\n    max-size: 10m\n    max-file: \"3\"\n"
+	if !strings.Contains(string(raw), anchor) {
+		t.Errorf("docker-compose.yml lacks the x-logging anchor")
+	}
+	blocks := composeServiceBlocks(t)
+	if len(blocks) < len(expectedServices) {
+		t.Fatalf("found only %d compose services", len(blocks))
+	}
+	for name, block := range blocks {
+		if !strings.Contains(block, "\n    logging: *logging\n") {
+			t.Errorf("service %s has no logging block", name)
+		}
+	}
+}
+
+var serviceRoles = []struct{ variable, role, schema, fallback string }{
+	{"IAM_DB_PASSWORD", "iam_svc_user", "iam", "iam_secret"},
+	{"PRICING_DB_PASSWORD", "pricing_svc_user", "pricing", "pricing_secret"},
+	{"INVENTORY_DB_PASSWORD", "inventory_svc_user", "inventory", "inventory_secret"},
+	{"ORDER_DB_PASSWORD", "order_svc_user", "orders", "order_secret"},
+	{"PAYMENT_DB_PASSWORD", "payment_svc_user", "payments", "payment_secret"},
+	{"FULFILLMENT_DB_PASSWORD", "fulfillment_svc_user", "fulfillment", "fulfillment_secret"},
+	{"LEDGER_DB_PASSWORD", "ledger_svc_user", "ledger", "ledger_secret"},
+	{"SUPPORT_DB_PASSWORD", "support_svc_user", "support", "support_secret"},
+	{"NOTIFY_DB_PASSWORD", "notify_svc_user", "notifications", "notify_secret"},
+}
+
+func readText(t *testing.T, filename string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatalf("read %s: %v", filename, err)
+	}
+	return string(raw)
+}
+
+func TestMigrationsRunOnceInTheirOwnJob(t *testing.T) {
+	var job string
+	for _, doc := range splitYAMLDocs(t, "migrate-job.yaml") {
+		if doc.kind == "Job" && doc.name == "db-migrate" {
+			job = doc.raw
+		}
+	}
+	if job == "" {
+		t.Fatal("no Job named db-migrate")
+	}
+	for _, want := range []string{"restartPolicy: Never", "runAsNonRoot: true", "readOnlyRootFilesystem: true", "image: commercelab/db-migrate:local"} {
+		if !strings.Contains(job, want) {
+			t.Errorf("Job db-migrate missing %q", want)
+		}
+	}
+	for _, dsn := range []string{
+		"DATABASE_URL_IAM", "DATABASE_URL_PRICING", "DATABASE_URL_INVENTORY", "DATABASE_URL_ORDERS", "DATABASE_URL_PAYMENTS",
+		"DATABASE_URL_FULFILLMENT", "DATABASE_URL_LEDGER", "DATABASE_URL_SUPPORT", "DATABASE_URL_NOTIFICATIONS",
+	} {
+		if !strings.Contains(job, "key: "+dsn+"\n") {
+			t.Errorf("Job db-migrate does not read %s", dsn)
+		}
+	}
+	if !strings.Contains(readText(t, "kustomization.yaml"), "- migrate-job.yaml") {
+		t.Errorf("kustomization.yaml does not include migrate-job.yaml")
+	}
+	if regexp.MustCompile(`MIGRATE_ON_START\s+value:\s*"true"`).MatchString(readText(t, "deployments.yaml")) {
+		t.Errorf("a deployment still migrates on start")
+	}
+}
+
+func TestComposeMigratesBeforeServicesStart(t *testing.T) {
+	compose := readText(t, "../docker-compose.yml")
+	blocks := composeServiceBlocks(t)
+	if strings.Contains(compose, `MIGRATE_ON_START: "true"`) {
+		t.Errorf("a compose service still migrates on start")
+	}
+	migrate := blocks["migrate"]
+	for _, want := range []string{"dockerfile: Dockerfile.migrate", `profiles: ["app"]`, `restart: "no"`} {
+		if !strings.Contains(migrate, want) {
+			t.Errorf("compose service migrate missing %q", want)
+		}
+	}
+	gate := "migrate:\n    condition: service_completed_successfully"
+	_, anchor, found := strings.Cut(compose, "x-infra-healthy: &infra-healthy\n")
+	anchor, _, _ = strings.Cut(anchor, "\nservices:\n")
+	if !found || !strings.Contains(anchor, "  "+gate) {
+		t.Errorf("x-infra-healthy does not wait for migrate")
+	}
+	for name := range expectedServices {
+		block := blocks[name]
+		waits := strings.Contains(block, "*infra-healthy") ||
+			strings.Contains(block, "migrate:\n        condition: service_completed_successfully")
+		if !waits {
+			t.Errorf("compose service %s does not wait for migrate", name)
+		}
+	}
+}
+
+func TestEveryDatabaseRoleHasItsOwnSettablePassword(t *testing.T) {
+	script := readText(t, "../scripts/init-postgres-roles.sh")
+	compose := readText(t, "../docker-compose.yml")
+	integration := readText(t, "../scripts/test-integration.sh")
+	staging := readText(t, "../scripts/staging-stack.sh")
+
+	for _, entry := range serviceRoles {
+		reference := "${" + entry.variable + ":-" + entry.fallback + "}"
+		if !strings.Contains(script, reference) {
+			t.Errorf("init-postgres-roles.sh does not read %s", reference)
+		}
+		for _, want := range []string{"CREATE SCHEMA IF NOT EXISTS " + entry.schema + ";", "CREATE USER " + entry.role + " WITH PASSWORD %L", "GRANT USAGE, CREATE ON SCHEMA " + entry.schema + " TO " + entry.role + ";"} {
+			if !strings.Contains(script, want) {
+				t.Errorf("init-postgres-roles.sh missing %q", want)
+			}
+		}
+		if !strings.Contains(compose, "postgres://"+entry.role+":"+reference+"@postgres:5432") {
+			t.Errorf("docker-compose.yml DSN of %s does not use %s", entry.role, entry.variable)
+		}
+		if !strings.Contains(compose, "  "+entry.variable+": "+reference+"\n") {
+			t.Errorf("docker-compose.yml does not pass %s to postgres", entry.variable)
+		}
+		if !strings.Contains(integration, reference) {
+			t.Errorf("test-integration.sh does not use %s", entry.variable)
+		}
+		if !strings.Contains(staging, "\n"+entry.variable+"=${"+entry.variable+":-$(openssl rand -hex 16)}\n") {
+			t.Errorf("staging-stack.sh does not generate %s", entry.variable)
+		}
+		if !strings.Contains(staging, reference) {
+			t.Errorf("staging-stack.sh does not keep the default %s for existing state", entry.variable)
+		}
+	}
+}

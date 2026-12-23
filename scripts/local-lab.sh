@@ -15,6 +15,7 @@ export LOCAL_PAYMENT_ENABLED=true
 export RELIABILITY_RUNS_ENABLED=true
 export FAULT_INJECTION_ENABLED=true
 export CONTAINER_APP_ENV=staging
+export PUBLIC_WEB_URL="http://${FE_HOST}:${FE_PORT}"
 
 endpoint() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "${STATE_DIR}/endpoints.json" "$1"

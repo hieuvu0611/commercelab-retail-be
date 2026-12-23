@@ -8,13 +8,21 @@ import (
 )
 
 // SeedWarehouse is the warehouse that receives the demo opening stock.
-const SeedWarehouse = "WH-HCM-01"
+const (
+	SeedWarehouse    = "WH-HCM-01"
+	northWarehouse   = "WH-HN-01"
+	scenarioBackpack = "SKU-BALO-BLACK-20L"
+	scenarioBottle   = "SKU-BOTTLE-BLUE-500ML"
+)
 
 // StockSpec is the demo opening stock of one SKU.
 type StockSpec struct {
-	SkuID string
-	Qty   int64
+	SkuID       string
+	WarehouseID string
+	Qty         int64
 }
+
+var scenarioStock = map[string]int64{scenarioBackpack: 10, scenarioBottle: 20}
 
 // StockPlan returns a deterministic opening stock for every seeded SKU so the storefront shows all three states
 // (D-12, LOW is 1..3): of every ten SKUs six are well stocked, two are low, one sits at 4 (just above LOW), one is out.
@@ -34,16 +42,19 @@ func StockPlan() []StockSpec {
 			default:
 				qty = int64(15 + (i*7)%40)
 			}
-			plan = append(plan, StockSpec{SkuID: k.Code, Qty: qty})
+			if scenarioQty, ok := scenarioStock[k.Code]; ok {
+				qty = scenarioQty
+			}
+			plan = append(plan, StockSpec{SkuID: k.Code, WarehouseID: SeedWarehouse, Qty: qty})
 			i++
 		}
 	}
-	return plan
+	return append(plan,
+		StockSpec{SkuID: scenarioBackpack, WarehouseID: northWarehouse, Qty: 5},
+		StockSpec{SkuID: scenarioBottle, WarehouseID: northWarehouse, Qty: 10},
+	)
 }
 
-// LoadStock writes the plan into the inventory schema in one transaction. It never changes a SKU that already has
-// a stock row (the SC01 SKUs keep their migration stock), so running it again changes nothing. Each new row with
-// stock gets its OPENING movement (actor "seed") like opening stock recorded through the API.
 func LoadStock(ctx context.Context, pool *pgxpool.Pool, plan []StockSpec) (created int, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -54,7 +65,7 @@ func LoadStock(ctx context.Context, pool *pgxpool.Pool, plan []StockSpec) (creat
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO inventory.stock_items (sku_id, warehouse_id, on_hand) VALUES ($1, $2, $3)
 			ON CONFLICT (sku_id, warehouse_id) DO NOTHING
-		`, s.SkuID, SeedWarehouse, s.Qty)
+		`, s.SkuID, s.WarehouseID, s.Qty)
 		if err != nil {
 			return 0, fmt.Errorf("stock of %s: %w", s.SkuID, err)
 		}
@@ -69,7 +80,7 @@ func LoadStock(ctx context.Context, pool *pgxpool.Pool, plan []StockSpec) (creat
 			INSERT INTO inventory.stock_movements (sku_id, warehouse_id, type, qty, ref_type, actor_id, reason)
 			VALUES ($1, $2, 'OPENING', $3, 'SEED', 'seed', 'demo opening stock')
 			ON CONFLICT (sku_id, warehouse_id) WHERE type = 'OPENING' DO NOTHING
-		`, s.SkuID, SeedWarehouse, s.Qty); err != nil {
+		`, s.SkuID, s.WarehouseID, s.Qty); err != nil {
 			return 0, fmt.Errorf("opening movement of %s: %w", s.SkuID, err)
 		}
 	}

@@ -53,6 +53,7 @@ func (f *orderGatewayFixture) call(method, path, token string) *httptest.Respons
 }
 
 func TestOrderPlacementIsCappedForTheWholeShop(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
 	f := newOrderGateway(t, ratelimit.NewMemory(2, time.Minute, time.Now))
 
 	for range 3 {

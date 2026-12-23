@@ -25,11 +25,19 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+
       - name: Test
         run: make test
 
       - name: Build
         run: make build
+
+      - name: Check alert rules
+        run: |
+          yq 'select(.metadata.name == "prometheus-config") | .data."rules.yml"' k8s-local-kind/prometheus.yaml > "${RUNNER_TEMP}/rules.yml"
+          docker run --rm --entrypoint promtool -v "${RUNNER_TEMP}:/rules:ro" prom/prometheus:v2.55.0 check rules /rules/rules.yml
 
   backoffice:
     name: Backoffice service foundation tests
@@ -74,3 +82,37 @@ jobs:
 
       - name: Run integration tests
         run: make test-integration
+
+  images:
+    name: Image build and scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: api-gateway, context: ., dockerfile: Dockerfile }
+          - { image: catalog-pricing-service, context: ., dockerfile: Dockerfile }
+          - { image: inventory-warehouse-service, context: ., dockerfile: Dockerfile }
+          - { image: order-checkout-service, context: ., dockerfile: Dockerfile }
+          - { image: payment-service, context: ., dockerfile: Dockerfile }
+          - { image: fulfillment-shipping-service, context: ., dockerfile: Dockerfile }
+          - { image: ledger-reconciliation-service, context: ., dockerfile: Dockerfile }
+          - { image: iam-auth-service, context: ., dockerfile: Dockerfile }
+          - { image: notification-service, context: ., dockerfile: Dockerfile }
+          - { image: db-migrate, context: ., dockerfile: Dockerfile.migrate }
+          - { image: backoffice-support-service, context: services/backoffice-support-service, dockerfile: services/backoffice-support-service/Dockerfile }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -f "${{ matrix.dockerfile }}" --build-arg "SERVICE_NAME=${{ matrix.image }}" -t "commercelab/${{ matrix.image }}:ci" "${{ matrix.context }}"
+
+      - name: Scan image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: commercelab/${{ matrix.image }}:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+

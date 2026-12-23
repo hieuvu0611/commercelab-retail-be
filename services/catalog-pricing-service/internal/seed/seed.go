@@ -103,7 +103,7 @@ func Run(ctx context.Context, mongoStore *db.MongoStore, repo *repository.Catalo
 				return sum, err
 			}
 			if len(history) > 0 {
-				continue // already priced (for example the SC01 prices from the migration): keep its history
+				continue
 			}
 			err = repo.SetSkuPrice(ctx, domain.SetPriceInput{
 				SkuID: k.Code, ProductID: product.ID, SkuName: spec.Name + " - " + strings.Join(attrValues(spec.Axes, k.Attributes), " / "),

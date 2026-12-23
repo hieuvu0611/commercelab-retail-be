@@ -111,7 +111,7 @@ export class ObservabilityRegistry {
     durEntry.hist.count += 1;
   }
 
-  render(openExceptionCases?: number): string {
+  render(openExceptionCases?: number, overdueExceptionCases?: number): string {
     const lines: string[] = [
       '# HELP commercelab_service_up Service liveness indicator (1 = up).',
       '# TYPE commercelab_service_up gauge',
@@ -154,6 +154,14 @@ export class ObservabilityRegistry {
       );
     }
 
+    if (typeof overdueExceptionCases === 'number' && Number.isFinite(overdueExceptionCases)) {
+      lines.push(
+        '# HELP commercelab_overdue_exception_cases Unassigned exception cases past their assignment deadline.',
+        '# TYPE commercelab_overdue_exception_cases gauge',
+        `commercelab_overdue_exception_cases ${overdueExceptionCases}`,
+      );
+    }
+
     return `${lines.join('\n')}\n`;
   }
 }
@@ -165,20 +173,23 @@ export class ObservabilityService {
   constructor(@Optional() private readonly db?: DatabaseService) {}
 
   async renderMetrics(): Promise<string> {
-    let openCases: number | undefined;
-    if (this.db) {
-      try {
-        const res = await this.db.query<{ count: string }>(
-          "SELECT COUNT(*) AS count FROM support.exception_cases WHERE status <> 'RESOLVED_WITH_EVIDENCE'",
-        );
-        const parsed = Number(res.rows[0]?.count ?? 0);
-        if (Number.isFinite(parsed)) {
-          openCases = parsed;
-        }
-      } catch {
-        openCases = undefined;
-      }
+    const openCases = await this.countCases(
+      "SELECT COUNT(*) AS count FROM support.exception_cases WHERE status <> 'RESOLVED_WITH_EVIDENCE'",
+    );
+    const overdueCases = await this.countCases(
+      "SELECT COUNT(*) AS count FROM support.exception_cases WHERE status = 'OPEN_UNASSIGNED' AND sla_first_assign_due_at < now()",
+    );
+    return defaultObservabilityRegistry.render(openCases, overdueCases);
+  }
+
+  private async countCases(query: string): Promise<number | undefined> {
+    if (!this.db) return undefined;
+    try {
+      const res = await this.db.query<{ count: string }>(query);
+      const parsed = Number(res.rows[0]?.count ?? 0);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    } catch {
+      return undefined;
     }
-    return defaultObservabilityRegistry.render(openCases);
   }
 }

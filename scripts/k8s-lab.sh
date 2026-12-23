@@ -64,11 +64,13 @@ build_and_load_images() {
   done
   docker build -f "${BE_DIR}/services/backoffice-support-service/Dockerfile" \
     -t "commercelab/backoffice-support-service:local" "${BE_DIR}/services/backoffice-support-service"
+  docker build -f "${BE_DIR}/Dockerfile.migrate" -t "commercelab/db-migrate:local" "${BE_DIR}"
 
   echo "[k8s-lab] Loading 10 local app images into kind cluster ${CLUSTER_NAME}..."
   for svc in "${ALL_SERVICES[@]}"; do
     kind load docker-image --name "${CLUSTER_NAME}" "commercelab/${svc}:local"
   done
+  kind load docker-image --name "${CLUSTER_NAME}" "commercelab/db-migrate:local"
 }
 
 create_cluster() {
@@ -106,7 +108,7 @@ deploy_infra_and_migrate() {
   echo "[k8s-lab] Deploying commercelab-infra stores..."
   kubectl --context "kind-${CLUSTER_NAME}" create namespace commercelab-infra --dry-run=client -o yaml | kubectl --context "kind-${CLUSTER_NAME}" apply -f -
   kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-infra create configmap commercelab-pg-init \
-    --from-file=01-init-schemas.sql="${BE_DIR}/scripts/init-postgres-schemas.sql" \
+    --from-file=01-init-roles.sh="${BE_DIR}/scripts/init-postgres-roles.sh" \
     --dry-run=client -o yaml | kubectl --context "kind-${CLUSTER_NAME}" apply -f -
   kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-infra create configmap commercelab-mongo-init \
     --from-file=01-init-indexes.js="${BE_DIR}/scripts/init-mongo-indexes.js" \
@@ -117,7 +119,10 @@ deploy_infra_and_migrate() {
     kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-infra rollout status "deployment/${dep}" --timeout=180s
   done
 
-  echo "[k8s-lab] Running SQL migrations and demo seed against kind NodePorts (35432 / 37017)..."
+  create_app_secrets
+  run_migration_job
+
+  echo "[k8s-lab] Running demo seed against kind NodePorts (35432 / 37017)..."
   export DATABASE_URL_IAM="postgres://iam_svc_user:iam_secret@127.0.0.1:35432/commerce_lab?sslmode=disable&search_path=iam"
   export DATABASE_URL_PRICING="postgres://pricing_svc_user:pricing_secret@127.0.0.1:35432/commerce_lab?sslmode=disable&search_path=pricing"
   export DATABASE_URL_INVENTORY="postgres://inventory_svc_user:inventory_secret@127.0.0.1:35432/commerce_lab?sslmode=disable&search_path=inventory"
@@ -130,12 +135,18 @@ deploy_infra_and_migrate() {
   export MONGO_URI="mongodb://mongo_admin:mongo_password@127.0.0.1:37017/commerce_lab_doc?authSource=admin&directConnection=true"
   export MONGO_DATABASE="commerce_lab_doc"
 
-  PATH="/opt/homebrew/bin:${PATH}" GOTOOLCHAIN=local make -C "${BE_DIR}" migrate
   PATH="/opt/homebrew/bin:${PATH}" GOTOOLCHAIN=local make -C "${BE_DIR}" seed
 }
 
-deploy_services_and_monitoring() {
-  echo "[k8s-lab] Creating ephemeral secrets and applying Kustomize local-kind overlay..."
+run_migration_job() {
+  echo "[k8s-lab] Running database migrations as a one-off Job..."
+  kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-retail delete job db-migrate --ignore-not-found
+  kubectl --context "kind-${CLUSTER_NAME}" apply -f "${BE_DIR}/k8s/migrate-job.yaml"
+  kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-retail wait --for=condition=complete job/db-migrate --timeout=300s
+}
+
+create_app_secrets() {
+  echo "[k8s-lab] Creating ephemeral secrets..."
   kubectl --context "kind-${CLUSTER_NAME}" apply -f "${BE_DIR}/k8s/namespace.yaml"
   cat > "${SECRETS_FILE}" <<EOF
 apiVersion: v1
@@ -165,7 +176,10 @@ stringData:
 EOF
   kubectl --context "kind-${CLUSTER_NAME}" apply -f "${SECRETS_FILE}"
   rm -f "${SECRETS_FILE}"
+}
 
+deploy_services_and_monitoring() {
+  echo "[k8s-lab] Applying Kustomize local-kind overlay..."
   kubectl --context "kind-${CLUSTER_NAME}" apply -k "${BE_DIR}/k8s-local-kind"
   kubectl --context "kind-${CLUSTER_NAME}" apply -f "${BE_DIR}/k8s-local-kind/prometheus.yaml"
 
@@ -222,7 +236,7 @@ print(sum(1 for t in targets if t.get("health") == "up"))
 teardown() {
   echo "[k8s-lab] Tearing down cluster ${CLUSTER_NAME} and ephemeral lab images..."
   kind delete cluster --name "${CLUSTER_NAME}" >/dev/null 2>&1 || true
-  for svc in "${ALL_SERVICES[@]}"; do
+  for svc in "${ALL_SERVICES[@]}" db-migrate; do
     docker rmi -f "commercelab/${svc}:local" >/dev/null 2>&1 || true
   done
   local remaining_clusters remaining_imgs

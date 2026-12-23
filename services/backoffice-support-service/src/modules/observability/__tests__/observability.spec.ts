@@ -6,6 +6,7 @@ import {
   parseTraceparent,
   resolveTraceContext,
 } from '../observability.service';
+import { DatabaseService } from '../../../database/database.service';
 import { configureHttpFoundation } from '../../../common/http/http-foundation';
 
 describe('Observability (W3C traceparent & Prometheus /metrics)', () => {
@@ -66,6 +67,23 @@ describe('Observability (W3C traceparent & Prometheus /metrics)', () => {
     expect(payload).toContain('commercelab_open_exception_cases 6');
   });
 
+  it('counts unassigned exception cases past their assignment deadline', async () => {
+    const database = new DatabaseService();
+    const query = jest.spyOn(database, 'query').mockImplementation(async (text) => {
+      const count = text.includes('sla_first_assign_due_at') ? '2' : '6';
+      return { rows: [{ count }], rowCount: 1, command: 'SELECT', oid: 0, fields: [] };
+    });
+
+    const out = await new ObservabilityService(database).renderMetrics();
+
+    expect(out).toContain('# TYPE commercelab_overdue_exception_cases gauge');
+    expect(out).toContain('commercelab_overdue_exception_cases 2');
+    expect(out).toContain('commercelab_open_exception_cases 6');
+    expect(query).toHaveBeenCalledWith(
+      "SELECT COUNT(*) AS count FROM support.exception_cases WHERE status = 'OPEN_UNASSIGNED' AND sla_first_assign_due_at < now()",
+    );
+  });
+
   it('serves /metrics gracefully when DB query fails', async () => {
     const failingDb = {
       query: jest.fn().mockRejectedValue(new Error('pg down')),
@@ -74,6 +92,7 @@ describe('Observability (W3C traceparent & Prometheus /metrics)', () => {
     const out = await service.renderMetrics();
     expect(out).toContain('commercelab_service_up{service="backoffice-support-service"} 1');
     expect(out).not.toContain('commercelab_open_exception_cases');
+    expect(out).not.toContain('commercelab_overdue_exception_cases');
   });
 
   it('echoes W3C traceparent header via HTTP foundation middleware', () => {
