@@ -13,6 +13,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/svcclient"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/checkout"
+	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/orders"
 )
 
 func client() *svcclient.Client {
@@ -295,6 +296,43 @@ func TestFulfillmentStopShipmentSendsTheOrderAndMapsTheResult(t *testing.T) {
 		if _, err := f.StopShipment(context.Background(), req); !dependency.IsUnavailable(err) {
 			t.Fatalf("unknown result %s = %v", bad, err)
 		}
+	}
+}
+
+func TestStopShipmentSendsParcelsInTheFieldsFulfillmentAccepts(t *testing.T) {
+	t.Cleanup(internalauth.Reset)
+	_ = internalauth.Configure("0123456789abcdef0123456789abcdef")
+	type line struct {
+		SkuID    string `json:"skuId"`
+		Quantity int64  `json:"quantity"`
+	}
+	var body struct {
+		UserID        string `json:"userId"`
+		WarehouseID   string `json:"warehouseId"`
+		Items         []line `json:"items"`
+		PaymentMethod string `json:"paymentMethod"`
+		Parcels       []struct {
+			ParcelSeq    int    `json:"parcelSeq"`
+			WarehouseID  string `json:"warehouseId"`
+			CodAmountVND int64  `json:"codAmountVnd"`
+			Items        []line `json:"items"`
+		} `json:"parcels"`
+	}
+	var decodeErr error
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		decodeErr = decoder.Decode(&body)
+		_, _ = w.Write([]byte(`{"data":{"result":"STOPPED"}}`))
+	}))
+	defer srv.Close()
+	parcel := orders.Parcel{ParcelSeq: 1, WarehouseID: "WH-HCM-01", Status: "CONFIRMED", CodAmountVND: 130000,
+		Items: []orders.Item{{SkuID: "SKU-A", SkuName: "Bottle", Quantity: 1, UnitPriceVND: 100000}}}
+
+	_, err := NewFulfillment(srv.URL, client()).StopShipment(context.Background(), checkout.StopRequest{OrderID: "O-1", Parcels: []orders.Parcel{parcel}})
+
+	if err != nil || decodeErr != nil || len(body.Parcels) != 1 || body.Parcels[0].CodAmountVND != 130000 || body.Parcels[0].Items[0] != (line{SkuID: "SKU-A", Quantity: 1}) {
+		t.Fatalf("err=%v decode=%v parcels=%+v", err, decodeErr, body.Parcels)
 	}
 }
 
