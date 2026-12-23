@@ -148,6 +148,8 @@ stringData:
   JWT_ACCESS_SECRET: "$(openssl rand -hex 32)"
   JWT_REFRESH_SECRET: "$(openssl rand -hex 32)"
   INTERNAL_SERVICE_TOKEN: "$(openssl rand -hex 32)"
+  MFA_ENCRYPTION_KEY: "$(openssl rand -hex 32)"
+  MFA_REQUIRED: "false"
   PAYMENT_WEBHOOK_SECRET: "$(openssl rand -hex 32)"
   CARRIER_WEBHOOK_SECRET: "$(openssl rand -hex 32)"
   MONGO_URI: "mongodb://mongo_admin:mongo_password@mongodb.commercelab-infra.svc.cluster.local:27017/commerce_lab_doc?authSource=admin"

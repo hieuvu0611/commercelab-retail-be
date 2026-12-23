@@ -30,6 +30,9 @@ var publicAllowlist = []publicEndpoint{
 	{method: http.MethodPost, path: "/api/v1/shipments/webhooks/carrier"},
 	{method: http.MethodPost, path: "/api/v1/auth/login"},
 	{method: http.MethodPost, path: "/api/v1/auth/register"},
+	{method: http.MethodPost, path: "/api/v1/auth/mfa/enroll"},
+	{method: http.MethodPost, path: "/api/v1/auth/mfa/activate"},
+	{method: http.MethodPost, path: "/api/v1/auth/mfa/verify"},
 	{method: http.MethodPost, path: "/api/v1/auth/refresh"},
 	{method: http.MethodPost, path: "/api/v1/auth/logout"},
 	{method: http.MethodPost, path: "/auth/refresh"}, // deprecated alias of /api/v1/auth/refresh

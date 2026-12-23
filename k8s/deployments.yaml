@@ -691,6 +691,17 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: DATABASE_URL_IAM
+            - name: MFA_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: MFA_ENCRYPTION_KEY
+            - name: MFA_REQUIRED
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: MFA_REQUIRED
+                  optional: true
             - name: BOOTSTRAP_ADMIN_EMAIL
               valueFrom:
                 secretKeyRef:

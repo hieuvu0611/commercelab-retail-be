@@ -102,6 +102,8 @@ init_env() {
   cat > "${ENV_FILE}" <<EOF
 APP_ENV=staging
 PAYMENT_SIMULATOR_ENABLED=true
+MFA_REQUIRED=false
+MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)
 JWT_ACCESS_SECRET=$(openssl rand -hex 32)
 JWT_REFRESH_SECRET=$(openssl rand -hex 32)
 INTERNAL_SERVICE_TOKEN=$(openssl rand -hex 32)
