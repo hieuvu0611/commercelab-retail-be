@@ -11,15 +11,25 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/faultinject"
 )
 
 const (
-	drainDelayEnv   = "SHUTDOWN_DRAIN_SECONDS"
-	maxDrainSeconds = 20
-	shutdownTimeout = 20 * time.Second
+	drainDelayEnv     = "SHUTDOWN_DRAIN_SECONDS"
+	readHeaderTimeout = 10 * time.Second
+	maxDrainSeconds   = 20
+	shutdownTimeout   = 20 * time.Second
 )
 
 func ListenAndServe(addr string, handler http.Handler) error {
+	handler, injector, err := faultinject.Wrap(handler, os.Getenv)
+	if err != nil {
+		return err
+	}
+	if injector != nil {
+		log.Printf("fault injection is enabled on %s", addr)
+	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -30,7 +40,7 @@ func ListenAndServe(addr string, handler http.Handler) error {
 }
 
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler, drain time.Duration) error {
-	server := &http.Server{Handler: handler}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
 
