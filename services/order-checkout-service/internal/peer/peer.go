@@ -147,12 +147,11 @@ func (s *Stock) ReserveAllocations(ctx context.Context, orderID string, allocati
 	return err
 }
 
-// Release gives the reservation back. A reservation that does not exist (409) counts as released.
 func (s *Stock) Release(ctx context.Context, orderID string) error {
 	_, err := s.client.Do(ctx, http.MethodPost, s.base+"/api/v1/inventory/reservations/"+url.PathEscape(orderID)+"/release",
 		svcclient.Options{Internal: true, IdempotencyKey: "release-" + orderID}, nil, nil)
-	if hasCode(err, http.StatusConflict, "RELEASE_RESERVATION_FAILED") {
-		return nil
+	if hasCode(err, http.StatusConflict, "STOCK_HANDED_OVER") {
+		return checkout.ErrStockHandedOver
 	}
 	return err
 }
@@ -302,7 +301,7 @@ func (a *Addresses) Get(ctx context.Context, bearer, addressID string) (snapshot
 	return out, nil
 }
 
-// ReleaseCommitted gives the committed stock of a paid order back. Unlike Release, a refusal is an error:
+// ReleaseCommitted gives the committed stock of a paid order back. A refusal is an error:
 // inventory answers 409 when the stock already left the warehouse, which must stop the cancellation.
 func (s *Stock) ReleaseCommitted(ctx context.Context, orderID string) error {
 	_, err := s.client.Do(ctx, http.MethodPost, s.base+"/api/v1/inventory/reservations/"+url.PathEscape(orderID)+"/release-committed",

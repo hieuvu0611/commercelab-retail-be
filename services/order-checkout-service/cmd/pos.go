@@ -192,6 +192,8 @@ func writePOSError(w http.ResponseWriter, r *http.Request, err error) {
 		response.Error(w, r, http.StatusUnprocessableEntity, "INVALID_SKU", "One or more SKUs are unknown or not orderable", nil)
 	case errors.Is(err, checkout.ErrOutOfStock):
 		response.Error(w, r, http.StatusConflict, "INSUFFICIENT_STOCK", "Insufficient stock in the selected warehouse", nil)
+	case errors.Is(err, checkout.ErrSaleNotConfirmed):
+		response.Error(w, r, http.StatusBadGateway, "SALE_NOT_CONFIRMED", "The sale could not be confirmed. Press Complete again without changing the cart.", nil)
 	case errors.Is(err, checkout.ErrInventoryUnavailable):
 		response.Error(w, r, http.StatusBadGateway, "INVENTORY_UNAVAILABLE", "Inventory service failed to complete stock deduction", nil)
 	case dependency.IsUnavailable(err):

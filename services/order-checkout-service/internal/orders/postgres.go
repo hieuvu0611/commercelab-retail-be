@@ -21,13 +21,13 @@ type PostgresStore struct {
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore { return &PostgresStore{pool: pool} }
 
 const orderColumns = `order_id, user_id, quote_id, address_id, warehouse_id, COALESCE(voucher_code, ''), applied_promotions_json, status, payment_method, payment_status,
-	failure_code, subtotal_vnd, discount_vnd, shipping_fee_vnd, total_payable_vnd, captured_amount_vnd, refund_pending_vnd, refunded_amount_vnd, version, expires_at, created_at, updated_at,
+	failure_code, settling_to, subtotal_vnd, discount_vnd, shipping_fee_vnd, total_payable_vnd, captured_amount_vnd, refund_pending_vnd, refunded_amount_vnd, version, expires_at, created_at, updated_at,
 	channel, receipt_number, cash_received_vnd, change_due_vnd, customer_note`
 
 func orderScanDest(o *Order, promoRaw *[]byte) []any {
 	return []any{
 		&o.OrderID, &o.UserID, &o.QuoteID, &o.AddressID, &o.WarehouseID, &o.VoucherCode, promoRaw,
-		&o.Status, &o.PaymentMethod, &o.PaymentStatus, &o.FailureCode,
+		&o.Status, &o.PaymentMethod, &o.PaymentStatus, &o.FailureCode, &o.SettlingTo,
 		&o.SubtotalVND, &o.DiscountVND, &o.ShippingFeeVND, &o.TotalPayableVND,
 		&o.CapturedVND, &o.RefundPendingVND, &o.RefundedVND,
 		&o.Version, &o.ExpiresAt, &o.CreatedAt, &o.UpdatedAt,
@@ -270,7 +270,7 @@ func (s *PostgresStore) Query(ctx context.Context, f Filter) ([]Order, int, erro
 }
 
 func (s *PostgresStore) RecordCapture(ctx context.Context, orderID string, capturedVND, refundPendingVND int64) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE orders.orders SET captured_amount_vnd = $2, refund_pending_vnd = $3, updated_at = $4 WHERE order_id = $1`,
+	tag, err := s.pool.Exec(ctx, `UPDATE orders.orders SET captured_amount_vnd = $2, refund_pending_vnd = LEAST($3::bigint, $2::bigint - refunded_amount_vnd), updated_at = $4 WHERE order_id = $1`,
 		orderID, capturedVND, refundPendingVND, time.Now().UTC())
 	if err != nil {
 		return dependency.Wrap(err)
@@ -293,13 +293,29 @@ func (s *PostgresStore) CountActiveCODOrders(ctx context.Context, userID string)
 }
 
 func (s *PostgresStore) RecordRefund(ctx context.Context, orderID string, refundedVND, refundPendingVND int64, paymentStatus string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE orders.orders SET refunded_amount_vnd = $2, refund_pending_vnd = $3, payment_status = $4, updated_at = $5 WHERE order_id = $1`,
+	tag, err := s.pool.Exec(ctx, `UPDATE orders.orders SET refunded_amount_vnd = $2, refund_pending_vnd = $3, payment_status = $4, updated_at = $5 WHERE order_id = $1 AND refunded_amount_vnd <= $2`,
 		orderID, refundedVND, refundPendingVND, paymentStatus, time.Now().UTC())
 	if err != nil {
 		return dependency.Wrap(err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		_, err := loadOrder(ctx, s.pool, orderID)
+		return err
+	}
+	return nil
+}
+
+func (s *PostgresStore) Claim(ctx context.Context, orderID, from, prior, to, failureCode string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE orders.orders SET settling_to = $4, failure_code = $5
+		WHERE order_id = $1 AND status = $2 AND settling_to IN ($3, $4)`, orderID, from, prior, to, failureCode)
+	if err != nil {
+		return dependency.Wrap(err)
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := loadOrder(ctx, s.pool, orderID); err != nil {
+			return err
+		}
+		return ErrStaleState
 	}
 	return nil
 }
@@ -310,8 +326,10 @@ func (s *PostgresStore) Transition(ctx context.Context, orderID, from, to, payme
 		return Order{}, dependency.Wrap(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `UPDATE orders.orders SET status = $3, payment_status = $4, failure_code = $5,
-		version = version + 1, updated_at = $6 WHERE order_id = $1 AND status = $2`,
+	tag, err := tx.Exec(ctx, `UPDATE orders.orders SET status = $3,
+		payment_status = CASE WHEN payment_status IN ('REFUNDED', 'PARTIALLY_REFUNDED') THEN payment_status ELSE $4 END,
+		failure_code = $5, settling_to = '', version = version + 1, updated_at = $6
+		WHERE order_id = $1 AND status = $2 AND settling_to IN ('', $3)`,
 		orderID, from, to, paymentStatus, failureCode, time.Now().UTC())
 	if err != nil {
 		return Order{}, dependency.Wrap(err)

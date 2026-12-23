@@ -78,6 +78,7 @@ type Order struct {
 	PaymentMethod     string             `json:"paymentMethod,omitempty"`
 	PaymentStatus     string             `json:"paymentStatus"`
 	FailureCode       string             `json:"failureCode,omitempty"`
+	SettlingTo        string             `json:"-"`
 	SubtotalVND       int64              `json:"subtotalVnd"`
 	DiscountVND       int64              `json:"discountVnd"`
 	ShippingFeeVND    int64              `json:"shippingFeeVnd"`
@@ -148,6 +149,7 @@ type Store interface {
 	// RecordRefund stores how much was paid back and how much is still owed, with the resulting payment status
 	// (absolute values, so repeating it changes nothing); ErrNotFound when the order does not exist.
 	RecordRefund(ctx context.Context, orderID string, refundedVND, refundPendingVND int64, paymentStatus string) error
+	Claim(ctx context.Context, orderID, from, prior, to, failureCode string) error
 	// Transition moves the order from one status to another (compare-and-set); ErrStaleState when the order
 	// is not in from, ErrNotFound when it does not exist.
 	// The events are written in the same transaction as the state change, and not at all when it is refused.

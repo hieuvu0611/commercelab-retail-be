@@ -208,7 +208,7 @@ func (s *MemoryStore) RecordCapture(_ context.Context, orderID string, capturedV
 	if !ok {
 		return ErrNotFound
 	}
-	o.CapturedVND, o.RefundPendingVND, o.UpdatedAt = capturedVND, refundPendingVND, s.now()
+	o.CapturedVND, o.RefundPendingVND, o.UpdatedAt = capturedVND, min(refundPendingVND, capturedVND-o.RefundedVND), s.now()
 	s.orders[orderID] = o
 	return nil
 }
@@ -237,7 +237,25 @@ func (s *MemoryStore) RecordRefund(_ context.Context, orderID string, refundedVN
 	if !ok {
 		return ErrNotFound
 	}
+	if o.RefundedVND > refundedVND {
+		return nil
+	}
 	o.RefundedVND, o.RefundPendingVND, o.PaymentStatus, o.UpdatedAt = refundedVND, refundPendingVND, paymentStatus, s.now()
+	s.orders[orderID] = o
+	return nil
+}
+
+func (s *MemoryStore) Claim(_ context.Context, orderID, from, prior, to, failureCode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[orderID]
+	if !ok {
+		return ErrNotFound
+	}
+	if o.Status != from || (o.SettlingTo != prior && o.SettlingTo != to) {
+		return ErrStaleState
+	}
+	o.SettlingTo, o.FailureCode = to, failureCode
 	s.orders[orderID] = o
 	return nil
 }
@@ -249,10 +267,13 @@ func (s *MemoryStore) Transition(_ context.Context, orderID, from, to, paymentSt
 	if !ok {
 		return Order{}, ErrNotFound
 	}
-	if o.Status != from {
+	if o.Status != from || (o.SettlingTo != "" && o.SettlingTo != to) {
 		return Order{}, ErrStaleState
 	}
-	o.Status, o.PaymentStatus, o.FailureCode = to, paymentStatus, failureCode
+	if o.PaymentStatus == "REFUNDED" || o.PaymentStatus == "PARTIALLY_REFUNDED" {
+		paymentStatus = o.PaymentStatus
+	}
+	o.Status, o.PaymentStatus, o.FailureCode, o.SettlingTo = to, paymentStatus, failureCode, ""
 	o.Version++
 	o.UpdatedAt = s.now()
 	s.orders[orderID] = o

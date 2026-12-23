@@ -463,10 +463,10 @@ func TestCODAttemptCreationFailureRollsBackConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if o.Status != string(saga.StateFailedClosed) || o.PaymentStatus != saga.PayFailed {
+	if o.Status != string(saga.StateFailedClosed) || o.PaymentStatus != saga.PayUnpaid {
 		t.Fatalf("expected FAILED_CLOSED on CreateCODAttempt failure, got status=%s payment=%s", o.Status, o.PaymentStatus)
 	}
-	if f.stock.committedReleases != 1 {
-		t.Fatalf("expected committed stock rollback on CreateCODAttempt failure, got %d", f.stock.committedReleases)
+	if f.stock.releases != 1 || f.stock.committedReleases != 0 {
+		t.Fatalf("expected one release on CreateCODAttempt failure, got %d and %d", f.stock.releases, f.stock.committedReleases)
 	}
 }
