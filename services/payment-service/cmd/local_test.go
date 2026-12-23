@@ -86,3 +86,31 @@ func TestLoadLocalPayment(t *testing.T) {
 		t.Fatal("a failure rate above 100 must be rejected")
 	}
 }
+
+func TestSimulatedPaymentsNeedASandboxEnvironment(t *testing.T) {
+	cases := []struct {
+		name         string
+		environment  string
+		simulator    bool
+		localEnabled bool
+		refused      bool
+	}{
+		{"unset with simulator", "", true, false, true},
+		{"unset with local payment", "", false, true, true},
+		{"production with simulator", "production", true, false, true},
+		{"production with local payment", "production", false, true, true},
+		{"unknown with local payment", "qa", false, true, true},
+		{"dev with both", "dev", true, true, false},
+		{"staging with both", "staging", true, true, false},
+		{"production without simulated money", "production", false, false, false},
+		{"unset without simulated money", "", false, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := requireSandbox(tc.environment, tc.simulator, tc.localEnabled)
+			if refused := err != nil; refused != tc.refused {
+				t.Fatalf("requireSandbox(%q, %v, %v) = %v, refused should be %v", tc.environment, tc.simulator, tc.localEnabled, err, tc.refused)
+			}
+		})
+	}
+}

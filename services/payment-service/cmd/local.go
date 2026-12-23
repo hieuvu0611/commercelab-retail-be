@@ -49,6 +49,16 @@ func loadLocalPayment(getenv func(string) string) (LocalPayment, error) {
 	}, nil
 }
 
+func requireSandbox(environment string, simulator, localEnabled bool) error {
+	if !simulator && !localEnabled {
+		return nil
+	}
+	if environment == "dev" || environment == "staging" {
+		return nil
+	}
+	return errors.New("simulated payments need APP_ENV=dev or APP_ENV=staging")
+}
+
 func boundedInt(getenv func(string) string, name string, fallback, max int) (int, error) {
 	raw := getenv(name)
 	if raw == "" {

@@ -509,7 +509,7 @@ func TestCODCollectAndCancelAllowStaffBearerAndAccumulateMultiParcel(t *testing.
 }
 
 func TestCloseCODPendingCancelsAndCollectedConflicts(t *testing.T) {
-	f := newFixture(t, false)
+	f := newFixture(t, true)
 	_ = f.do(http.MethodPost, "/api/v1/payments/attempts", internalHeaders("cod-close-1"),
 		`{"orderId":"O-COD-CLOSE","userId":"user-lan","amountVnd":350000,"paymentMethod":"COD"}`)
 	if rec := f.do(http.MethodPost, "/api/v1/payments/attempts/PAY-O-COD-CLOSE/close", internalHeaders(""), `{"reason":"ORDER_CANCELLED"}`); rec.Code != http.StatusOK {
@@ -540,5 +540,24 @@ func TestCloseCODPendingCancelsAndCollectedConflicts(t *testing.T) {
 	sumRec := f.do(http.MethodGet, "/api/v1/payments/orders/O-REAL-RMA/summary", internalHeaders(""), "")
 	if sumRec.Code != http.StatusOK {
 		t.Fatalf("summary = %d %s", sumRec.Code, sumRec.Body.String())
+	}
+}
+
+func TestRefundPayoutWithoutASimulatedProviderStaysPending(t *testing.T) {
+	f := newFixture(t, false)
+	f.createAttempt("key-no-provider", "O-NO-PROVIDER", "user-lan", 500000)
+	if _, _, err := f.store.Apply(context.Background(), "PAY-O-NO-PROVIDER", attempt.OutcomeCaptured, 500000, "evt-no-provider"); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/payments/O-NO-PROVIDER/refund-reservations", internalHeaders(""), `{"amountVnd":200000,"referenceId":"RMA-9"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("reserve refund = %d %s", rec.Code, rec.Body.String())
+	}
+	rec := f.do(http.MethodPost, "/api/v1/payments/O-NO-PROVIDER/refund-payouts", internalHeaders(""), `{"amountVnd":200000,"referenceId":"RMA-9"}`)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "REFUND_PROVIDER_UNAVAILABLE") {
+		t.Fatalf("refund payout = %d %s, want 503 REFUND_PROVIDER_UNAVAILABLE", rec.Code, rec.Body.String())
+	}
+	summary := f.do(http.MethodGet, "/api/v1/payments/orders/O-NO-PROVIDER/summary", internalHeaders(""), "")
+	if summary.Code != http.StatusOK || !strings.Contains(summary.Body.String(), `"refundedVnd":0`) {
+		t.Fatalf("summary = %d %s, want refundedVnd 0", summary.Code, summary.Body.String())
 	}
 }

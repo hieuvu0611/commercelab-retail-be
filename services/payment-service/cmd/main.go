@@ -88,6 +88,10 @@ func NewServer(engine *domain.PaymentEngine, store attempt.Store, opts Options) 
 
 	// Complete a reserved refund payout (refund_pending -> refunded_amount).
 	mux.Handle("POST /api/v1/payments/{orderId}/refund-payouts", internalauth.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !opts.SimulatorEnabled && !opts.Local.Enabled {
+			response.Error(w, r, http.StatusServiceUnavailable, "REFUND_PROVIDER_UNAVAILABLE", "No refund provider is configured; the refund stays pending", nil)
+			return
+		}
 		orderID := r.PathValue("orderId")
 		var req struct {
 			AmountVND   int64  `json:"amountVnd"`
@@ -194,6 +198,9 @@ func main() {
 
 	local, err := loadLocalPayment(os.Getenv)
 	if err != nil {
+		log.Fatalf("[payment-service] %v", err)
+	}
+	if err := requireSandbox(os.Getenv(config.AppEnvVar), simulator, local.Enabled); err != nil {
 		log.Fatalf("[payment-service] %v", err)
 	}
 
