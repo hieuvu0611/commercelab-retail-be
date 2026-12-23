@@ -14,6 +14,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
@@ -239,5 +240,7 @@ func main() {
 	})
 
 	log.Printf("[notification-service] listening on :%s (schema: notifications, mongo: notify_user_inboxes)", port)
-	log.Fatal(http.ListenAndServe(":"+port, NewServer(dispatcher, hub, defaultKeepAlive)))
+	if err := httpserver.ListenAndServe(":"+port, NewServer(dispatcher, hub, defaultKeepAlive)); err != nil {
+		log.Fatal(err)
+	}
 }

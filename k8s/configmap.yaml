@@ -5,6 +5,7 @@ metadata:
   namespace: commercelab-retail
 data:
   APP_ENV: "staging"
+  SHUTDOWN_DRAIN_SECONDS: "5"
   GOMAXPROCS: "1"
   GOMEMLIMIT: "220MiB"
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4318"

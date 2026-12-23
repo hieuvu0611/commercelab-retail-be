@@ -10,6 +10,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/redact"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
@@ -85,5 +86,7 @@ func main() {
 	proxyRouter := proxy.NewRouter(proxy.DefaultTargetsFromEnv())
 
 	log.Printf("[api-gateway] listening on :%s (redisConnected: %v)", port, redisClient != nil)
-	log.Fatal(http.ListenAndServe(":"+port, NewServer(proxyRouter, redisClient != nil)))
+	if err := httpserver.ListenAndServe(":"+port, NewServer(proxyRouter, redisClient != nil)); err != nil {
+		log.Fatal(err)
+	}
 }

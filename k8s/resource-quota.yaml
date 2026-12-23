@@ -8,8 +8,8 @@ spec:
     pods: "30"
     requests.cpu: "3"
     requests.memory: 3Gi
-    limits.cpu: "6"
-    limits.memory: 6Gi
+    limits.cpu: "8"
+    limits.memory: 8Gi
 ---
 apiVersion: v1
 kind: LimitRange

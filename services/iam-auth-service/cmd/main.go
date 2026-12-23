@@ -15,6 +15,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
@@ -734,5 +735,7 @@ func main() {
 		DBConnected: true,
 	})
 	log.Printf("[iam-auth-service] listening on :%s (schema: iam)", port)
-	log.Fatal(http.ListenAndServe(":"+port, handler))
+	if err := httpserver.ListenAndServe(":"+port, handler); err != nil {
+		log.Fatal(err)
+	}
 }

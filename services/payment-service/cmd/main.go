@@ -15,6 +15,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
@@ -232,5 +233,7 @@ func main() {
 		}
 	}()
 	log.Printf("[payment-service] listening on :%s (schema: payments, simulator: %v)", port, simulator)
-	log.Fatal(http.ListenAndServe(":"+port, NewServer(domain.NewPaymentEngine(), store, Options{SimulatorEnabled: simulator, WebhookSecret: webhookSecret, Orders: orders})))
+	if err := httpserver.ListenAndServe(":"+port, NewServer(domain.NewPaymentEngine(), store, Options{SimulatorEnabled: simulator, WebhookSecret: webhookSecret, Orders: orders})); err != nil {
+		log.Fatal(err)
+	}
 }
