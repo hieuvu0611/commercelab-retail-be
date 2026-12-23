@@ -22,6 +22,8 @@ type AdminStore interface {
 	Deactivate(ctx context.Context, actorID, targetID, reason string) (repository.User, error)
 	ListUsers(ctx context.Context, f repository.ListFilter) ([]repository.User, int, error)
 	ResetMFA(ctx context.Context, actorID, targetID, reason string) error
+	ListGrantRequests(ctx context.Context, status string) ([]repository.GrantRequest, error)
+	DecideGrantRequest(ctx context.Context, actorID, requestID string, approve bool, note string) (repository.GrantRequest, error)
 }
 
 const (
@@ -45,14 +47,20 @@ type adminUserJSON struct {
 	Phone    string      `json:"phone,omitempty"`
 	IsActive bool        `json:"isActive"`
 	Roles    []grantJSON `json:"roles"`
+
+	PendingRequestID string `json:"pendingRequestId,omitempty"`
 }
 
 func toAdminUser(u repository.User) adminUserJSON {
-	roles := make([]grantJSON, 0, len(u.Grants))
-	for _, g := range u.Grants {
+	return adminUserJSON{ID: u.ID, Email: u.Email, FullName: u.Name, Phone: u.Phone, IsActive: u.IsActive, Roles: fromGrants(u.Grants)}
+}
+
+func fromGrants(grants []repository.RoleGrant) []grantJSON {
+	roles := make([]grantJSON, 0, len(grants))
+	for _, g := range grants {
 		roles = append(roles, grantJSON{Role: g.Role, WarehouseID: g.WarehouseID})
 	}
-	return adminUserJSON{ID: u.ID, Email: u.Email, FullName: u.Name, Phone: u.Phone, IsActive: u.IsActive, Roles: roles}
+	return roles
 }
 
 func toGrants(in []grantJSON) []repository.RoleGrant {
@@ -82,6 +90,17 @@ func writeAdminError(w http.ResponseWriter, r *http.Request, err error) {
 		response.Error(w, r, http.StatusNotFound, "USER_NOT_FOUND", "The user does not exist", nil)
 	case errors.Is(err, repository.ErrEmailTaken):
 		response.Error(w, r, http.StatusConflict, "EMAIL_ALREADY_REGISTERED", "An account with this email already exists", nil)
+	case errors.Is(err, repository.ErrNoApprover):
+		response.Error(w, r, http.StatusConflict, "NO_APPROVER_AVAILABLE",
+			"Nobody else can approve this yet. Grant the access administrator or operations manager role first", nil)
+	case errors.Is(err, repository.ErrRequestAlreadyPending):
+		response.Error(w, r, http.StatusConflict, "REQUEST_ALREADY_PENDING", "A role request is already waiting for this user", nil)
+	case errors.Is(err, repository.ErrRequestNotFound):
+		response.Error(w, r, http.StatusNotFound, "REQUEST_NOT_FOUND", "The role request does not exist", nil)
+	case errors.Is(err, repository.ErrRequestNotPending):
+		response.Error(w, r, http.StatusConflict, "REQUEST_NOT_PENDING", "The role request is already closed", nil)
+	case errors.Is(err, repository.ErrOwnRequest):
+		response.Error(w, r, http.StatusForbidden, "CANNOT_APPROVE_OWN_REQUEST", "The requester and the affected user cannot decide this request", nil)
 	case errors.Is(err, repository.ErrUnknownRole):
 		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Request validation failed",
 			map[string][]string{"roles": {"Unknown role"}})
@@ -164,11 +183,16 @@ func registerAdminRoutes(mux *http.ServeMux, admin AdminStore) {
 			ActorID: actorID(r), Email: email, FullName: strings.TrimSpace(req.FullName), Password: req.Password,
 			Grants: toGrants(req.Roles), Reason: strings.TrimSpace(req.Reason),
 		})
-		if err != nil {
+		var pending *repository.PendingApprovalError
+		if err != nil && !errors.As(err, &pending) {
 			writeAdminError(w, r, err)
 			return
 		}
-		response.JSON(w, http.StatusCreated, "User created", toAdminUser(u), nil)
+		created := toAdminUser(u)
+		if pending != nil {
+			created.PendingRequestID = pending.RequestID
+		}
+		response.JSON(w, http.StatusCreated, "User created", created, nil)
 	}))
 
 	mux.Handle("POST /api/v1/admin/users/{id}/mfa/reset", adminOnly(func(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +239,11 @@ func registerAdminRoutes(mux *http.ServeMux, admin AdminStore) {
 			return
 		}
 		u, err := admin.SetRoles(r.Context(), actorID(r), target, toGrants(req.Roles), strings.TrimSpace(req.Reason))
+		var pending *repository.PendingApprovalError
+		if errors.As(err, &pending) {
+			response.JSON(w, http.StatusAccepted, "Waiting for approval", map[string]string{"pendingRequestId": pending.RequestID}, nil)
+			return
+		}
 		if err != nil {
 			writeAdminError(w, r, err)
 			return

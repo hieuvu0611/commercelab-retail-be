@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -22,6 +23,17 @@ type fakeAdmin struct {
 	deactived []string
 	err       error
 	users     []repository.User
+	requests  []repository.GrantRequest
+	decisions []string
+
+	pendingRequestID string
+}
+
+func (f *fakeAdmin) pending() error {
+	if f.pendingRequestID == "" {
+		return nil
+	}
+	return &repository.PendingApprovalError{RequestID: f.pendingRequestID}
 }
 
 func (f *fakeAdmin) CreateStaff(_ context.Context, in repository.CreateStaffInput) (repository.User, error) {
@@ -29,7 +41,7 @@ func (f *fakeAdmin) CreateStaff(_ context.Context, in repository.CreateStaffInpu
 		return repository.User{}, f.err
 	}
 	f.created = append(f.created, in)
-	return repository.User{ID: "usr-new", Email: in.Email, Name: in.FullName, IsActive: true, Grants: in.Grants}, nil
+	return repository.User{ID: "usr-new", Email: in.Email, Name: in.FullName, IsActive: true, Grants: in.Grants}, f.pending()
 }
 
 func (f *fakeAdmin) SetRoles(_ context.Context, actorID, targetID string, grants []repository.RoleGrant, reason string) (repository.User, error) {
@@ -37,7 +49,7 @@ func (f *fakeAdmin) SetRoles(_ context.Context, actorID, targetID string, grants
 		return repository.User{}, f.err
 	}
 	f.setRoles = append(f.setRoles, actorID+"->"+targetID+":"+reason)
-	return repository.User{ID: targetID, IsActive: true, Grants: grants}, nil
+	return repository.User{ID: targetID, IsActive: true, Grants: grants}, f.pending()
 }
 
 func (f *fakeAdmin) Deactivate(_ context.Context, actorID, targetID, reason string) (repository.User, error) {
@@ -53,6 +65,22 @@ func (f *fakeAdmin) ListUsers(_ context.Context, _ repository.ListFilter) ([]rep
 		return nil, 0, f.err
 	}
 	return f.users, len(f.users), nil
+}
+
+func (f *fakeAdmin) ListGrantRequests(_ context.Context, status string) ([]repository.GrantRequest, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.decisions = append(f.decisions, "list:"+status)
+	return f.requests, nil
+}
+
+func (f *fakeAdmin) DecideGrantRequest(_ context.Context, actorID, requestID string, approve bool, note string) (repository.GrantRequest, error) {
+	if f.err != nil {
+		return repository.GrantRequest{}, f.err
+	}
+	f.decisions = append(f.decisions, fmt.Sprintf("%s:%s:%t:%s", actorID, requestID, approve, note))
+	return repository.GrantRequest{ID: requestID, Status: "APPROVED"}, nil
 }
 
 func adminServer(t *testing.T, admin AdminStore) http.Handler {

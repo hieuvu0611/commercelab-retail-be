@@ -673,6 +673,7 @@ func NewServerFromDeps(d Deps) http.Handler {
 	}
 	if admin != nil {
 		registerAdminRoutes(mux, admin)
+		registerGrantRequestRoutes(mux, admin)
 	}
 	if d.AuditLog != nil {
 		registerAuditRoutes(mux, d.AuditLog)

@@ -99,9 +99,9 @@ func TestCreateStaffIsAtomic(t *testing.T) {
 		t.Fatalf("a failed creation must leave no user behind, got %v", err)
 	}
 
-	dup := f.createStaff(t, RoleGrant{Role: "FINANCE"})
+	dup := f.createStaff(t, RoleGrant{Role: "MARKETING"})
 	_, err = f.repo.CreateStaff(f.ctx, CreateStaffInput{ActorID: "staff-admin", Email: dup.Email, FullName: "Y", Password: "a-long-enough-password",
-		Grants: []RoleGrant{{Role: "FINANCE"}}, Reason: "dup"})
+		Grants: []RoleGrant{{Role: "MARKETING"}}, Reason: "dup"})
 	if !errors.Is(err, ErrEmailTaken) {
 		t.Fatalf("duplicate err = %v, want ErrEmailTaken", err)
 	}
@@ -116,12 +116,12 @@ func TestSetRolesReplacesGrantsRevokesSessionsAndAudits(t *testing.T) {
 		t.Fatalf("create token: %v", err)
 	}
 
-	updated, err := f.repo.SetRoles(f.ctx, "staff-admin", u.ID, []RoleGrant{{Role: "FINANCE"}, {Role: "WAREHOUSE_MGR", WarehouseID: "WH-HCM-01"}}, "moved teams")
+	updated, err := f.repo.SetRoles(f.ctx, "staff-admin", u.ID, []RoleGrant{{Role: "MARKETING"}, {Role: "WAREHOUSE_STAFF", WarehouseID: "WH-HCM-01"}}, "moved teams")
 	if err != nil {
 		t.Fatalf("set roles: %v", err)
 	}
 	id := updated.Identity()
-	if len(id.Roles) != 2 || id.Roles[0] != "FINANCE" || id.Roles[1] != "WAREHOUSE_MGR" || id.WarehouseScopes[0] != "WH-HCM-01" {
+	if len(id.Roles) != 2 || id.Roles[0] != "MARKETING" || id.Roles[1] != "WAREHOUSE_STAFF" || id.WarehouseScopes[0] != "WH-HCM-01" {
 		t.Fatalf("identity = %+v", id)
 	}
 	if _, _, err := (&refreshFixture{repo: tokens, ctx: f.ctx, now: time.Now()}).rotate(t, "raw-"+u.ID); !errors.Is(err, ErrRefreshReused) {
@@ -131,7 +131,7 @@ func TestSetRolesReplacesGrantsRevokesSessionsAndAudits(t *testing.T) {
 	log := f.auditOf(t, u.ID)
 	last := log[len(log)-1]
 	if last.event != "ADMIN_ROLES_CHANGED" || last.actor != "staff-admin" || last.reason != "moved teams" ||
-		!strings.Contains(last.detail, "SUPPORT_AGENT") || !strings.Contains(last.detail, "FINANCE") {
+		!strings.Contains(last.detail, "SUPPORT_AGENT") || !strings.Contains(last.detail, "MARKETING") {
 		t.Fatalf("audit = %+v", last)
 	}
 }
@@ -150,11 +150,11 @@ func TestSetRolesRefusesSelfGrantAndUnknownTargets(t *testing.T) {
 	if _, err := f.repo.SetRoles(f.ctx, "staff-admin", "no-such-user", []RoleGrant{{Role: "FINANCE"}}, "x"); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("unknown target err = %v, want ErrUserNotFound", err)
 	}
-	u := f.createStaff(t, RoleGrant{Role: "FINANCE"})
+	u := f.createStaff(t, RoleGrant{Role: "MARKETING"})
 	if _, err := f.repo.SetRoles(f.ctx, "staff-admin", u.ID, []RoleGrant{{Role: "NOT_A_ROLE"}}, "x"); !errors.Is(err, ErrUnknownRole) {
 		t.Fatalf("unknown role err = %v, want ErrUnknownRole", err)
 	}
-	if kept, _ := f.repo.users.FindByID(f.ctx, u.ID); !kept.HasRole("FINANCE") {
+	if kept, _ := f.repo.users.FindByID(f.ctx, u.ID); !kept.HasRole("MARKETING") {
 		t.Fatalf("a failed role change must be rolled back, grants = %+v", kept.Grants)
 	}
 }

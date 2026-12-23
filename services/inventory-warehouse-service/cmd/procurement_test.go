@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
@@ -435,7 +436,7 @@ func TestProcurementAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("large stock adjustment threshold requires supply chain or admin", func(t *testing.T) {
+	t.Run("large stock adjustment needs operations and finance", func(t *testing.T) {
 		// Large count discrepancy: diff = -10 (> 5 units)
 		rec := call(t, srv, http.MethodPost, "/api/v1/admin/inventory/stocktakes", `{"warehouseId":"WH-HCM-01"}`, &whStaff)
 		var stkResp struct {
@@ -464,11 +465,21 @@ func TestProcurementAPI(t *testing.T) {
 			t.Errorf("expected 403 for warehouse manager on large discrepancy, got %d", rec.Code)
 		}
 
-		// Supply chain manager approves -> 200 OK
-		scMgr := auth.Identity{UserID: "sc-mgr-01", Roles: []string{"SUPPLY_CHAIN_MGR"}, WarehouseScopes: []string{"ALL"}}
-		rec = call(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/admin/inventory/adjustments/%s/decide", largeAdjID), `{"action":"APPROVE","note":"Approved by supply chain lead"}`, &scMgr)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("supply chain approval failed: %s", rec.Body.String())
+		decide := fmt.Sprintf("/api/v1/admin/inventory/adjustments/%s/decide", largeAdjID)
+		opsMgr := auth.Identity{UserID: "ops-mgr-01", Roles: []string{"OPS_MGR"}}
+		rec = call(t, srv, http.MethodPost, decide, `{"action":"APPROVE"}`, &opsMgr)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"PENDING_APPROVAL"`) ||
+			!strings.Contains(rec.Body.String(), `"firstCheckerRole":"OPS_MGR"`) {
+			t.Fatalf("first approval = %d %s", rec.Code, rec.Body.String())
+		}
+		rec = call(t, srv, http.MethodPost, decide, `{"action":"APPROVE"}`, &opsMgr)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "a different person must give the second approval") {
+			t.Fatalf("same approver twice = %d %s", rec.Code, rec.Body.String())
+		}
+		financeMgr := auth.Identity{UserID: "fin-mgr-01", Roles: []string{"FINANCE_MGR"}}
+		rec = call(t, srv, http.MethodPost, decide, `{"action":"APPROVE"}`, &financeMgr)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"APPROVED"`) {
+			t.Fatalf("second approval = %d %s", rec.Code, rec.Body.String())
 		}
 	})
 
