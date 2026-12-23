@@ -192,6 +192,22 @@ func (f *fakeStore) ChangePassword(_ context.Context, userID, current, next stri
 	return nil
 }
 
+func (f *fakeStore) ReplaceTemporaryPassword(_ context.Context, userID, temporaryHash, next string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok || !u.MustChangePassword || u.PasswordHash != temporaryHash || !u.IsActive || u.DeletedAt != nil {
+		return repository.ErrTemporaryPasswordGone
+	}
+	hash, err := password.Hash(next)
+	if err != nil {
+		return err
+	}
+	u.PasswordHash, u.MustChangePassword = hash, false
+	f.byID[userID] = u
+	return nil
+}
+
 func (f *fakeStore) DeleteAndAnonymize(ctx context.Context, userID, currentPassword string) (repository.AccountDeletionResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

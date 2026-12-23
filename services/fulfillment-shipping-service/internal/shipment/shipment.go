@@ -72,6 +72,7 @@ type Shipment struct {
 	ReturnWindowEndsAt *time.Time `json:"returnWindowEndsAt,omitempty"`
 	FailureReason      string     `json:"failureReason,omitempty"`
 	DeliveryAttempts   int        `json:"deliveryAttempts"`
+	DueAt              time.Time  `json:"dueAt"`
 	CreatedAt          time.Time  `json:"createdAt"`
 	UpdatedAt          time.Time  `json:"updatedAt"`
 }
@@ -100,7 +101,8 @@ func New(orderID, userID, warehouseID string, items []Item, now time.Time) (Ship
 	return Shipment{ShipmentID: ID(orderID), OrderID: orderID, UserID: userID, WarehouseID: warehouseID,
 		ParcelIndex: 1, TotalParcels: 1,
 		PaymentMethod: "PREPAID", CodAmountToCollect: 0,
-		Status: StatusPendingPick, Items: merged, Version: 1, DeliveryAttempts: 1, CreatedAt: now.UTC(), UpdatedAt: now.UTC()}, nil
+		Status: StatusPendingPick, Items: merged, Version: 1, DeliveryAttempts: 1,
+		DueAt: now.UTC().Add(DefaultDeliveryPromise), CreatedAt: now.UTC(), UpdatedAt: now.UTC()}, nil
 }
 
 // NewWithCOD builds a parcel with payment method and COD collection amount specified.
@@ -134,6 +136,15 @@ func NewParcel(orderID, userID, warehouseID, paymentMethod string, codAmount int
 
 // ReturnWindow is how long after delivery a customer may request a return.
 const ReturnWindow = 7 * 24 * time.Hour
+
+const DefaultDeliveryPromise = 3 * 24 * time.Hour
+
+func (s Shipment) DueWithin(promise time.Duration) Shipment {
+	if promise > 0 {
+		s.DueAt = s.CreatedAt.Add(promise)
+	}
+	return s
+}
 
 // DefaultLimit is the page size of List when Filter.Limit is 0; MaxLimit caps it.
 const (

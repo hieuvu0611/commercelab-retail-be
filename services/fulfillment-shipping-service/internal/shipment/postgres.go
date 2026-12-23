@@ -19,7 +19,7 @@ type PostgresStore struct{ pool *pgxpool.Pool }
 
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore { return &PostgresStore{pool: pool} }
 
-const shipmentColumns = `shipment_id, order_id, user_id, warehouse_id, parcel_index, total_parcels, payment_method, cod_amount_to_collect, status, version, handed_over_at, delivered_at, return_window_ends_at, failure_reason, stop_requested_at, stop_confirmed_at, created_at, updated_at, delivery_attempts`
+const shipmentColumns = `shipment_id, order_id, user_id, warehouse_id, parcel_index, total_parcels, payment_method, cod_amount_to_collect, status, version, handed_over_at, delivered_at, return_window_ends_at, failure_reason, stop_requested_at, stop_confirmed_at, created_at, updated_at, delivery_attempts, due_at`
 
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -29,7 +29,7 @@ type querier interface {
 func load(ctx context.Context, q querier, where string, arg string) (Shipment, error) {
 	var s Shipment
 	err := q.QueryRow(ctx, `SELECT `+shipmentColumns+` FROM fulfillment.shipments WHERE `+where+` = $1 ORDER BY parcel_index, shipment_id LIMIT 1`, arg).
-		Scan(&s.ShipmentID, &s.OrderID, &s.UserID, &s.WarehouseID, &s.ParcelIndex, &s.TotalParcels, &s.PaymentMethod, &s.CodAmountToCollect, &s.Status, &s.Version, &s.HandedOverAt, &s.DeliveredAt, &s.ReturnWindowEndsAt, &s.FailureReason, &s.StopRequestedAt, &s.StopConfirmedAt, &s.CreatedAt, &s.UpdatedAt, &s.DeliveryAttempts)
+		Scan(&s.ShipmentID, &s.OrderID, &s.UserID, &s.WarehouseID, &s.ParcelIndex, &s.TotalParcels, &s.PaymentMethod, &s.CodAmountToCollect, &s.Status, &s.Version, &s.HandedOverAt, &s.DeliveredAt, &s.ReturnWindowEndsAt, &s.FailureReason, &s.StopRequestedAt, &s.StopConfirmedAt, &s.CreatedAt, &s.UpdatedAt, &s.DeliveryAttempts, &s.DueAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Shipment{}, ErrNotFound
 	}
@@ -108,9 +108,9 @@ func (p *PostgresStore) Create(ctx context.Context, s Shipment, eventID string, 
 	if pTotal < 1 {
 		pTotal = 1
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO fulfillment.shipments (shipment_id, order_id, user_id, warehouse_id, parcel_index, total_parcels, payment_method, cod_amount_to_collect, status, version, created_at, updated_at, delivery_attempts)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12) ON CONFLICT DO NOTHING`,
-		s.ShipmentID, s.OrderID, s.UserID, s.WarehouseID, pIdx, pTotal, method, s.CodAmountToCollect, s.Status, s.Version, s.CreatedAt, max(s.DeliveryAttempts, 1))
+	tag, err := tx.Exec(ctx, `INSERT INTO fulfillment.shipments (shipment_id, order_id, user_id, warehouse_id, parcel_index, total_parcels, payment_method, cod_amount_to_collect, status, version, created_at, updated_at, delivery_attempts, due_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13) ON CONFLICT DO NOTHING`,
+		s.ShipmentID, s.OrderID, s.UserID, s.WarehouseID, pIdx, pTotal, method, s.CodAmountToCollect, s.Status, s.Version, s.CreatedAt, max(s.DeliveryAttempts, 1), s.DueAt)
 	if err != nil {
 		return Shipment{}, false, dependency.Wrap(err)
 	}

@@ -98,7 +98,7 @@ func (rt *Router) resolveTarget(path string) string {
 		return rt.targets.Catalog
 	case strings.HasPrefix(path, "/api/v1/admin/inventory") || strings.HasPrefix(path, "/api/v1/admin/procurement"):
 		return rt.targets.Inventory
-	case strings.HasPrefix(path, "/api/v1/admin/shipments") || strings.HasPrefix(path, "/api/v1/admin/fulfillment-cases") || (strings.HasPrefix(path, "/api/v1/admin/orders/") && strings.HasSuffix(path, "/shipments")):
+	case strings.HasPrefix(path, "/api/v1/admin/shipments") || (strings.HasPrefix(path, "/api/v1/admin/orders/") && strings.HasSuffix(path, "/shipments")):
 		return rt.targets.Fulfillment
 	case strings.HasPrefix(path, "/api/v1/admin/vouchers") || strings.HasPrefix(path, "/api/v1/admin/promotions") || strings.HasPrefix(path, "/api/v1/admin/orders") || strings.HasPrefix(path, "/api/v1/admin/pos"):
 		return rt.targets.Order

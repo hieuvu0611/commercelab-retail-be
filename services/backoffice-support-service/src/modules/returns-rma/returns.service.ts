@@ -236,12 +236,15 @@ export class ReturnsRmaService implements OnModuleInit {
         items,
         refundableAmountVnd: refundTotal,
         shippingRefundVnd: shippingRefund,
-        refund: {
-          amountVnd: refundTotal,
-          goodsVnd: Math.max(0, refundTotal - shippingRefund),
-          shippingVnd: shippingRefund,
-          status: status === 'REFUNDED' ? 'COMPLETED' : 'PENDING',
-        },
+        refund:
+          status === 'REJECTED'
+            ? null
+            : {
+                amountVnd: refundTotal,
+                goodsVnd: Math.max(0, refundTotal - shippingRefund),
+                shippingVnd: shippingRefund,
+                status: status === 'REFUNDED' ? 'COMPLETED' : 'PENDING',
+              },
         isExchange: Boolean(row.is_exchange),
         ...(row.linked_order_id ? { linkedOrderId: String(row.linked_order_id) } : {}),
         ...(row.customer_note ? { customerNote: String(row.customer_note) } : {}),
@@ -280,10 +283,10 @@ export class ReturnsRmaService implements OnModuleInit {
     ]);
 
     if (orderRes.status === 404 || orderRes.status === 403 || trackingRes.status === 404 || trackingRes.status === 403) {
-      throw new NotFoundException(`Không tìm thấy đơn hàng ${orderId} của tài khoản hiện tại`);
+      throw new NotFoundException(`Order ${orderId} was not found for this account`);
     }
     if (!orderRes.ok || !trackingRes.ok) {
-      throw new ServiceUnavailableException('Không thể xác minh thông tin đơn hàng từ order/fulfillment service');
+      throw new ServiceUnavailableException('The order could not be verified with the order and fulfillment services');
     }
 
     const orderJson = (await orderRes.json()) as {
@@ -415,7 +418,7 @@ export class ReturnsRmaService implements OnModuleInit {
     }
 
     if (!dto.lines || dto.lines.length === 0) {
-      throw new ConflictException('Yêu cầu trả hàng cần ít nhất 1 dòng sản phẩm');
+      throw new ConflictException('A return request needs at least one item');
     }
 
     const requestedBySku = new Map(dto.lines.map((line) => [line.skuId, line.quantity]));
@@ -533,7 +536,7 @@ export class ReturnsRmaService implements OnModuleInit {
         {
           at: nowIso,
           actor: customerId,
-          note: `Khách hàng mở yêu cầu trả hàng (${dto.reason}): ${items.map((i) => `${i.quantity}x ${i.skuId}`).join(', ')}. Dự kiến hoàn: ${goodsRefundVnd.toLocaleString('vi-VN')} đ`,
+          note: `Customer opened a return request (${dto.reason}): ${items.map((i) => `${i.quantity}x ${i.skuId}`).join(', ')}. Estimated refund: ${goodsRefundVnd.toLocaleString('en-US')} VND`,
         },
       ],
     };
@@ -694,7 +697,7 @@ export class ReturnsRmaService implements OnModuleInit {
   getReturn(returnId: string): ReturnCaseRecord {
     const record = this.returnCases.get(returnId);
     if (!record) {
-      throw new NotFoundException(`Không tìm thấy hồ sơ trả hàng ${returnId}`);
+      throw new NotFoundException(`Return ${returnId} was not found`);
     }
     return record;
   }
@@ -732,7 +735,7 @@ export class ReturnsRmaService implements OnModuleInit {
     await this.reload(returnId);
     const current = this.getReturn(returnId);
     if (current.status !== 'REQUESTED') {
-      throw new ConflictException(`Không thể phê duyệt yêu cầu ở trạng thái ${current.status}`);
+      throw new ConflictException(`A return in status ${current.status} cannot be approved`);
     }
 
     const record = structuredClone(current);
@@ -742,7 +745,7 @@ export class ReturnsRmaService implements OnModuleInit {
     record.timeline.push({
       at: nowIso,
       actor,
-      note: 'CSKH đã duyệt yêu cầu trả hàng, chờ khách gửi hàng về kho.',
+      note: 'Support approved the return request; waiting for the customer to send the parcel.',
     });
 
     return this.persistTransition(record, current.status);
@@ -796,7 +799,7 @@ export class ReturnsRmaService implements OnModuleInit {
     const expectedStatus = current.status;
     const record = structuredClone(current);
     if (!['REQUESTED', 'APPROVED'].includes(record.status)) {
-      throw new ConflictException(`Không thể nhận hàng trả ở trạng thái ${record.status}`);
+      throw new ConflictException(`A return in status ${record.status} cannot be received`);
     }
 
     for (const item of record.items) {
@@ -820,7 +823,7 @@ export class ReturnsRmaService implements OnModuleInit {
     record.timeline.push({
       at: nowIso,
       actor,
-      note: `Kho đã tiếp nhận kiện hàng trả. Tồn kho chuyển vào xô Chờ kiểm định (Unsellable +${record.items.map((i) => i.quantity).reduce((a, b) => a + b, 0)}).`,
+      note: `The warehouse received the returned parcel. Stock is waiting for inspection (Unsellable +${record.items.map((i) => i.quantity).reduce((a, b) => a + b, 0)}).`,
     });
 
     return this.persistTransition(record, expectedStatus);
@@ -838,21 +841,21 @@ export class ReturnsRmaService implements OnModuleInit {
     const current = this.getReturn(returnId);
     const record = structuredClone(current);
     if (record.status !== 'RECEIVED') {
-      throw new ConflictException(`Chỉ có thể nhập kết quả QC cho hồ sơ đã nhận hàng (hiện tại: ${record.status})`);
+      throw new ConflictException(`QC results can only be recorded for a received return (current status: ${record.status})`);
     }
 
     if (!Array.isArray(results) || results.length === 0) {
-      throw new BadRequestException('Thiếu kết quả kiểm định QC cho các sản phẩm trả hàng');
+      throw new BadRequestException('QC results for the returned items are missing');
     }
 
     const bySku = new Map<string, { passedQuantity: number; failedQuantity: number }>();
     for (const res of results) {
       if (!res?.skuId || bySku.has(res.skuId)) {
-        throw new BadRequestException(`Dữ liệu QC trùng lặp hoặc thiếu skuId (${res?.skuId || ''})`);
+        throw new BadRequestException(`Duplicate QC data or missing skuId (${res?.skuId || ''})`);
       }
       const item = record.items.find((i) => i.skuId === res.skuId);
       if (!item) {
-        throw new BadRequestException(`SKU ${res.skuId} không thuộc hồ sơ trả hàng ${returnId}`);
+        throw new BadRequestException(`SKU ${res.skuId} is not part of return ${returnId}`);
       }
       const passed = Number(res.passedQuantity);
       const failed = Number(res.failedQuantity);
@@ -864,7 +867,7 @@ export class ReturnsRmaService implements OnModuleInit {
         passed + failed !== item.quantity
       ) {
         throw new BadRequestException(
-          `Số lượng QC không hợp lệ cho ${item.skuId}: đạt (${passed}) + lỗi (${failed}) phải bằng ${item.quantity}`,
+          `Invalid QC quantities for ${item.skuId}: passed (${passed}) + failed (${failed}) must equal ${item.quantity}`,
         );
       }
       bySku.set(res.skuId, { passedQuantity: passed, failedQuantity: failed });
@@ -872,7 +875,7 @@ export class ReturnsRmaService implements OnModuleInit {
 
     for (const item of record.items) {
       if (!bySku.has(item.skuId)) {
-        throw new BadRequestException(`Thiếu kết quả QC cho SKU ${item.skuId}`);
+        throw new BadRequestException(`QC result for SKU ${item.skuId} is missing`);
       }
     }
 
@@ -1016,7 +1019,7 @@ export class ReturnsRmaService implements OnModuleInit {
     next.decidedAt = next.updatedAt;
     next.refundableAmountVnd = amountVnd;
     next.shippingRefundVnd = shippingVnd;
-    next.refund = { amountVnd, goodsVnd, shippingVnd, status: 'PENDING' };
+    next.refund = units === 0 ? null : { amountVnd, goodsVnd, shippingVnd, status: 'PENDING' };
     if (units === 0) next.rejectionNote = note || 'No units accepted after inspection';
     return next;
   }
@@ -1041,7 +1044,7 @@ export class ReturnsRmaService implements OnModuleInit {
     await this.reload(returnId);
     const current = this.getReturn(returnId);
     if (['REFUNDED', 'REJECTED'].includes(current.status)) {
-      throw new ConflictException(`Hồ sơ đã kết thúc ở trạng thái ${current.status}`);
+      throw new ConflictException(`The return is already closed with status ${current.status}`);
     }
     if (current.status === 'REFUND_PENDING') {
       throw new ConflictException('A refund is being paid for this return, so it can no longer be rejected');
@@ -1054,12 +1057,13 @@ export class ReturnsRmaService implements OnModuleInit {
     const record = structuredClone(current);
     const nowIso = new Date().toISOString();
     record.status = 'REJECTED';
+    record.refund = null;
     record.rejectionNote = note;
     record.updatedAt = nowIso;
     record.timeline.push({
       at: nowIso,
       actor,
-      note: `Từ chối yêu cầu: ${note}. Đã giải phóng hạn mức trả hàng I07.`,
+      note: `Request rejected: ${note}. The I07 return ceiling was released.`,
     });
     return this.persistTransition(record, current.status);
   }
@@ -1084,12 +1088,12 @@ export class ReturnsRmaService implements OnModuleInit {
     const record = this.getReturn(returnId);
     if (record.refund?.status === 'COMPLETED' || record.status === 'REFUNDED') {
       await this.executeRefundApproval(returnId, record.refundableAmountVnd);
-      throw new ConflictException('Hồ sơ trả hàng này đã được hoàn tiền');
+      throw new ConflictException('This return has already been refunded');
     }
 
     if (!['QC_PASSED', 'QC_FAILED', 'REFUND_PENDING'].includes(record.status)) {
       throw new ConflictException(
-        `Chỉ có thể hoàn tiền sau khi hoàn tất QC đạt chuẩn (trạng thái hiện tại: ${record.status})`,
+        `A refund can only be paid after QC has passed (current status: ${record.status})`,
       );
     }
     this.assertNotExchanged(record);
@@ -1101,7 +1105,7 @@ export class ReturnsRmaService implements OnModuleInit {
     const shippingVnd = record.shippingRefundVnd;
     const goodsVnd = amountVnd - shippingVnd;
     if (amountVnd <= 0) {
-      throw new ConflictException('Số tiền hoàn hợp lệ sau QC phải lớn hơn 0');
+      throw new ConflictException('The refundable amount after QC must be greater than 0');
     }
 
     // Ngưỡng phê duyệt hoàn tiền (P05/P10):
@@ -1110,9 +1114,9 @@ export class ReturnsRmaService implements OnModuleInit {
       const approval = await this.makerChecker.findUsableApproval('RETURN_REFUND', record.returnId, amountVnd);
       if (!approval) {
         throw new ForbiddenException(
-          `Hoàn tiền ${amountVnd.toLocaleString(
-            'vi-VN',
-          )} đ (> 500.000đ) cần được phê duyệt Maker-Checker bởi Quản lý trước khi chi trả`,
+          `A refund of ${amountVnd.toLocaleString(
+            'en-US',
+          )} VND (above 500,000 VND) needs Maker-Checker approval from a manager before it is paid`,
         );
       }
     }
@@ -1147,7 +1151,7 @@ export class ReturnsRmaService implements OnModuleInit {
       claimed,
       'REFUNDED',
       actor,
-      `Hoàn tất chi trả hoàn tiền ${amountVnd.toLocaleString('vi-VN')} đ cho khách hàng (I03/SC08).`,
+      `Refund of ${amountVnd.toLocaleString('en-US')} VND paid to the customer (I03/SC08).`,
     );
     refunded.refund = { amountVnd, goodsVnd, shippingVnd, status: 'COMPLETED' };
     const saved = await this.persistTransition(refunded, 'REFUND_PENDING');
@@ -1194,9 +1198,9 @@ export class ReturnsRmaService implements OnModuleInit {
       makerUserId,
       reason:
         reason ||
-        `Yêu cầu duyệt chi hoàn tiền ${record.refundableAmountVnd.toLocaleString(
-          'vi-VN',
-        )} đ cho hồ sơ trả hàng ${returnId}`,
+        `Approval requested for a refund of ${record.refundableAmountVnd.toLocaleString(
+          'en-US',
+        )} VND for return ${returnId}`,
     });
   }
 

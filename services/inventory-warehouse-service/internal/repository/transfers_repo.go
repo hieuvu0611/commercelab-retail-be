@@ -121,7 +121,7 @@ func (r *InventoryRepository) GetTransfer(ctx context.Context, transferID string
 	return &t, dependency.Wrap(rows.Err())
 }
 
-func (r *InventoryRepository) ListTransfers(ctx context.Context, warehouses []string) ([]domain.WarehouseTransfer, error) {
+func (r *InventoryRepository) ListTransfers(ctx context.Context, warehouses []string, limit, offset int) ([]domain.WarehouseTransfer, int, error) {
 	if r.pool == nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -133,40 +133,53 @@ func (r *InventoryRepository) ListTransfers(ctx context.Context, warehouses []st
 				out = append(out, cp)
 			}
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
-		return out, nil
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+				return out[i].TransferID > out[j].TransferID
+			}
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		})
+		start := min(offset, len(out))
+		return out[start : start+min(limit, len(out)-start)], len(out), nil
+	}
+	var total int
+	if err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM inventory.warehouse_transfers
+		WHERE ($1::text[] IS NULL OR from_warehouse_id = ANY($1) OR to_warehouse_id = ANY($1))
+	`, warehouses).Scan(&total); err != nil {
+		return nil, 0, dependency.Wrap(err)
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT transfer_id FROM inventory.warehouse_transfers
 		WHERE ($1::text[] IS NULL OR from_warehouse_id = ANY($1) OR to_warehouse_id = ANY($1))
-		ORDER BY created_at DESC LIMIT 100
-	`, warehouses)
+		ORDER BY created_at DESC, transfer_id DESC LIMIT $2 OFFSET $3
+	`, warehouses, limit, offset)
 	if err != nil {
-		return nil, dependency.Wrap(err)
+		return nil, 0, dependency.Wrap(err)
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return nil, dependency.Wrap(err)
+			return nil, 0, dependency.Wrap(err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return nil, dependency.Wrap(err)
+		return nil, 0, dependency.Wrap(err)
 	}
 	rows.Close()
 	out := make([]domain.WarehouseTransfer, 0, len(ids))
 	for _, id := range ids {
 		t, err := r.GetTransfer(ctx, id)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, *t)
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // DispatchTransfer deducts source OnHand and moves stock to destination InTransit (SC09).

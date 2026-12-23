@@ -13,7 +13,7 @@ export interface ManagementMetricsResponse {
     netCollectionVnd: number;
     availableInventoryUnits: number;
     reservedInventoryUnits: number;
-    onTimeDeliveryRate: number;
+    onTimeDeliveryRate: number | null;
   };
   caseAging: {
     totalOpenCases: number;
@@ -28,6 +28,12 @@ export interface ManagementMetricsResponse {
     asOf: string;
     policyNotice: string;
   };
+}
+
+interface ShipmentDelivery {
+  status: string;
+  dueAt: string;
+  deliveredAt?: string;
 }
 
 @Injectable()
@@ -101,6 +107,21 @@ export class ManagementMetricsService {
     return out;
   }
 
+  private onTimeRate(shipments: ShipmentDelivery[], since: Date | null, now: Date): number | null {
+    const due = shipments.filter((shipment) => {
+      const dueAt = new Date(shipment.dueAt);
+      return shipment.status !== 'STOPPED_FOR_CANCEL' && dueAt <= now && (!since || dueAt >= since);
+    });
+    if (due.length === 0) return null;
+    const onTime = due.filter(
+      (shipment) =>
+        shipment.status === 'DELIVERED' &&
+        shipment.deliveredAt !== undefined &&
+        new Date(shipment.deliveredAt) <= new Date(shipment.dueAt),
+    ).length;
+    return Math.round((onTime / due.length) * 1000) / 10;
+  }
+
   async getMetrics(period: string = 'TODAY'): Promise<ManagementMetricsResponse> {
     const now = new Date();
     const since = this.periodStart(period, now);
@@ -111,7 +132,7 @@ export class ManagementMetricsService {
     let totalRefunded = 0;
     let availableUnits = 0;
     let reservedUnits = 0;
-    let onTimeDeliveryRate = 100;
+    let onTimeDeliveryRate: number | null = null;
 
     const orderUrl = process.env.ORDER_SERVICE_URL?.trim().replace(/\/$/, '');
     const paymentUrl = process.env.PAYMENT_SERVICE_URL?.trim().replace(/\/$/, '');
@@ -165,15 +186,7 @@ export class ManagementMetricsService {
         reservedUnits += Number(st.reservedQty ?? st.reserved ?? 0);
       }
 
-      if (shipments.length > 0) {
-        const terminal = shipments.filter((s) =>
-          ['DELIVERED', 'DELIVERY_FAILED', 'RETURN_TO_SENDER'].includes(s.status) &&
-          (!since || new Date(s.updatedAt) >= since),
-        );
-        const delivered = terminal.filter((s) => s.status === 'DELIVERED').length;
-        onTimeDeliveryRate =
-          terminal.length > 0 ? Math.round((delivered / terminal.length) * 1000) / 10 : 100;
-      }
+      onTimeDeliveryRate = this.onTimeRate(shipments as ShipmentDelivery[], since, now);
     } else if (this.db || process.env.DATABASE_URL_SUPPORT?.trim()) {
       // Cross-schema SQL queries from backoffice into orders/payments are disallowed (docs/04 §4.1); fail explicitly.
       this.logger.warn(

@@ -175,6 +175,9 @@ func (r *SettlementRepository) ListSettlementBatches(ctx context.Context, limit,
 			list = append(list, *b)
 		}
 		sort.Slice(list, func(i, j int) bool {
+			if list[i].ImportedAt.Equal(list[j].ImportedAt) {
+				return list[i].BatchID > list[j].BatchID
+			}
 			return list[i].ImportedAt.After(list[j].ImportedAt)
 		})
 
@@ -197,7 +200,7 @@ func (r *SettlementRepository) ListSettlementBatches(ctx context.Context, limit,
 	rows, err := r.pool.Query(ctx, `
 		SELECT batch_id, filename, s3_key, file_hash, total_rows, total_gross_vnd, total_fee_vnd, total_net_vnd, status, imported_by, imported_at, created_at, source
 		FROM settlement_batches
-		ORDER BY imported_at DESC
+		ORDER BY imported_at DESC, batch_id DESC
 		LIMIT $1 OFFSET $2
 	`, limit, offset)
 	if err != nil {

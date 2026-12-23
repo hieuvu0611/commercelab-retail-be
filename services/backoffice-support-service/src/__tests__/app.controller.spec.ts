@@ -43,6 +43,37 @@ describe('AppController security & policy enforcement (BE-T2, BE-T3, BE-T4)', ()
       .rejects.toThrow(BadRequestException);
   });
 
+  it('returns the same return for the same Idempotency-Key of the same customer only', async () => {
+    returnsService.seedCeiling({
+      orderId: 'O-KEY',
+      skuId: 'SKU-KEY',
+      warehouseId: 'WH-HCM-01',
+      deliveredQty: 3,
+      allocatedUnitPaidVnd: 100_000,
+      shippingFeeVnd: 0,
+      deliveredAt: new Date().toISOString(),
+    });
+    const body = { orderId: 'O-KEY', reason: 'CHANGED_MIND', lines: [{ skuId: 'SKU-KEY', quantity: 1 }] };
+    const lan = { user: { userId: 'user-lan', roles: ['CUSTOMER'] } };
+
+    const first = await controller.createReturn(lan, { ...body, rmaId: 'RET-CHOSEN-BY-CALLER' }, 'key-1');
+    const retried = await controller.createReturn(lan, body, 'key-1');
+    const viaOrderRoute = await controller.createOrderReturn(lan, 'O-KEY', body, 'key-1');
+    const other = await controller.createReturn({ user: { userId: 'user-mai', roles: ['CUSTOMER'] } }, body, 'key-1');
+    const internal = await controller.createReturn(
+      { user: { userId: 'system:internal', isInternal: true } },
+      { ...body, rmaId: 'RET-INTERNAL' },
+      'key-1',
+    );
+
+    expect(first.data.returnId).toMatch(/^RET-[0-9a-f]{24}$/);
+    expect(retried.data.returnId).toBe(first.data.returnId);
+    expect(viaOrderRoute.data.returnId).toBe(first.data.returnId);
+    expect(other.data.returnId).not.toBe(first.data.returnId);
+    expect(internal.data.returnId).toBe('RET-INTERNAL');
+    expect(returnsService.listReturns({ orderId: 'O-KEY' })).toHaveLength(3);
+  });
+
   it('blocks cross-customer IDOR on GET /api/v1/returns/:returnId and GET /api/v1/orders/:orderId/returns', async () => {
     const rma = await returnsService.openRmaRequest(
       {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
@@ -110,20 +109,9 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 
 	// GET /api/v1/admin/ledger/settlements/batches - List settlement batches
 	mux.Handle("GET /api/v1/admin/ledger/settlements/batches", financeAuth(func(w http.ResponseWriter, r *http.Request) {
-		limit := 50
-		offset := 0
-		if l := r.URL.Query().Get("limit"); l != "" {
-			if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
-				limit = parsed
-			}
-		}
-		if o := r.URL.Query().Get("offset"); o != "" {
-			if parsed, err := strconv.Atoi(o); err == nil && parsed >= 0 {
-				offset = parsed
-			}
-		}
+		page := readPageRequest(r)
 
-		batches, total, err := settleRepo.ListSettlementBatches(r.Context(), limit, offset)
+		batches, total, err := settleRepo.ListSettlementBatches(r.Context(), page.limit, page.offset)
 		if err != nil {
 			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list batches", nil)
 			return
@@ -132,9 +120,9 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 		response.JSON(w, http.StatusOK, "Settlement batches retrieved", map[string]any{
 			"batches": batches,
 			"total":   total,
-			"limit":   limit,
-			"offset":  offset,
-		}, nil)
+			"limit":   page.limit,
+			"offset":  page.offset,
+		}, page.metadata(total))
 	}))
 
 	// GET /api/v1/admin/ledger/settlements/batches/{id} - Get single batch

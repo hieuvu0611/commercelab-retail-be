@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
@@ -12,6 +13,22 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/repository"
 )
+
+const (
+	maxTransferPageSize = 100
+	maxTransferPage     = 1_000_000
+)
+
+func transferPage(r *http.Request) (page, limit int) {
+	page, limit = 1, maxTransferPageSize
+	if requested, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && requested > 0 {
+		limit = min(requested, maxTransferPageSize)
+	}
+	if requested, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && requested > 0 {
+		page = min(requested, maxTransferPage)
+	}
+	return page, limit
+}
 
 func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryRepository) {
 	staff := func(h http.HandlerFunc) http.Handler {
@@ -59,7 +76,8 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 			auth.ForbiddenWarehouse(w, r)
 			return
 		}
-		list, err := repo.ListTransfers(r.Context(), warehouses)
+		page, limit := transferPage(r)
+		list, total, err := repo.ListTransfers(r.Context(), warehouses, limit, (page-1)*limit)
 		if dependency.IsUnavailable(err) {
 			dependency.WriteUnavailable(w, r, err)
 			return
@@ -68,7 +86,9 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Warehouse transfers retrieved", list, nil)
+		response.JSON(w, http.StatusOK, "Warehouse transfers retrieved", list, &response.Metadata{
+			Total: int64(total), Page: page, PageCount: (total + limit - 1) / limit, Limit: limit,
+		})
 	}))
 
 	mux.Handle("GET /api/v1/admin/inventory/transfers/{transferId}", staff(func(w http.ResponseWriter, r *http.Request) {

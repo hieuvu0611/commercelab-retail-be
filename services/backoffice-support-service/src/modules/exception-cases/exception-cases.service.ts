@@ -44,6 +44,15 @@ export interface ExceptionCaseDoc {
   isActionOverdue?: boolean;
 }
 
+const EVIDENCE_PROTOCOLS = ['http:', 'https:'];
+
+function assertEvidenceLink(value: string | undefined): void {
+  if (!value) return;
+  if (!URL.canParse(value) || !EVIDENCE_PROTOCOLS.includes(new URL(value).protocol)) {
+    throw new BadRequestException('evidenceUrl must be an http or https link');
+  }
+}
+
 function withOverdueFlags(item: ExceptionCaseDoc): ExceptionCaseDoc {
   const now = Date.now();
   return {
@@ -150,6 +159,7 @@ export class ExceptionCasesService {
     if (!data.referenceId || !data.category || !data.summary) {
       throw new BadRequestException('referenceId, category, and summary are required');
     }
+    assertEvidenceLink(data.evidenceUrl);
 
     const now = new Date();
     const caseId = data.caseId || `CASE-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -247,6 +257,7 @@ export class ExceptionCasesService {
     caseId: string,
     entry: { actor: string; action: string; evidenceUrl?: string; note?: string },
   ): Promise<ExceptionCaseDoc> {
+    assertEvidenceLink(entry.evidenceUrl);
     const found = await this.getCase(caseId);
     const item = { ...found, timeline: [...found.timeline] };
     const nowIso = new Date().toISOString();

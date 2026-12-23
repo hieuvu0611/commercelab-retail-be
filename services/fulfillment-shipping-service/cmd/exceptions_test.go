@@ -8,17 +8,13 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/services/fulfillment-shipping-service/internal/shipment"
 )
 
-var coordinator = auth.Identity{UserID: "coord-1", Roles: []string{"DELIVERY_COORD"}}
-
-type caseRow struct {
-	CaseID     string `json:"caseId"`
-	Type       string `json:"type"`
-	Status     string `json:"status"`
-	ShipmentID string `json:"shipmentId"`
-	SkuID      string `json:"skuId"`
-	Quantity   int64  `json:"quantity"`
-	SkuBlocked bool   `json:"skuBlocked"`
-	Reason     string `json:"reason"`
+func storedCases(t *testing.T, e *env, caseType string) []shipment.Case {
+	t.Helper()
+	list, _, err := e.store.ListCases(context.Background(), shipment.CaseFilter{Status: shipment.CaseOpen, Type: caseType, Warehouses: hcmStaff.WarehouseScopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
 }
 
 func TestAPickShortageBlocksTheSkuOpensACaseAndNeverReportsDispatch(t *testing.T) {
@@ -46,7 +42,7 @@ func TestAPickShortageBlocksTheSkuOpensACaseAndNeverReportsDispatch(t *testing.T
 			t.Fatalf("dispatch was reported: %s", typ)
 		}
 	}
-	cases := decode[[]caseRow](t, e.call(t, "GET", "/api/v1/admin/fulfillment-cases?status=OPEN", "", &hcmStaff))
+	cases := storedCases(t, e, "")
 	if len(cases) != 1 || cases[0].Type != "PICK_SHORTAGE" || !cases[0].SkuBlocked || cases[0].SkuID != "SKU-A" || cases[0].Quantity != 1 || cases[0].Reason != "shelf empty" {
 		t.Fatalf("cases = %+v", cases)
 	}
@@ -80,26 +76,17 @@ func TestShortageRequestsAreValidatedAndScoped(t *testing.T) {
 	}
 }
 
-func TestACaseListIsScopedAndOpenToDeliveryCoordinators(t *testing.T) {
+func TestOpenCasesAreScopedToTheWarehouse(t *testing.T) {
 	e := webhookEnv(t)
 	e.call(t, "POST", "/api/v1/admin/shipments/SHP-O-1/report-shortage", `{"skuId":"SKU-A","quantity":1,"reason":"r"}`, &hcmStaff)
 	e.call(t, "POST", "/api/v1/admin/shipments/SHP-O-2/report-shortage", `{"skuId":"SKU-B","quantity":1,"reason":"r"}`, &hnStaff)
-	if got := decode[[]caseRow](t, e.call(t, "GET", "/api/v1/admin/fulfillment-cases", "", &hcmStaff)); len(got) != 1 || got[0].ShipmentID != "SHP-O-1" {
+	if got := storedCases(t, e, ""); len(got) != 1 || got[0].ShipmentID != "SHP-O-1" {
 		t.Fatalf("hcm cases = %+v", got)
 	}
-	if got := decode[[]caseRow](t, e.call(t, "GET", "/api/v1/admin/fulfillment-cases", "", &allManager)); len(got) != 2 {
-		t.Fatalf("manager cases = %+v", got)
-	}
-	if got := decode[[]caseRow](t, e.call(t, "GET", "/api/v1/admin/fulfillment-cases?type=PICK_SHORTAGE", "", &coordinator)); len(got) != 2 {
-		t.Fatalf("coordinator cases = %+v", got)
-	}
-	for _, c := range []struct {
-		id   *auth.Identity
-		q    string
-		want int
-	}{{nil, "", 401}, {&customerOne, "", 403}, {&allManager, "?type=NOPE", 400}, {&allManager, "?status=NOPE", 400}} {
-		if rec := e.call(t, "GET", "/api/v1/admin/fulfillment-cases"+c.q, "", c.id); rec.Code != c.want {
-			t.Errorf("%v %s: %d", c.id, c.q, rec.Code)
+	for _, caseType := range []string{"", shipment.CasePickShortage} {
+		all, _, err := e.store.ListCases(context.Background(), shipment.CaseFilter{Type: caseType, AllWarehouses: true})
+		if err != nil || len(all) != 2 {
+			t.Fatalf("all %q cases = %+v, %v", caseType, all, err)
 		}
 	}
 }
@@ -108,7 +95,7 @@ func TestAFailedDeliveryOpensACaseAndTriggersNothingElse(t *testing.T) {
 	e := webhookEnv(t)
 	dispatched(t, e)
 	e.carrier(t, `{"eventId":"c-1","shipmentId":"SHP-O-1","type":"DELIVERY_FAILED","reason":"customer not reachable"}`, "sign")
-	cases := decode[[]caseRow](t, e.call(t, "GET", "/api/v1/admin/fulfillment-cases", "", &hcmStaff))
+	cases := storedCases(t, e, "")
 	if len(cases) != 1 || cases[0].Type != "DELIVERY_FAILED" || cases[0].Reason != "customer not reachable" || cases[0].SkuBlocked {
 		t.Fatalf("cases = %+v", cases)
 	}
@@ -132,7 +119,7 @@ func TestAPartialDeliveryDoesNotCompleteTheOrderOrStartTheWindow(t *testing.T) {
 	if s.Status != shipment.StatusPartiallyDelivered || s.Items[0].DeliveredQuantity != 2 || s.Items[1].DeliveredQuantity != 0 || s.ReturnWindowEndsAt != nil {
 		t.Fatalf("shipment = %+v", s)
 	}
-	cases := decode[[]caseRow](t, e.call(t, "GET", "/api/v1/admin/fulfillment-cases?type=PARTIAL_DELIVERY", "", &hcmStaff))
+	cases := storedCases(t, e, shipment.CasePartialDelivery)
 	if len(cases) != 1 || cases[0].Quantity != 1 {
 		t.Fatalf("cases = %+v", cases)
 	}

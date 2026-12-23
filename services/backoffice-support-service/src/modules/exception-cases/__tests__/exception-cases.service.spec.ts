@@ -109,4 +109,27 @@ describe('ExceptionCasesService (Section 17 - Exception Cases)', () => {
     await expect(service.getCase('CASE-NON-EXISTENT')).rejects.toThrow(NotFoundException);
     await expect(service.assignCase('CASE-NON-EXISTENT', 'user', 'lead')).rejects.toThrow(NotFoundException);
   });
+
+  it.each(['javascript:alert(1)', 'data:text/html,x', 'ftp://host/file', 'not a link'])(
+    'refuses the evidence link %s on create and on a note, and adds nothing',
+    async (evidenceUrl) => {
+      const before = (await service.getCase('CASE-SC09-001')).timeline.length;
+
+      await expect(
+        service.createCase({ caseId: 'CASE-BAD', referenceId: 'R', category: 'PICK_SHORTFALL', summary: 's', evidenceUrl }),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.appendTimeline('CASE-SC09-001', { actor: 'lead', action: 'note', evidenceUrl }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(service.getCase('CASE-BAD')).rejects.toThrow(NotFoundException);
+      expect((await service.getCase('CASE-SC09-001')).timeline).toHaveLength(before);
+    },
+  );
+
+  it('still resolves with plain text as evidence', async () => {
+    const resolved = await service.resolveCase('CASE-SC11-001', 'lead', 'signed paper report 14');
+
+    expect(resolved.status).toBe('RESOLVED_WITH_EVIDENCE');
+  });
 });

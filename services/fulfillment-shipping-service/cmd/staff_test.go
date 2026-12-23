@@ -271,3 +271,30 @@ func TestMixedRoleScopedWarehouseStaffCannotBypassOtherWarehouse(t *testing.T) {
 		t.Fatalf("mixed OPS_MGR+WAREHOUSE_STAFF@HCM deliver on HN = %d, want 403", rec.Code)
 	}
 }
+
+func TestParcelPagesShowTheDueDate(t *testing.T) {
+	e := newEnv(t)
+
+	view := decode[struct {
+		CreatedAt time.Time `json:"createdAt"`
+		DueAt     time.Time `json:"dueAt"`
+	}](t, e.call(t, "GET", "/api/v1/admin/shipments/SHP-O-1", "", &hcmStaff))
+
+	if !view.DueAt.Equal(view.CreatedAt.Add(72 * time.Hour)) {
+		t.Fatalf("created %v, due %v", view.CreatedAt, view.DueAt)
+	}
+}
+
+func TestDeliveryPromiseSetting(t *testing.T) {
+	for setting, want := range map[string]time.Duration{"": 72 * time.Hour, "1": 24 * time.Hour, "5": 120 * time.Hour} {
+		got, err := parseDeliveryPromise(setting)
+		if err != nil || got != want {
+			t.Fatalf("%q = %v, %v; want %v", setting, got, err, want)
+		}
+	}
+	for _, bad := range []string{"0", "-1", "three", "1.5", "400"} {
+		if _, err := parseDeliveryPromise(bad); err == nil {
+			t.Fatalf("%q was accepted", bad)
+		}
+	}
+}

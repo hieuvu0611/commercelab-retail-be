@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	ErrReservationNotFound = errors.New("không tìm thấy phiên giữ tồn kho của đơn hàng")
+	ErrReservationNotFound = errors.New("no stock reservation found for the order")
 	ErrWarehouseRequired   = errors.New("warehouseId is required to reserve stock")
 )
 

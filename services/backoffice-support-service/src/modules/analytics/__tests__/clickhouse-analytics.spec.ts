@@ -94,6 +94,8 @@ describe('ClickhouseAnalyticsService (SC12 OLAP)', () => {
     expect(chCalls.filter((c) => c.includes('INTERVAL 30 DAY'))).toHaveLength(3);
     await svc.getOlapDashboard('7D');
     expect(chCalls.filter((c) => c.includes('INTERVAL 7 DAY'))).toHaveLength(3);
+    expect((await svc.getOlapDashboard('90D')).metadata.period).toBe('90D');
+    expect(chCalls.filter((c) => c.includes('INTERVAL 90 DAY'))).toHaveLength(3);
     expect(dash.kpis.grossGmvVnd).toBe(1110000);
     expect(dash.byWarehouse[0].warehouseId).toBe('WH-HCM-01');
     expect(dash.metadata.source).toBe('ClickHouse OLAP');

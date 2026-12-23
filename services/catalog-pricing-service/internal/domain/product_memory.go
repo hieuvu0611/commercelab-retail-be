@@ -253,3 +253,15 @@ func (m *MemoryProductStore) PublishedBySlug(_ context.Context, slug string) (Pr
 }
 
 var _ StorefrontStore = (*MemoryProductStore)(nil)
+
+func (m *MemoryProductStore) CountSKUs(_ context.Context, productIDs []string) (map[string]int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := map[string]int{}
+	for _, sku := range m.skus {
+		if slices.Contains(productIDs, sku.ProductID) {
+			counts[sku.ProductID]++
+		}
+	}
+	return counts, nil
+}

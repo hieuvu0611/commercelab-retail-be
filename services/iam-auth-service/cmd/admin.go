@@ -24,6 +24,7 @@ type AdminStore interface {
 	ResetMFA(ctx context.Context, actorID, targetID, reason string) error
 	ListGrantRequests(ctx context.Context, status string) ([]repository.GrantRequest, error)
 	DecideGrantRequest(ctx context.Context, actorID, requestID string, approve bool, note string) (repository.GrantRequest, error)
+	ResetStaffPassword(ctx context.Context, actorID, targetID, newPassword, reason string, reactivate bool) (repository.User, error)
 }
 
 const (
@@ -88,6 +89,14 @@ func writeAdminError(w http.ResponseWriter, r *http.Request, err error) {
 		response.Error(w, r, http.StatusForbidden, "CANNOT_MODIFY_OWN_ACCESS", "Administrators cannot change their own access", nil)
 	case errors.Is(err, repository.ErrUserNotFound):
 		response.Error(w, r, http.StatusNotFound, "USER_NOT_FOUND", "The user does not exist", nil)
+	case errors.Is(err, repository.ErrNotStaffAccount):
+		response.Error(w, r, http.StatusConflict, "NOT_STAFF_ACCOUNT", "Only staff accounts can be changed this way", nil)
+	case errors.Is(err, repository.ErrAccountDeleted):
+		response.Error(w, r, http.StatusConflict, "ACCOUNT_DELETED", "The account has been deleted", nil)
+	case errors.Is(err, repository.ErrAccountInactive):
+		response.Error(w, r, http.StatusConflict, "ACCOUNT_INACTIVE", "The account is deactivated. Reactivate it instead", nil)
+	case errors.Is(err, repository.ErrAccountActive):
+		response.Error(w, r, http.StatusConflict, "ACCOUNT_ALREADY_ACTIVE", "The account is already active", nil)
 	case errors.Is(err, repository.ErrEmailTaken):
 		response.Error(w, r, http.StatusConflict, "EMAIL_ALREADY_REGISTERED", "An account with this email already exists", nil)
 	case errors.Is(err, repository.ErrNoApprover):
@@ -213,6 +222,42 @@ func registerAdminRoutes(mux *http.ServeMux, admin AdminStore) {
 		}
 		response.JSON(w, http.StatusOK, "Verification reset", map[string]bool{"reset": true}, nil)
 	}))
+
+	setPassword := func(reactivate bool, done string) http.Handler {
+		return adminOnly(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Password string `json:"password"`
+				Reason   string `json:"reason"`
+			}
+			if !request.DecodeJSON(w, r, &req) {
+				return
+			}
+			fieldErrors := map[string][]string{}
+			if problems := validatePassword(req.Password, ""); len(problems) != 0 {
+				fieldErrors["password"] = problems
+			}
+			if problems := validateReason(req.Reason); len(problems) != 0 {
+				fieldErrors["reason"] = problems
+			}
+			if len(fieldErrors) != 0 {
+				response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Request validation failed", fieldErrors)
+				return
+			}
+			u, err := admin.ResetStaffPassword(r.Context(), actorID(r), r.PathValue("id"), req.Password, strings.TrimSpace(req.Reason), reactivate)
+			var pending *repository.PendingApprovalError
+			if errors.As(err, &pending) {
+				response.JSON(w, http.StatusAccepted, "Waiting for approval", map[string]string{"pendingRequestId": pending.RequestID}, nil)
+				return
+			}
+			if err != nil {
+				writeAdminError(w, r, err)
+				return
+			}
+			response.JSON(w, http.StatusOK, done, toAdminUser(u), nil)
+		})
+	}
+	mux.Handle("POST /api/v1/admin/users/{id}/password-reset", setPassword(false, "Password reset"))
+	mux.Handle("POST /api/v1/admin/users/{id}/reactivate", setPassword(true, "Account reactivated"))
 
 	mux.Handle("PUT /api/v1/admin/users/{id}/roles", adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

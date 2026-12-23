@@ -137,7 +137,7 @@ func ensureSplitParcels(r *http.Request, d Deps, orderID, userID, method string,
 		if err != nil {
 			return errBadStopDetails
 		}
-		pending = append(pending, s)
+		pending = append(pending, s.DueWithin(d.DeliveryPromise))
 	}
 	if pending[0].ShipmentID == pending[1].ShipmentID || pending[0].WarehouseID == pending[1].WarehouseID {
 		return errBadStopDetails
@@ -337,6 +337,7 @@ func createStopped(r *http.Request, d Deps, orderID, userID, warehouseID string,
 	if err != nil {
 		return shipment.Shipment{}, errBadStopDetails
 	}
+	s = s.DueWithin(d.DeliveryPromise)
 	s.Status = shipment.StatusStoppedForCancel
 	stored, created, err := d.Shipments.Create(r.Context(), s, "stop-"+orderID, stoppedEvent(d, s))
 	if err == nil && created {

@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
@@ -34,6 +37,19 @@ const minWebhookSecretBytes = 32
 // consumerGroup is the consumer group of this service on the order topic.
 const consumerGroup = "fulfillment-shipping-service"
 
+const maxDeliveryPromiseDays = 365
+
+func parseDeliveryPromise(setting string) (time.Duration, error) {
+	if setting == "" {
+		return shipment.DefaultDeliveryPromise, nil
+	}
+	days, err := strconv.Atoi(setting)
+	if err != nil || days < 1 || days > maxDeliveryPromiseDays {
+		return 0, fmt.Errorf("DELIVERY_PROMISE_DAYS must be a whole number of days from 1 to %d", maxDeliveryPromiseDays)
+	}
+	return time.Duration(days) * 24 * time.Hour, nil
+}
+
 // StockHandover takes an order's stock out of its warehouse (implemented by inventory.Client). ReleaseCommitted
 // gives it back instead, when the parcel is stopped for a cancellation; the two exclude each other (SC06).
 type StockHandover interface {
@@ -49,7 +65,8 @@ type Deps struct {
 	// Timeline records and reads shipment histories (optional: nil means no history).
 	Timeline timeline.Recorder
 	// WebhookSecret signs carrier webhook bodies (HMAC-SHA256, hex, X-Signature); empty rejects every notice.
-	WebhookSecret string
+	WebhookSecret   string
+	DeliveryPromise time.Duration
 	// Now is the clock (default: UTC wall clock).
 	Now func() time.Time
 }
@@ -90,7 +107,8 @@ func main() {
 	auth.LoadSecrets(secrets)
 	internalauth.LoadToken(secrets)
 	webhookSecret := secrets.Secret("CARRIER_WEBHOOK_SECRET", minWebhookSecretBytes)
-	if err := secrets.Err(); err != nil {
+	deliveryPromise, promiseErr := parseDeliveryPromise(secrets.Optional("DELIVERY_PROMISE_DAYS", ""))
+	if err := errors.Join(secrets.Err(), promiseErr); err != nil {
 		log.Fatalf("[fulfillment-shipping-service] %v", err)
 	}
 
@@ -130,7 +148,7 @@ func main() {
 		timelines = mongoTimelines
 	}
 
-	in := &intake.Intake{Store: store, Now: func() time.Time { return time.Now().UTC() }, Timeline: timelines}
+	in := &intake.Intake{Store: store, Now: func() time.Time { return time.Now().UTC() }, Timeline: timelines, Promise: deliveryPromise}
 	brokers := config.EnvOrDefault("REDPANDA_BROKERS", "localhost:19092")
 	go func() {
 		err := eventconsumer.Run(ctx, eventconsumer.Config{Brokers: brokers, Group: consumerGroup, Topic: outbox.TopicFor("Order")}, in.Handle)
@@ -140,7 +158,9 @@ func main() {
 	}()
 
 	log.Printf("[fulfillment-shipping-service] listening on :%s (schema: fulfillment, brokers: %s)", port, brokers)
-	if err := httpserver.ListenAndServe(":"+port, NewServer(Deps{Shipments: store, Stock: stock, Timeline: timelines, WebhookSecret: webhookSecret})); err != nil {
+	if err := httpserver.ListenAndServe(":"+port, NewServer(Deps{
+		Shipments: store, Stock: stock, Timeline: timelines, WebhookSecret: webhookSecret, DeliveryPromise: deliveryPromise,
+	})); err != nil {
 		log.Fatal(err)
 	}
 }

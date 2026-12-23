@@ -322,9 +322,11 @@ export class ClickhouseAnalyticsService {
       TODAY: "toStartOfDay(now('UTC'))",
       '7D': "now('UTC') - INTERVAL 7 DAY",
       '30D': "now('UTC') - INTERVAL 30 DAY",
+      '90D': "now('UTC') - INTERVAL 90 DAY",
     };
     const normalized = period.toUpperCase();
-    const selected = normalized === 'TODAY' || normalized === '7D' ? normalized : '30D';
+    const selected =
+      normalized === 'TODAY' || normalized === '7D' || normalized === '90D' ? normalized : '30D';
     const timeFilter = `WHERE created_at >= ${periodStart[selected]}`;
 
     const orderAggRows = await this.queryJsonRows(`

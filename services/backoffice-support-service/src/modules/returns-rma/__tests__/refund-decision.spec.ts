@@ -97,6 +97,7 @@ describe('refund decision', () => {
       status: 'REJECTED',
       rejectionNote: 'Damaged by use',
       refundableAmountVnd: 0,
+      refund: null,
     });
     await expect(inspected(service, 'R-2', 'O-ZERO', 2)).resolves.toBe('R-2');
   });

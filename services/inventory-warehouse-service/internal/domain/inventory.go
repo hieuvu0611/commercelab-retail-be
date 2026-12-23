@@ -12,8 +12,8 @@ import (
 const DefaultWarehouseID = "WH-HCM-01"
 
 var (
-	ErrInsufficientStock       = errors.New("không đủ tồn kho khả dụng cho toàn bộ đơn (P03)")
-	ErrInvalidReservationState = errors.New("trạng thái giữ hàng không hợp lệ")
+	ErrInsufficientStock       = errors.New("not enough available stock for the whole order (P03)")
+	ErrInvalidReservationState = errors.New("invalid reservation state")
 	ErrStockHandedOver         = errors.New("the reserved stock was already handed over")
 	ErrInvalidLines            = errors.New("reservation lines are invalid: at least one line with a SKU and a positive quantity is required")
 )

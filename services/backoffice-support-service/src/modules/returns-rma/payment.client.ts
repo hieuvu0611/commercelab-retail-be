@@ -163,7 +163,7 @@ export class PaymentClient {
       if (res.status === 409 || res.status === 400) {
         throw new ConflictException(
           json.message ||
-            `Vượt trần hoàn tiền cho phép (I03, SC08) cho đơn ${orderId}`,
+            `Refund ceiling exceeded for order ${orderId} (I03, SC08)`,
         );
       }
       if (!res.ok) {
@@ -177,7 +177,7 @@ export class PaymentClient {
     const summary = this.paymentSummaries.get(orderId);
     if (!summary) {
       throw new ConflictException(
-        `Không tìm thấy bản ghi thực thu thanh toán cho đơn ${orderId}`,
+        `No captured payment record found for order ${orderId}`,
       );
     }
 
@@ -185,9 +185,9 @@ export class PaymentClient {
       summary.capturedAmount - summary.refundedAmount - summary.refundPending;
     if (amountVnd <= 0 || amountVnd > remaining) {
       throw new ConflictException(
-        `Vượt trần hoàn tiền cho phép (I03, SC08): Yêu cầu hoàn ${amountVnd.toLocaleString(
-          'vi-VN',
-        )} đ vượt hạn mức còn lại (${remaining.toLocaleString('vi-VN')} đ)`,
+        `Refund ceiling exceeded (I03, SC08): the requested ${amountVnd.toLocaleString(
+          'en-US',
+        )} VND is more than the remaining ${remaining.toLocaleString('en-US')} VND`,
       );
     }
 
@@ -222,7 +222,7 @@ export class PaymentClient {
       if (res.status === 409 || res.status === 400) {
         throw new ConflictException(
           json.message ||
-            `Không thể hoàn tất chi trả tiền hoàn cho đơn ${orderId}`,
+            `The refund payout for order ${orderId} could not be completed`,
         );
       }
       if (!res.ok) {
@@ -235,7 +235,7 @@ export class PaymentClient {
 
     const summary = this.paymentSummaries.get(orderId);
     if (!summary || summary.refundPending < amountVnd) {
-      throw new ConflictException('Không tìm thấy hạn mức hoàn tiền đang giữ chờ chi trả');
+      throw new ConflictException('No reserved refund amount is waiting to be paid');
     }
 
     summary.refundPending -= amountVnd;

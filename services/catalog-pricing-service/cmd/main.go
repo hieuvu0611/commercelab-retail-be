@@ -79,12 +79,12 @@ func NewServerWithDeps(repo *repository.CatalogPricingRepository, pgConnected, m
 	if deps.Images == nil {
 		deps.Images = domain.NewImageService(deps.Products, nil)
 	}
-	registerProductAdminRoutes(mux, deps.Products, deps.Images)
-	registerStorefrontRoutes(mux, deps.Storefront, deps.Images)
-	registerSearchAdminRoutes(mux, storefrontReads, repo, deps.SearchClient)
 	if deps.Prices == nil {
 		deps.Prices = domain.NewPriceService(deps.Products, repo)
 	}
+	registerProductAdminRoutes(mux, deps.Products, deps.Images, deps.Prices)
+	registerStorefrontRoutes(mux, deps.Storefront, deps.Images)
+	registerSearchAdminRoutes(mux, storefrontReads, repo, deps.SearchClient)
 	registerPriceRoutes(mux, deps.Prices)
 	if deps.Carts == nil {
 		deps.Carts = cart.NewMemoryStore()
@@ -94,7 +94,7 @@ func NewServerWithDeps(repo *repository.CatalogPricingRepository, pgConnected, m
 	}
 	registerInternalSKUPriceRoute(mux, deps.Pricer)
 	cartSvc := cart.NewService(deps.Carts, deps.Pricer)
-	registerCartRoutes(mux, cartSvc)
+	registerCartRoutes(mux, cartSvc.WithDescriber(cartDescriber{products: deps.Products, images: deps.Images}))
 
 	mux.Handle("GET /metrics", telemetry.DefaultRegistry().Handler())
 
