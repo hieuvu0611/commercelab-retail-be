@@ -691,6 +691,18 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: DATABASE_URL_IAM
+            - name: BOOTSTRAP_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: BOOTSTRAP_ADMIN_EMAIL
+                  optional: true
+            - name: BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: BOOTSTRAP_ADMIN_PASSWORD
+                  optional: true
             - name: JWT_ACCESS_SECRET
               valueFrom:
                 secretKeyRef:

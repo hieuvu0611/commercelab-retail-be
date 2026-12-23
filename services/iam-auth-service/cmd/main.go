@@ -672,10 +672,14 @@ func main() {
 	defer func() { _ = redisClient.Close() }()
 
 	repo := repository.NewUserRepository(pool)
+	adminRepo := repository.NewAdminRepository(repo)
+	if err := runAdminBootstrap(ctx, adminRepo); err != nil {
+		log.Fatalf("[iam-auth-service] %v", err)
+	}
 	handler := NewServerFromDeps(Deps{
 		Users:       repo,
 		Tokens:      repository.NewRefreshRepository(repo),
-		Admin:       repository.NewAdminRepository(repo),
+		Admin:       adminRepo,
 		Addresses:   repository.NewAddressRepository(pool),
 		Limiter:     ratelimit.NewRedis(redisClient, ratelimit.MaxFailures, ratelimit.Window),
 		Audit:       audit.NewPostgres(pool),

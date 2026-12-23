@@ -398,6 +398,8 @@ services:
       REDPANDA_BROKERS: redpanda:9092
       IAM_AUTH_PORT: 8087
       DATABASE_URL_IAM: postgres://iam_svc_user:iam_secret@postgres:5432/commerce_lab?sslmode=disable&search_path=iam
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       MIGRATE_ON_START: "true"
     depends_on:
       <<: *infra-healthy
