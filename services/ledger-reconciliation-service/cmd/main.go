@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -21,7 +20,6 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/s3"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/telemetry"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/consumer"
-	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/migrations"
 )
@@ -51,29 +49,6 @@ func NewServer(
 			"s3Bucket":       bucket,
 			"pgConnected":    pgConnected,
 		}, nil)
-	})
-
-	// B07, SC11: Đối soát sao kê cổng thanh toán (legacy test endpoint)
-	mux.HandleFunc("POST /api/v1/reconciliations/evaluate", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			OrderID             string `json:"orderId"`
-			VerifiedCapturedVND int64  `json:"verifiedCapturedVnd"`
-			ActualPayoutVND     int64  `json:"actualPayoutVnd"`
-			StatementFileKey    string `json:"statementFileKey"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "Dữ liệu đối soát không hợp lệ", nil)
-			return
-		}
-		if req.StatementFileKey == "" {
-			req.StatementFileKey = "settlements/2026-10-26-gateway.csv"
-		}
-		s3URL := req.StatementFileKey
-		if s3Client != nil {
-			s3URL = s3Client.ObjectURL(req.StatementFileKey)
-		}
-		result := domain.EvaluateSettlement(req.OrderID, req.VerifiedCapturedVND, 1, req.ActualPayoutVND, s3URL)
-		response.JSON(w, http.StatusOK, "Đối soát giao dịch hoàn tất (SC11)", result, nil)
 	})
 
 	// Register P10 Ledger, Settlement & Case APIs

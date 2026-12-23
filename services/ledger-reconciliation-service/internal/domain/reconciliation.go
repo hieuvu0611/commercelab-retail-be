@@ -108,38 +108,3 @@ func EvaluateSettlementLine(line SettlementLine, feePct int64) MatchResult {
 		Message:           msg,
 	}
 }
-
-// ReconciliationResult is kept for backward compatibility with previous helper tests
-type ReconciliationResult struct {
-	OrderID             string `json:"orderId"`
-	VerifiedCapturedVND int64  `json:"verifiedCapturedVnd"`
-	PartnerFeeVND       int64  `json:"partnerFeeVnd"`
-	ExpectedPayoutVND   int64  `json:"expectedPayoutVnd"`
-	ActualPayoutVND     int64  `json:"actualPayoutVnd"`
-	DiscrepancyVND      int64  `json:"discrepancyVnd"`
-	Status              string `json:"status"`
-	S3StatementKey      string `json:"s3StatementKey"`
-}
-
-func EvaluateSettlement(orderID string, verifiedCapturedVND int64, feePct int64, actualPayoutVND int64, s3Key string) ReconciliationResult {
-	if feePct <= 0 {
-		feePct = 1
-	}
-	fee := (verifiedCapturedVND * feePct) / 100
-	expected := verifiedCapturedVND - fee
-	diff := expected - actualPayoutVND
-	status := "MATCHED"
-	if diff != 0 {
-		status = "DISCREPANCY_OPEN"
-	}
-	return ReconciliationResult{
-		OrderID:             orderID,
-		VerifiedCapturedVND: verifiedCapturedVND,
-		PartnerFeeVND:       fee,
-		ExpectedPayoutVND:   expected,
-		ActualPayoutVND:     actualPayoutVND,
-		DiscrepancyVND:      diff,
-		Status:              status,
-		S3StatementKey:      s3Key,
-	}
-}
