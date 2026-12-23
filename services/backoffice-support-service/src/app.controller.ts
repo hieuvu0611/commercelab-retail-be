@@ -11,7 +11,8 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { ApprovalCandidate, MakerCheckerPolicyService } from './common/guards/maker-checker.guard';
+import { MakerCheckerPolicyService } from './common/guards/maker-checker.guard';
+import { returnIdFor } from './modules/returns-rma/return-id';
 import { ReturnsRmaService } from './modules/returns-rma/returns.service';
 import { ExceptionCasesService, CaseCategory } from './modules/exception-cases/exception-cases.service';
 import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-case.client';
@@ -90,10 +91,15 @@ export class AppController {
 
   @Post('/api/v1/returns')
   @UseGuards(JwtAuthGuard)
-  async createReturn(@Req() req: any, @Body() body: CreateReturnRequestDto) {
+  async createReturn(
+    @Req() req: any,
+    @Body() body: CreateReturnRequestDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
     const customerId = req.user?.userId || 'cust-default';
     const authHeader = req.headers?.authorization as string | undefined;
-    const result = await this.returnsService.openRmaRequest(body, customerId, authHeader);
+    const rmaId = returnIdFor(req.user, customerId, body.rmaId, idempotencyKey);
+    const result = await this.returnsService.openRmaRequest({ ...body, rmaId }, customerId, authHeader);
     return new ApiResult(result, 'Return request created successfully');
   }
 
@@ -139,10 +145,12 @@ export class AppController {
     @Req() req: any,
     @Param('orderId') orderId: string,
     @Body() body: CreateOrderReturnRequestDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     const customerId = req.user?.userId || 'cust-default';
     const authHeader = req.headers?.authorization as string | undefined;
-    const result = await this.returnsService.openRmaRequest({ ...body, orderId }, customerId, authHeader);
+    const rmaId = returnIdFor(req.user, customerId, body.rmaId, idempotencyKey);
+    const result = await this.returnsService.openRmaRequest({ ...body, orderId, rmaId }, customerId, authHeader);
     return new ApiResult(result, 'Return request created successfully');
   }
 
@@ -573,19 +581,5 @@ export class AppController {
     const authHeader = req.headers?.authorization;
     const data = await this.clickhouseAnalytics.syncFromSources(authHeader);
     return new ApiResult(data, 'ClickHouse OLAP snapshot synchronized successfully');
-  }
-
-  @Post('/api/v1/backoffice/approvals/validate')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('SUPPORT_LEAD', 'WAREHOUSE_MGR', 'ADMIN')
-  validateApproval(@Body() body: ApprovalCandidate) {
-    this.makerChecker.validateApproval(body);
-    return new ApiResult(
-      {
-        approved: true,
-        ...body,
-      },
-      'Approval is valid',
-    );
   }
 }

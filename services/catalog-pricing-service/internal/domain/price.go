@@ -136,6 +136,24 @@ func (s *PriceService) GetPrice(ctx context.Context, skuID string) (PriceView, e
 	return view, nil
 }
 
+func (s *PriceService) PricesInForce(ctx context.Context, skuIDs []string) (map[string]int64, error) {
+	now := s.now()
+	prices := map[string]int64{}
+	for _, skuID := range skuIDs {
+		history, err := s.prices.SkuPriceHistory(ctx, skuID)
+		if err != nil {
+			return nil, err
+		}
+		for _, period := range history {
+			if period.activeAt(now) {
+				prices[skuID] = period.UnitPriceVND
+				break
+			}
+		}
+	}
+	return prices, nil
+}
+
 // PriceRow is the current price of one SKU in the price list; UnitPriceVND is nil when no price is in effect.
 type PriceRow struct {
 	SkuID         string            `json:"skuId"`

@@ -25,6 +25,7 @@ type fakeAdmin struct {
 	users     []repository.User
 	requests  []repository.GrantRequest
 	decisions []string
+	resets    []string
 
 	pendingRequestID string
 }
@@ -81,6 +82,20 @@ func (f *fakeAdmin) DecideGrantRequest(_ context.Context, actorID, requestID str
 	}
 	f.decisions = append(f.decisions, fmt.Sprintf("%s:%s:%t:%s", actorID, requestID, approve, note))
 	return repository.GrantRequest{ID: requestID, Status: "APPROVED"}, nil
+}
+
+func (f *fakeAdmin) ResetStaffPassword(_ context.Context, actorID, targetID, newPassword, reason string, reactivate bool) (repository.User, error) {
+	if actorID == targetID {
+		return repository.User{}, repository.ErrSelfModification
+	}
+	if f.err != nil {
+		return repository.User{}, f.err
+	}
+	if err := f.pending(); err != nil {
+		return repository.User{}, err
+	}
+	f.resets = append(f.resets, fmt.Sprintf("%s->%s:%s:%s:%t", actorID, targetID, newPassword, reason, reactivate))
+	return repository.User{ID: targetID, IsActive: true, Grants: []repository.RoleGrant{{Role: "MARKETING"}}}, nil
 }
 
 func adminServer(t *testing.T, admin AdminStore) http.Handler {
@@ -322,4 +337,89 @@ func (f *fakeAdmin) ResetMFA(_ context.Context, actorID, targetID, _ string) err
 		return repository.ErrSelfModification
 	}
 	return f.err
+}
+
+const validReset = `{"password":"a-temporary-password","reason":"locked out"}`
+
+var passwordActions = []struct {
+	path       string
+	reactivate bool
+}{
+	{"password-reset", false},
+	{"reactivate", true},
+}
+
+func TestAdminResetsAndReactivatesAStaffAccount(t *testing.T) {
+	authtest.Configure(t)
+	for _, action := range passwordActions {
+		t.Run(action.path, func(t *testing.T) {
+			fake := &fakeAdmin{}
+			srv := adminServer(t, fake)
+			path := "/api/v1/admin/users/usr-7/" + action.path
+
+			if rec := authedRequest(t, srv, http.MethodPost, path, "", validReset); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("anonymous: %d; want 401", rec.Code)
+			}
+			if rec := authedRequest(t, srv, http.MethodPost, path, bearerOf(t, financeIdentity), validReset); rec.Code != http.StatusForbidden {
+				t.Fatalf("finance staff: %d; want 403", rec.Code)
+			}
+			own := authedRequest(t, srv, http.MethodPost, "/api/v1/admin/users/staff-admin/"+action.path, bearerOf(t, adminIdentity), validReset)
+			if own.Code != http.StatusForbidden || !strings.Contains(own.Body.String(), "CANNOT_MODIFY_OWN_ACCESS") {
+				t.Fatalf("own account: %d %s", own.Code, own.Body.String())
+			}
+			for field, body := range map[string]string{
+				"password": `{"password":"short","reason":"locked out"}`,
+				"reason":   `{"password":"a-temporary-password","reason":"x"}`,
+			} {
+				rec := authedRequest(t, srv, http.MethodPost, path, bearerOf(t, adminIdentity), body)
+				if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"`+field+`"`) {
+					t.Fatalf("%s: %d %s; want 422", field, rec.Code, rec.Body.String())
+				}
+			}
+			if len(fake.resets) != 0 {
+				t.Fatalf("a rejected call reached the store: %v", fake.resets)
+			}
+
+			rec := authedRequest(t, srv, http.MethodPost, path, bearerOf(t, adminIdentity), validReset)
+			want := fmt.Sprintf("staff-admin->usr-7:a-temporary-password:locked out:%t", action.reactivate)
+			if rec.Code != http.StatusOK || len(fake.resets) != 1 || fake.resets[0] != want {
+				t.Fatalf("%d %s calls=%v", rec.Code, rec.Body.String(), fake.resets)
+			}
+			if strings.Contains(rec.Body.String(), "a-temporary-password") {
+				t.Fatalf("the response echoes the password: %s", rec.Body.String())
+			}
+
+			waiting := adminServer(t, &fakeAdmin{pendingRequestID: "rgr-1"})
+			rec = authedRequest(t, waiting, http.MethodPost, path, bearerOf(t, adminIdentity), validReset)
+			if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"pendingRequestId":"rgr-1"`) {
+				t.Fatalf("sensitive target: %d %s; want 202", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestAdminPasswordActionErrors(t *testing.T) {
+	authtest.Configure(t)
+	token := bearerOf(t, adminIdentity)
+	tests := []struct {
+		err  error
+		want int
+		code string
+	}{
+		{repository.ErrUserNotFound, http.StatusNotFound, "USER_NOT_FOUND"},
+		{repository.ErrNotStaffAccount, http.StatusConflict, "NOT_STAFF_ACCOUNT"},
+		{repository.ErrAccountDeleted, http.StatusConflict, "ACCOUNT_DELETED"},
+		{repository.ErrAccountInactive, http.StatusConflict, "ACCOUNT_INACTIVE"},
+		{repository.ErrAccountActive, http.StatusConflict, "ACCOUNT_ALREADY_ACTIVE"},
+		{repository.ErrNoApprover, http.StatusConflict, "NO_APPROVER_AVAILABLE"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.code, func(t *testing.T) {
+			srv := adminServer(t, &fakeAdmin{err: tc.err})
+			rec := authedRequest(t, srv, http.MethodPost, "/api/v1/admin/users/usr-7/password-reset", token, validReset)
+			if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.code) {
+				t.Fatalf("%d %s; want %d %s", rec.Code, rec.Body.String(), tc.want, tc.code)
+			}
+		})
+	}
 }

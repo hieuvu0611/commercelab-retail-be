@@ -54,6 +54,7 @@ type UserStore interface {
 	UpdateProfile(ctx context.Context, userID string, update repository.ProfileUpdate) (repository.User, error)
 	ChangePassword(ctx context.Context, userID, current, next string) error
 	DeleteAndAnonymize(ctx context.Context, userID, currentPassword string) (repository.AccountDeletionResult, error)
+	ReplaceTemporaryPassword(ctx context.Context, userID, temporaryHash, newPassword string) error
 }
 
 // issueSession starts a new refresh-token family for u, signs an access token and returns the profile
@@ -272,6 +273,11 @@ func NewServerFromDeps(d Deps) http.Handler {
 			response.Error(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", err.Error(), nil)
 			return
 		}
+		if u.MustChangePassword {
+			challengePasswordChange(w, r, u)
+			resetFailures(r, limiterKey)
+			return
+		}
 		if d.MFA.challenge(w, r, u) {
 			resetFailures(r, limiterKey)
 			return
@@ -361,6 +367,11 @@ func NewServerFromDeps(d Deps) http.Handler {
 		if err != nil || !u.IsActive || u.DeletedAt != nil {
 			_ = tokens.RevokeFamilyOf(r.Context(), repository.HashToken(req.RefreshToken))
 			response.Error(w, r, http.StatusUnauthorized, "USER_INACTIVE", "The account does not exist or is disabled", nil)
+			return
+		}
+		if u.MustChangePassword {
+			_ = tokens.RevokeFamilyOf(r.Context(), repository.HashToken(req.RefreshToken))
+			response.Error(w, r, http.StatusUnauthorized, "PASSWORD_CHANGE_REQUIRED", "Sign in again to choose a new password", nil)
 			return
 		}
 		if d.MFA != nil && d.MFA.Required && isStaff(u) {
@@ -668,6 +679,7 @@ func NewServerFromDeps(d Deps) http.Handler {
 		}, nil)
 	})))
 
+	registerInitialPasswordRoute(mux, repo)
 	if d.MFA != nil {
 		mfaHandlers{mfa: d.MFA, users: repo, tokens: tokens, limiter: d.Limiter, record: record}.register(mux)
 	}

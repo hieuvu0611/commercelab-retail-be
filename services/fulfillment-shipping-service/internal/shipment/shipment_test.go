@@ -39,3 +39,19 @@ func TestNewMergesRepeatedSkusAndRejectsBadInput(t *testing.T) {
 		}
 	}
 }
+
+func TestAParcelIsDueAfterThePromise(t *testing.T) {
+	s, err := NewParcel("O-DUE", "u", "WH-1", "PREPAID", 0, 1, 1, []Item{{SkuID: "A", Quantity: 1}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.DueAt.Equal(s.CreatedAt.Add(72 * time.Hour)) {
+		t.Fatalf("default due = %v", s.DueAt)
+	}
+	if got := s.DueWithin(24 * time.Hour).DueAt; !got.Equal(s.CreatedAt.Add(24 * time.Hour)) {
+		t.Fatalf("custom due = %v", got)
+	}
+	if got := s.DueWithin(0).DueAt; !got.Equal(s.DueAt) {
+		t.Fatalf("no configured promise keeps the default, got %v", got)
+	}
+}

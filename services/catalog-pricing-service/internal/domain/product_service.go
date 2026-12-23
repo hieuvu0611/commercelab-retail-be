@@ -55,6 +55,7 @@ type ProductStore interface {
 	// otherwise the stored draft version must equal expectedVersion.
 	SaveDraft(ctx context.Context, d ProductRevision, expectedVersion int64) error
 	ListSKUs(ctx context.Context, productID string) ([]SKU, error)
+	CountSKUs(ctx context.Context, productIDs []string) (map[string]int, error)
 	GetSKU(ctx context.Context, skuID string) (SKU, error)
 	// InsertSKU returns ErrSKUCodeTaken when the code exists.
 	InsertSKU(ctx context.Context, s SKU) error
@@ -228,6 +229,10 @@ func (s *ProductService) ListProducts(ctx context.Context, f ProductFilter) ([]P
 		return nil, 0, &ValidationError{Fields: map[string][]string{"status": {"unknown status"}}}
 	}
 	return s.store.ListProducts(ctx, f)
+}
+
+func (s *ProductService) SKUCounts(ctx context.Context, productIDs []string) (map[string]int, error) {
+	return s.store.CountSKUs(ctx, productIDs)
 }
 
 func (s *ProductService) applyPatch(ctx context.Context, base Product, patch ProductPatch, actor string) (Product, error) {

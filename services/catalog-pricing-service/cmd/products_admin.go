@@ -20,10 +20,26 @@ import (
 type productAdminAPI struct {
 	svc    *domain.ProductService
 	images *domain.ImageService
+	prices *domain.PriceService
 }
 
-func registerProductAdminRoutes(mux *http.ServeMux, svc *domain.ProductService, images *domain.ImageService) {
-	api := &productAdminAPI{svc: svc, images: images}
+type pricedSKU struct {
+	domain.SKU
+	UnitPriceVND *int64 `json:"unitPriceVnd"`
+}
+
+type pricedProductView struct {
+	domain.ProductView
+	SKUs []pricedSKU `json:"skus"`
+}
+
+type productSummary struct {
+	domain.Product
+	SKUCount int `json:"skuCount"`
+}
+
+func registerProductAdminRoutes(mux *http.ServeMux, svc *domain.ProductService, images *domain.ImageService, prices *domain.PriceService) {
+	api := &productAdminAPI{svc: svc, images: images, prices: prices}
 	staff := func(h http.HandlerFunc) http.Handler {
 		return auth.RequireAuth(auth.RequireRole(RoleProductStaff)(h))
 	}
@@ -77,9 +93,25 @@ func expectedVersion(w http.ResponseWriter, r *http.Request, bodyVersion *int64)
 
 // writeView answers with the product view; image URLs are signed per response.
 func (a *productAdminAPI) writeView(w http.ResponseWriter, r *http.Request, status int, message string, v domain.ProductView) {
+	ids := make([]string, len(v.SKUs))
+	for i, sku := range v.SKUs {
+		ids[i] = sku.SkuID
+	}
+	prices, err := a.prices.PricesInForce(r.Context(), ids)
+	if err != nil {
+		writeProductError(w, r, err)
+		return
+	}
+	skus := make([]pricedSKU, len(v.SKUs))
+	for i, sku := range v.SKUs {
+		skus[i] = pricedSKU{SKU: sku}
+		if amount, ok := prices[sku.SkuID]; ok {
+			skus[i].UnitPriceVND = &amount
+		}
+	}
 	v.Images = a.images.WithURLs(r.Context(), v.Images)
 	w.Header().Set("ETag", `"`+strconv.FormatInt(v.Version, 10)+`"`)
-	response.JSON(w, status, message, v, nil)
+	response.JSON(w, status, message, pricedProductView{ProductView: v, SKUs: skus}, nil)
 }
 
 func (a *productAdminAPI) create(w http.ResponseWriter, r *http.Request) {
@@ -140,11 +172,24 @@ func (a *productAdminAPI) list(w http.ResponseWriter, r *http.Request) {
 		writeProductError(w, r, err)
 		return
 	}
+	ids := make([]string, len(products))
+	for i, p := range products {
+		ids[i] = p.ID
+	}
+	counts, err := a.svc.SKUCounts(r.Context(), ids)
+	if err != nil {
+		writeProductError(w, r, err)
+		return
+	}
+	summaries := make([]productSummary, len(products))
+	for i, p := range products {
+		summaries[i] = productSummary{Product: p, SKUCount: counts[p.ID]}
+	}
 	// The service caps the limit; report the effective one.
 	if limit > 100 {
 		limit = 100
 	}
-	response.JSON(w, http.StatusOK, "Products", products, &response.Metadata{
+	response.JSON(w, http.StatusOK, "Products", summaries, &response.Metadata{
 		Total: total, Page: page, Limit: limit, PageCount: int(math.Ceil(float64(total) / float64(limit))),
 	})
 }

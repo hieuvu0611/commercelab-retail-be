@@ -73,35 +73,52 @@ describe('ManagementMetricsService (P11-T05, SC12)', () => {
     }
   });
 
-  it('filters terminal shipments by their update time for the selected period', async () => {
-    const environment = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      ORDER_SERVICE_URL: 'http://orders',
-      PAYMENT_SERVICE_URL: 'http://payments',
-      FULFILLMENT_SERVICE_URL: 'http://fulfillment',
-      INVENTORY_SERVICE_URL: '',
-      INTERNAL_SERVICE_TOKEN: 'test-token',
-    });
-    const upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-      const address = new URL(String(url));
-      const data = {
-        orders: [],
-        payments: { grossCollectedVnd: 690_000, totalRefundedVnd: 270_000 },
-        fulfillment: [
-          { status: 'DELIVERED', updatedAt: new Date().toISOString() },
-          { status: 'RETURN_TO_SENDER', updatedAt: '2000-01-01T00:00:00.000Z' },
-          { status: 'IN_TRANSIT', updatedAt: new Date().toISOString() },
-        ],
-      }[address.hostname];
-      return new Response(JSON.stringify({ data }));
-    });
-    try {
-      expect((await service.getMetrics('7D')).overview.onTimeDeliveryRate).toBe(100);
-      expect((await service.getMetrics('ALL')).overview.onTimeDeliveryRate).toBe(50);
-    } finally {
-      upstream.mockRestore();
-      environment.restore();
+  describe('on-time delivery rate', () => {
+    const day = 24 * 3600 * 1000;
+    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+
+    async function rateOf(shipments: unknown[], period: string): Promise<number | null> {
+      const environment = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        ORDER_SERVICE_URL: 'http://orders',
+        PAYMENT_SERVICE_URL: 'http://payments',
+        FULFILLMENT_SERVICE_URL: 'http://fulfillment',
+        INVENTORY_SERVICE_URL: '',
+        INTERNAL_SERVICE_TOKEN: 'test-token',
+      });
+      const upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const address = new URL(String(url));
+        const data = {
+          orders: [],
+          payments: { grossCollectedVnd: 690_000, totalRefundedVnd: 270_000 },
+          fulfillment: shipments,
+        }[address.hostname];
+        return new Response(JSON.stringify({ data }));
+      });
+      try {
+        return (await service.getMetrics(period)).overview.onTimeDeliveryRate;
+      } finally {
+        upstream.mockRestore();
+        environment.restore();
+      }
     }
+
+    it('counts parcels delivered by their due date against all parcels due in the period', async () => {
+      const onTime = { status: 'DELIVERED', dueAt: at(-2 * day), deliveredAt: at(-3 * day) };
+      const late = { status: 'DELIVERED', dueAt: at(-2 * day), deliveredAt: at(-day) };
+      const undelivered = { status: 'IN_TRANSIT', dueAt: at(-day) };
+      const notYetDue = { status: 'DELIVERED', dueAt: at(day), deliveredAt: at(-day) };
+      const stopped = { status: 'STOPPED_FOR_CANCEL', dueAt: at(-day) };
+      const longAgo = { status: 'IN_TRANSIT', dueAt: at(-60 * day) };
+
+      expect(await rateOf([onTime, late, undelivered, notYetDue, stopped, longAgo], '7D')).toBe(33.3);
+      expect(await rateOf([onTime, late, undelivered, notYetDue, stopped, longAgo], 'ALL')).toBe(25);
+    });
+
+    it('has no figure when no parcel is due', async () => {
+      expect(await rateOf([{ status: 'PENDING_PICK', dueAt: at(day) }], '7D')).toBeNull();
+      expect(await rateOf([], 'ALL')).toBeNull();
+    });
   });
 
   it('rejects missing service URLs with 503 instead of querying orders/payments schemas directly', async () => {

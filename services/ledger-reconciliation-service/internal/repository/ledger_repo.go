@@ -335,6 +335,9 @@ func (r *LedgerRepository) ListJournalEntries(ctx context.Context, referenceID s
 		}
 
 		sort.Slice(filtered, func(i, j int) bool {
+			if filtered[i].PostedAt.Equal(filtered[j].PostedAt) {
+				return filtered[i].EntryID > filtered[j].EntryID
+			}
 			return filtered[i].PostedAt.After(filtered[j].PostedAt)
 		})
 
@@ -359,7 +362,7 @@ func (r *LedgerRepository) ListJournalEntries(ctx context.Context, referenceID s
 		SELECT entry_id, event_type, reference_id, description, posted_at, created_by, created_at
 		FROM journal_entries
 		WHERE ($1 = '' OR reference_id = $1)
-		ORDER BY posted_at DESC
+		ORDER BY posted_at DESC, entry_id DESC
 		LIMIT $2 OFFSET $3
 	`
 	rows, err := r.pool.Query(ctx, query, referenceID, limit, offset)

@@ -8,7 +8,7 @@ import {
 import { DatabaseService } from '../../database/database.service';
 import { redactObject, redactText } from '../../common/privacy/pii-redactor';
 
-export type AuditSource = 'IAM' | 'APPROVAL' | 'RETURNS';
+export type AuditSource = 'IAM' | 'APPROVAL' | 'RETURNS' | 'CASES';
 
 export interface AuditLogEntry {
   id: string;
@@ -83,7 +83,7 @@ interface SupportSource {
   tieBreaker: string;
 }
 
-const SUPPORT_SOURCES: Record<'APPROVAL' | 'RETURNS', SupportSource> = {
+const SUPPORT_SOURCES: Record<Exclude<AuditSource, 'IAM'>, SupportSource> = {
   APPROVAL: {
     columns: `approval_id AS id, 'APPROVAL_' || status AS event,
       COALESCE(checker_user_id, maker_user_id) AS actor_user_id, reference_id AS target_id,
@@ -102,6 +102,16 @@ const SUPPORT_SOURCES: Record<'APPROVAL' | 'RETURNS', SupportSource> = {
     event: `'RETURN_' || status`,
     at: 'created_at',
     tieBreaker: 'rma_timeline.id',
+  },
+  CASES: {
+    columns: `c.case_id || '-' || t.position AS id, 'CASE_UPDATE' AS event, t.entry->>'actor' AS actor_user_id,
+      c.case_id AS target_id, COALESCE(t.entry->>'action', '') AS reason, (t.entry->>'at')::timestamptz AS at`,
+    from: `support.exception_cases c
+      CROSS JOIN LATERAL jsonb_array_elements(c.timeline_json) WITH ORDINALITY AS t(entry, position)`,
+    actor: `t.entry->>'actor'`,
+    event: `'CASE_UPDATE'`,
+    at: `(t.entry->>'at')::timestamptz`,
+    tieBreaker: 'c.case_id DESC, t.position',
   },
 };
 
@@ -156,8 +166,8 @@ export class AuditLogsService {
 
   async listAuditLogs(query: AuditLogQuery, authorization: string | undefined): Promise<AuditLogPage> {
     const source = query.source || 'IAM';
-    if (source !== 'IAM' && source !== 'APPROVAL' && source !== 'RETURNS') {
-      throw new BadRequestException('source must be IAM, APPROVAL or RETURNS');
+    if (source !== 'IAM' && source !== 'APPROVAL' && source !== 'RETURNS' && source !== 'CASES') {
+      throw new BadRequestException('source must be IAM, APPROVAL, RETURNS or CASES');
     }
     const filter = parseFilter(query);
     try {
@@ -202,7 +212,7 @@ export class AuditLogsService {
     };
   }
 
-  private async listFromSupport(source: 'APPROVAL' | 'RETURNS', filter: Filter): Promise<AuditLogPage> {
+  private async listFromSupport(source: Exclude<AuditSource, 'IAM'>, filter: Filter): Promise<AuditLogPage> {
     const table = SUPPORT_SOURCES[source];
     const where = `FROM ${table.from}
       WHERE ($1::text = '' OR ${table.actor} = $1::text)

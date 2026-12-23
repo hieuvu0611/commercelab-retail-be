@@ -18,6 +18,7 @@ var grantRequestStatuses = []string{
 
 type grantRequestJSON struct {
 	RequestID     string      `json:"requestId"`
+	Action        string      `json:"action"`
 	TargetUserID  string      `json:"targetUserId"`
 	TargetName    string      `json:"targetName"`
 	TargetEmail   string      `json:"targetEmail"`
@@ -34,7 +35,7 @@ type grantRequestJSON struct {
 
 func toGrantRequestJSON(req repository.GrantRequest) grantRequestJSON {
 	return grantRequestJSON{
-		RequestID: req.ID, TargetUserID: req.TargetUserID, TargetName: req.TargetName, TargetEmail: req.TargetEmail,
+		RequestID: req.ID, Action: req.Action, TargetUserID: req.TargetUserID, TargetName: req.TargetName, TargetEmail: req.TargetEmail,
 		Grants: fromGrants(req.Grants), Reason: req.Reason, MakerUserID: req.MakerUserID, MakerName: req.MakerName,
 		CheckerUserID: req.CheckerUserID, DecisionNote: req.DecisionNote, Status: req.Status,
 		CreatedAt: req.CreatedAt, DecidedAt: req.DecidedAt,

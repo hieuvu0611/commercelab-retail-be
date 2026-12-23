@@ -5,6 +5,7 @@ package cart
 import (
 	"context"
 	"errors"
+	"log"
 	"sort"
 	"time"
 
@@ -38,6 +39,17 @@ type Pricer interface {
 	GetSkuPrice(ctx context.Context, skuID string) (repository.SkuPrice, error)
 }
 
+type Description struct {
+	ProductID  string
+	Slug       string
+	ImageURL   string
+	Attributes map[string]string
+}
+
+type Describer interface {
+	Describe(ctx context.Context, skuID string) (Description, error)
+}
+
 type Line struct {
 	SkuID    string `json:"skuId"`
 	Quantity int64  `json:"quantity"`
@@ -52,6 +64,11 @@ type Item struct {
 	Quantity     int64  `json:"quantity"`
 	LineTotalVND int64  `json:"lineTotalVnd"`
 	Orderable    bool   `json:"orderable"`
+
+	ProductID  string            `json:"productId,omitempty"`
+	Slug       string            `json:"slug,omitempty"`
+	ImageURL   string            `json:"imageUrl,omitempty"`
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 type View struct {
@@ -67,8 +84,28 @@ type Skipped struct {
 }
 
 type Service struct {
-	store  Store
-	pricer Pricer
+	store     Store
+	pricer    Pricer
+	describer Describer
+}
+
+func (s *Service) WithDescriber(describer Describer) *Service {
+	described := *s
+	described.describer = describer
+	return &described
+}
+
+func (s *Service) describe(ctx context.Context, item Item) Item {
+	if s.describer == nil {
+		return item
+	}
+	d, err := s.describer.Describe(ctx, item.SkuID)
+	if err != nil {
+		log.Printf("[catalog] cart line %s is shown without product details: %v", item.SkuID, err)
+		return item
+	}
+	item.ProductID, item.Slug, item.ImageURL, item.Attributes = d.ProductID, d.Slug, d.ImageURL, d.Attributes
+	return item
 }
 
 func NewService(store Store, pricer Pricer) *Service {
@@ -100,7 +137,7 @@ func (s *Service) View(ctx context.Context, userID string) (View, error) {
 			return View{}, err
 		}
 		view.ItemCount += item.Quantity
-		view.Items = append(view.Items, item)
+		view.Items = append(view.Items, s.describe(ctx, item))
 	}
 	return view, nil
 }

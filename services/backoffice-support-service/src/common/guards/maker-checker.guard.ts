@@ -61,11 +61,11 @@ export class MakerCheckerPolicyService {
    */
   validateApproval(input: ApprovalCandidate): string {
     if (!input.makerUserId || !input.checkerUserId) {
-      throw new BadRequestException('Thiếu thông tin người đề nghị (Maker) hoặc người duyệt (Checker)');
+      throw new BadRequestException('The maker or the checker is missing');
     }
     if (input.makerUserId === input.checkerUserId) {
       throw new ForbiddenException(
-        'Vi phạm Policy P10: Người tạo yêu cầu không được phép tự phê duyệt (Maker != Checker)',
+        'Policy P10: the person who created a request cannot approve it (Maker != Checker)',
       );
     }
 
@@ -73,13 +73,13 @@ export class MakerCheckerPolicyService {
       if (input.amountVnd <= 500_000) {
         const matched = this.resolveQualifyingRole(input.checkerRole, SUPPORT_LEAD_ROLES);
         if (!matched) {
-          throw new ForbiddenException('Hoàn tiền ngoại lệ <= 500.000đ cần tối thiểu Support Lead phê duyệt');
+          throw new ForbiddenException('An exceptional refund of 500,000 VND or less needs approval from at least a Support Lead');
         }
         return matched;
       }
       const matched = this.resolveQualifyingRole(input.checkerRole, MANAGER_ROLES);
       if (!matched) {
-        throw new ForbiddenException('Hoàn tiền ngoại lệ > 500.000đ bắt buộc cần Quản lý (Ops/Finance) phê duyệt');
+        throw new ForbiddenException('An exceptional refund above 500,000 VND needs approval from an operations or finance manager');
       }
       return matched;
     }
@@ -89,13 +89,13 @@ export class MakerCheckerPolicyService {
       if (withinWarehouseMgrLimit) {
         const matched = this.resolveQualifyingRole(input.checkerRole, ['WAREHOUSE_MGR', 'SUPPLY_CHAIN_MGR', 'OPS_MGR', 'ADMIN']);
         if (!matched) {
-          throw new ForbiddenException('Điều chỉnh lệch kho cần tối thiểu WAREHOUSE_MGR phê duyệt');
+          throw new ForbiddenException('A stock adjustment needs approval from at least a WAREHOUSE_MGR');
         }
         return matched;
       }
       const matched = this.resolveQualifyingRole(input.checkerRole, ['SUPPLY_CHAIN_MGR', 'OPS_MGR', 'FINANCE_MGR', 'ADMIN']);
       if (!matched) {
-        throw new ForbiddenException('Điều chỉnh lệch kho lớn cần SUPPLY_CHAIN_MGR, OPS_MGR, FINANCE_MGR hoặc ADMIN phê duyệt');
+        throw new ForbiddenException('A large stock adjustment needs approval from SUPPLY_CHAIN_MGR, OPS_MGR, FINANCE_MGR or ADMIN');
       }
       return matched;
     }
@@ -104,13 +104,13 @@ export class MakerCheckerPolicyService {
       if (input.amountVnd <= 20_000_000) {
         const matched = this.resolveQualifyingRole(input.checkerRole, ['PROCUREMENT_MGR', 'OPS_DIRECTOR', 'OPS_MGR', 'FINANCE_MGR', 'ADMIN']);
         if (!matched) {
-          throw new ForbiddenException('Đơn mua hàng PO cần tối thiểu PROCUREMENT_MGR phê duyệt');
+          throw new ForbiddenException('A purchase order needs approval from at least a PROCUREMENT_MGR');
         }
         return matched;
       }
       const matched = this.resolveQualifyingRole(input.checkerRole, ['OPS_DIRECTOR', 'OPS_MGR', 'FINANCE_MGR', 'ADMIN']);
       if (!matched) {
-        throw new ForbiddenException('Đơn mua hàng lớn > 20.000.000đ cần Ban giám đốc/Tài chính phê duyệt');
+        throw new ForbiddenException('A purchase order above 20,000,000 VND needs approval from a director or finance');
       }
       return matched;
     }

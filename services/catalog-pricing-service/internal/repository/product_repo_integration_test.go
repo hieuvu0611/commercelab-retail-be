@@ -68,6 +68,11 @@ func TestMongoProductWorkflow(t *testing.T) {
 		t.Fatalf("unique _id index: %v", err)
 	}
 
+	counts, err := svc.SKUCounts(ctx, []string{v.ID, other.ID})
+	if err != nil || counts[v.ID] != 1 || counts[other.ID] != 0 {
+		t.Fatalf("sku counts = %v, %v", counts, err)
+	}
+
 	// Editing a published product writes a draft revision and leaves the live document alone.
 	live, _ := products.GetProduct(ctx, v.ID)
 	live.Status = domain.ProductPublished

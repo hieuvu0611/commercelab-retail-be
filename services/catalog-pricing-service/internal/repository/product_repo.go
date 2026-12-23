@@ -327,3 +327,25 @@ func (s *MongoProductStore) UpsertSKU(ctx context.Context, sku domain.SKU) error
 	_, err := s.skus.ReplaceOne(ctx, bson.D{{Key: "_id", Value: sku.SkuID}}, sku, options.Replace().SetUpsert(true))
 	return dependency.Wrap(err)
 }
+
+func (s *MongoProductStore) CountSKUs(ctx context.Context, productIDs []string) (map[string]int, error) {
+	cur, err := s.skus.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{{Key: "productId", Value: bson.D{{Key: "$in", Value: productIDs}}}}}},
+		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$productId"}, {Key: "count", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
+	})
+	if err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	var rows []struct {
+		ProductID string `bson:"_id"`
+		Count     int    `bson:"count"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	counts := make(map[string]int, len(rows))
+	for _, row := range rows {
+		counts[row.ProductID] = row.Count
+	}
+	return counts, nil
+}

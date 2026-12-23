@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 )
@@ -42,6 +43,24 @@ func runStoreContract(t *testing.T, store Store, uniq func(string) string, outbo
 		}
 		if types := outboxTypes(s.ShipmentID); len(types) != 1 || types[0] != events.EventShipmentCreated {
 			t.Fatalf("outbox = %v", types)
+		}
+	})
+
+	t.Run("the due date is stored and survives later changes", func(t *testing.T) {
+		s := newShipment(uniq("O")).DueWithin(48 * time.Hour)
+		if _, _, err := store.Create(ctx, s, uniq("evt"), createdEvent(s)); err != nil {
+			t.Fatal(err)
+		}
+		scanned, err := s.Scan("SKU-A", 1, now.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Save(ctx, scanned, s.Version); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Get(ctx, s.ShipmentID)
+		if err != nil || !got.DueAt.Equal(now.Add(48*time.Hour)) {
+			t.Fatalf("due = %v, %v; want %v", got.DueAt, err, now.Add(48*time.Hour))
 		}
 	})
 

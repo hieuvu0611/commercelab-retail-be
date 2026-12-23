@@ -150,6 +150,7 @@ type staffOrderDetail struct {
 	Items            []snapshot.Line `json:"items"`
 	Payment          paymentView     `json:"payment"`
 	RefundObligation *refundView     `json:"refundObligation"`
+	CancelReason     string          `json:"cancelReason,omitempty"`
 }
 
 func getStaffOrder(svc *checkout.Service) http.HandlerFunc {
@@ -176,7 +177,7 @@ func getStaffOrder(svc *checkout.Service) http.HandlerFunc {
 			staffOrderRow: staffOrderRow{OrderID: o.OrderID, CustomerID: o.UserID, Status: o.Status, PaymentMethod: o.PaymentMethod, PaymentStatus: o.PaymentStatus, FailureCode: o.FailureCode,
 				WarehouseID: o.WarehouseID, DiscountVND: o.DiscountVND, TotalPayableVND: o.TotalPayableVND, ItemCount: own.ItemCount, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt},
 			QuoteID: o.QuoteID, VoucherCode: o.VoucherCode, SubtotalVND: o.SubtotalVND, ShippingFeeVND: o.ShippingFeeVND,
-			Items: own.Items, Payment: own.Payment, RefundObligation: own.RefundObligation,
+			Items: own.Items, Payment: own.Payment, RefundObligation: own.RefundObligation, CancelReason: o.CancelReason,
 		}
 		if own.ShippingAddress != nil {
 			d.staffContact = contactOf(*own.ShippingAddress)

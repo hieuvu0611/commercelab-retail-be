@@ -59,3 +59,22 @@ func TestTheInternalOrderDetailNamesTheCustomer(t *testing.T) {
 		t.Fatalf("detail: %d %s", rec.Code, body)
 	}
 }
+
+func TestOnlyTheStaffViewShowsTheCancelReason(t *testing.T) {
+	f := newOrderFixture(t)
+	id := f.paidOrder(t)
+	agent := bearer(t, "cskh-1", "SUPPORT_AGENT")
+	if rec := f.staffCancel(t, agent, id, `{"reasonCode":"SELLER_FAULT","note":"wrong colour listed"}`); rec.Code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+	}
+
+	staff := f.get(t, agent, "/api/v1/admin/orders/"+id).Body.String()
+	customer := f.get(t, bearer(t, "user-lan", "CUSTOMER"), "/api/v1/orders/"+id).Body.String()
+
+	if !strings.Contains(staff, `"cancelReason":"`) || !strings.Contains(staff, "SELLER_FAULT") {
+		t.Fatalf("staff view: %s", staff)
+	}
+	if strings.Contains(customer, "cancelReason") || !strings.Contains(customer, id) {
+		t.Fatalf("customer view: %s", customer)
+	}
+}

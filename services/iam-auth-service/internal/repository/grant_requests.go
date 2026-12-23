@@ -42,6 +42,7 @@ func (e *PendingApprovalError) Unwrap() error { return ErrApprovalRequired }
 
 type GrantRequest struct {
 	ID            string
+	Action        string
 	TargetUserID  string
 	TargetName    string
 	TargetEmail   string
@@ -77,14 +78,9 @@ func (r *AdminRepository) decideGrants(ctx context.Context, tx pgx.Tx, actorID, 
 	if len(sensitive) == 0 {
 		return after, nil, nil
 	}
-	var approverExists bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM users u JOIN user_roles ur ON ur.user_id = u.id
-			WHERE u.is_active AND u.deleted_at IS NULL AND u.id <> $1 AND u.id <> $2 AND ur.role IN ('ACCESS_ADMIN', 'OPS_MGR')
-		)
-	`, actorID, targetID).Scan(&approverExists); err != nil {
-		return nil, nil, dependency.Wrap(err)
+	approverExists, err := otherApproverExists(ctx, tx, actorID, targetID)
+	if err != nil {
+		return nil, nil, err
 	}
 	if !approverExists && slices.ContainsFunc(sensitive, func(g RoleGrant) bool { return !approverRoles[g.Role] }) {
 		return nil, nil, ErrNoApprover
@@ -106,13 +102,33 @@ func (r *AdminRepository) decideGrants(ctx context.Context, tx pgx.Tx, actorID, 
 	return after, nil, nil
 }
 
-func insertGrantRequest(ctx context.Context, q queryer, actorID, targetID string, grants []RoleGrant, reason string) (string, error) {
+func otherApproverExists(ctx context.Context, tx pgx.Tx, actorID, targetID string) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM users u JOIN user_roles ur ON ur.user_id = u.id
+			WHERE u.is_active AND u.deleted_at IS NULL AND u.id <> $1 AND u.id <> $2 AND ur.role IN ('ACCESS_ADMIN', 'OPS_MGR')
+		)
+	`, actorID, targetID).Scan(&exists)
+	return exists, dependency.Wrap(err)
+}
+
+type newGrantRequest struct {
+	action       string
+	makerID      string
+	targetID     string
+	grants       []RoleGrant
+	reason       string
+	passwordHash string
+}
+
+func insertGrantRequest(ctx context.Context, q queryer, in newGrantRequest) (string, error) {
 	requestID, err := NewTokenID("rgr-")
 	if err != nil {
 		return "", err
 	}
-	stored := make([]storedGrant, 0, len(grants))
-	for _, g := range grants {
+	stored := make([]storedGrant, 0, len(in.grants))
+	for _, g := range in.grants {
 		stored = append(stored, storedGrant(g))
 	}
 	raw, err := json.Marshal(stored)
@@ -120,9 +136,9 @@ func insertGrantRequest(ctx context.Context, q queryer, actorID, targetID string
 		return "", err
 	}
 	_, err = q.Exec(ctx, `
-		INSERT INTO role_grant_requests (request_id, target_user_id, grants, reason, maker_user_id)
-		VALUES ($1, $2, $3::jsonb, $4, $5)
-	`, requestID, targetID, string(raw), reason, actorID)
+		INSERT INTO role_grant_requests (request_id, target_user_id, grants, reason, maker_user_id, action, password_hash)
+		VALUES ($1, $2, $3::jsonb, $4, $5, $6, NULLIF($7, ''))
+	`, requestID, in.targetID, string(raw), in.reason, in.makerID, in.action, in.passwordHash)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_grant_request_pending" {
 		return "", ErrRequestAlreadyPending
@@ -135,14 +151,14 @@ func insertGrantRequest(ctx context.Context, q queryer, actorID, targetID string
 
 func closePendingRequests(ctx context.Context, q queryer, targetID string) error {
 	_, err := q.Exec(ctx, `
-		UPDATE role_grant_requests SET status = $2, decided_at = NOW() WHERE target_user_id = $1 AND status = $3
+		UPDATE role_grant_requests SET status = $2, decided_at = NOW(), password_hash = NULL WHERE target_user_id = $1 AND status = $3
 	`, targetID, GrantRequestClosed, GrantRequestPending)
 	return dependency.Wrap(err)
 }
 
 const selectGrantRequest = `
 	SELECT r.request_id, r.target_user_id, t.full_name, t.email, r.grants, r.reason, r.maker_user_id,
-	       COALESCE(m.full_name, ''), COALESCE(r.checker_user_id, ''), r.decision_note, r.status, r.created_at, r.decided_at
+	       COALESCE(m.full_name, ''), COALESCE(r.checker_user_id, ''), r.decision_note, r.status, r.created_at, r.decided_at, r.action
 	FROM role_grant_requests r
 	JOIN users t ON t.id = r.target_user_id
 	LEFT JOIN users m ON m.id = r.maker_user_id`
@@ -151,7 +167,7 @@ func scanGrantRequest(row pgx.Row) (GrantRequest, error) {
 	var req GrantRequest
 	var raw []byte
 	if err := row.Scan(&req.ID, &req.TargetUserID, &req.TargetName, &req.TargetEmail, &raw, &req.Reason, &req.MakerUserID,
-		&req.MakerName, &req.CheckerUserID, &req.DecisionNote, &req.Status, &req.CreatedAt, &req.DecidedAt); err != nil {
+		&req.MakerName, &req.CheckerUserID, &req.DecisionNote, &req.Status, &req.CreatedAt, &req.DecidedAt, &req.Action); err != nil {
 		return GrantRequest{}, err
 	}
 	var stored []storedGrant
@@ -179,6 +195,20 @@ func (r *AdminRepository) ListGrantRequests(ctx context.Context, status string) 
 		requests = append(requests, req)
 	}
 	return requests, dependency.Wrap(rows.Err())
+}
+
+func (r *AdminRepository) approveGrants(ctx context.Context, tx pgx.Tx, actorID string, req GrantRequest) error {
+	current, err := r.users.loadGrants(ctx, req.TargetUserID)
+	if err != nil {
+		return err
+	}
+	next := slices.Clone(current)
+	for _, g := range req.Grants {
+		if !slices.Contains(next, g) {
+			next = append(next, g)
+		}
+	}
+	return r.applyGrants(ctx, tx, actorID, req.TargetUserID, next, req.Reason)
 }
 
 func (r *AdminRepository) DecideGrantRequest(ctx context.Context, actorID, requestID string, approve bool, note string) (GrantRequest, error) {
@@ -210,28 +240,22 @@ func (r *AdminRepository) DecideGrantRequest(ctx context.Context, actorID, reque
 	status, event := GrantRequestRejected, "ADMIN_ROLE_REQUEST_REJECTED"
 	if approve {
 		status, event = GrantRequestApproved, "ADMIN_ROLE_REQUEST_APPROVED"
-		current, err := r.users.loadGrants(ctx, req.TargetUserID)
-		if err != nil {
-			return GrantRequest{}, err
+		apply := r.approveStaffPassword
+		if req.Action == RequestActionGrant {
+			apply = r.approveGrants
 		}
-		next := slices.Clone(current)
-		for _, g := range req.Grants {
-			if !slices.Contains(next, g) {
-				next = append(next, g)
-			}
-		}
-		if err := r.applyGrants(ctx, tx, actorID, req.TargetUserID, next, req.Reason); err != nil {
+		if err := apply(ctx, tx, actorID, req); err != nil {
 			return GrantRequest{}, err
 		}
 	}
 	decidedAt := r.now().UTC()
 	if _, err := tx.Exec(ctx, `
-		UPDATE role_grant_requests SET status = $2, checker_user_id = $3, decision_note = $4, decided_at = $5 WHERE request_id = $1
+		UPDATE role_grant_requests SET status = $2, checker_user_id = $3, decision_note = $4, decided_at = $5, password_hash = NULL WHERE request_id = $1
 	`, requestID, status, actorID, note, decidedAt); err != nil {
 		return GrantRequest{}, dependency.Wrap(err)
 	}
 	if err := r.audit(ctx, tx, event, actorID, req.TargetUserID, req.Reason,
-		map[string]any{"requestId": requestID, "requestedBy": req.MakerUserID, "grants": grantNames(req.Grants), "note": note}); err != nil {
+		map[string]any{"requestId": requestID, "requestedBy": req.MakerUserID, "action": req.Action, "grants": grantNames(req.Grants), "note": note}); err != nil {
 		return GrantRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

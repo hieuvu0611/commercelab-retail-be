@@ -40,6 +40,8 @@ type User struct {
 	DeletedAt      *time.Time  `json:"deletedAt,omitempty"`
 	AnonymizedAt   *time.Time  `json:"anonymizedAt,omitempty"`
 	Grants         []RoleGrant `json:"-"`
+
+	MustChangePassword bool `json:"-"`
 }
 
 type AccountDeletionResult struct {
@@ -145,7 +147,7 @@ func newUserID() (string, error) {
 	return "usr-" + hex.EncodeToString(buf), nil
 }
 
-const selectUser = `SELECT id, email, full_name, password_hash, role, warehouse_scope, is_active, COALESCE(phone, ''), deleted_at, anonymized_at FROM users`
+const selectUser = `SELECT id, email, full_name, password_hash, role, warehouse_scope, is_active, COALESCE(phone, ''), deleted_at, anonymized_at, must_change_password FROM users`
 
 func (r *UserRepository) FindByEmail(ctx context.Context, email string) (User, error) {
 	return r.findOne(ctx, selectUser+` WHERE email = $1`, NormalizeEmail(email))
@@ -158,7 +160,7 @@ func (r *UserRepository) FindByID(ctx context.Context, id string) (User, error) 
 func (r *UserRepository) findOne(ctx context.Context, query string, arg string) (User, error) {
 	var u User
 	err := r.pool.QueryRow(ctx, query, arg).
-		Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.WarehouseScope, &u.IsActive, &u.Phone, &u.DeletedAt, &u.AnonymizedAt)
+		Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.WarehouseScope, &u.IsActive, &u.Phone, &u.DeletedAt, &u.AnonymizedAt, &u.MustChangePassword)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrUserNotFound
 	}
@@ -235,7 +237,7 @@ func (r *UserRepository) ChangePassword(ctx context.Context, userID, current, ne
 	if err != nil {
 		return err
 	}
-	if _, err := r.pool.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1 AND is_active = TRUE AND deleted_at IS NULL`, userID, hash); err != nil {
+	if _, err := r.pool.Exec(ctx, `UPDATE users SET password_hash = $2, must_change_password = FALSE WHERE id = $1 AND is_active = TRUE AND deleted_at IS NULL`, userID, hash); err != nil {
 		return dependency.Wrap(err)
 	}
 	return nil

@@ -23,6 +23,7 @@ import (
 
 type Options struct {
 	SearchLimit ratelimit.Limiter
+	OrderLimit  ratelimit.Limiter
 }
 
 func NewServer(proxyRouter *proxy.Router, redisConnected bool, options ...Options) http.Handler {
@@ -40,7 +41,11 @@ func NewServer(proxyRouter *proxy.Router, redisConnected bool, options ...Option
 
 	// Every other API goes to the downstream services. Only the public allowlist may skip authentication;
 	// anything else needs a valid access token, which the service then verifies again itself.
-	authenticatedProxy := auth.RequireAuth(proxyRouter)
+	var selected Options
+	for _, option := range options {
+		selected = option
+	}
+	authenticatedProxy := auth.RequireAuth(withOrderLimit(selected.OrderLimit, proxyRouter))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if isPublic(r.Method, r.URL.Path) {
 			proxyRouter.ServeHTTP(w, r)
@@ -49,10 +54,6 @@ func NewServer(proxyRouter *proxy.Router, redisConnected bool, options ...Option
 		authenticatedProxy.ServeHTTP(w, r)
 	})
 
-	var selected Options
-	for _, option := range options {
-		selected = option
-	}
 	return middleware.Chain(withSearchLimit(selected.SearchLimit, mux))
 }
 
@@ -63,6 +64,7 @@ type Config struct {
 	RedisPass       string
 	TrustedProxies  []netip.Prefix
 	SearchPerMinute int
+	OrdersPerMinute int
 }
 
 // loadConfig reads and validates the environment, including the mandatory JWT secrets.
@@ -75,6 +77,7 @@ func loadConfig() (Config, error) {
 		RedisAddr:       l.Optional("REDIS_ADDR", "localhost:6379"),
 		RedisPass:       l.Optional("REDIS_PASSWORD", ""),
 		SearchPerMinute: l.Count("SEARCH_RATE_LIMIT_PER_MINUTE", defaultSearchPerMinute),
+		OrdersPerMinute: l.Count("ORDER_ADMISSION_PER_MINUTE", defaultOrdersPerMinute),
 	}
 	trusted, trustedErr := parseTrustedProxies(l.Optional("TRUSTED_PROXY_CIDRS", ""))
 	cfg.TrustedProxies = trusted
@@ -103,7 +106,10 @@ func main() {
 
 	log.Printf("[api-gateway] listening on :%s (redisConnected: %v)", port, redisClient != nil)
 	if err := httpserver.ListenAndServe(":"+port, withClientAddress(cfg.TrustedProxies, NewServer(proxyRouter, redisClient != nil,
-		Options{SearchLimit: newSearchLimiter(redisClient, cfg.SearchPerMinute)}))); err != nil {
+		Options{
+			SearchLimit: newSearchLimiter(redisClient, cfg.SearchPerMinute),
+			OrderLimit:  newOrderLimiter(redisClient, cfg.OrdersPerMinute),
+		}))); err != nil {
 		log.Fatal(err)
 	}
 }

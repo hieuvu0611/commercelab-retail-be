@@ -19,8 +19,9 @@ const AggregateShipment = "Shipment"
 
 // Intake handles order events. It is idempotent: a repeated event (same id or same order/parcel) changes nothing.
 type Intake struct {
-	Store shipment.Store
-	Now   func() time.Time
+	Store   shipment.Store
+	Now     func() time.Time
+	Promise time.Duration
 	// Timeline records the CREATED entry (optional; a failure is logged and never fails the event).
 	Timeline timeline.Recorder
 }
@@ -70,7 +71,7 @@ func (i *Intake) Handle(ctx context.Context, e events.DomainEvent) error {
 				log.Printf("[fulfillment] skipping %s parcel %d of order %s: %v", e.EventType, seq, p.OrderID, err)
 				continue
 			}
-			if err := i.createOne(ctx, s, fmt.Sprintf("%s#%d", e.EventID, seq)); err != nil {
+			if err := i.createOne(ctx, s.DueWithin(i.Promise), fmt.Sprintf("%s#%d", e.EventID, seq)); err != nil {
 				return err
 			}
 		}
@@ -86,7 +87,7 @@ func (i *Intake) Handle(ctx context.Context, e events.DomainEvent) error {
 		log.Printf("[fulfillment] skipping %s of order %s: %v (warehouse %q, %d lines)", e.EventType, p.OrderID, err, p.WarehouseID, len(p.Items))
 		return nil
 	}
-	return i.createOne(ctx, s, e.EventID)
+	return i.createOne(ctx, s.DueWithin(i.Promise), e.EventID)
 }
 
 func (i *Intake) createOne(ctx context.Context, s shipment.Shipment, eventID string) error {

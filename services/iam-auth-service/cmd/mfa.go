@@ -135,7 +135,7 @@ func (h mfaHandlers) subject(w http.ResponseWriter, r *http.Request) (mfaRequest
 		response.Error(w, r, http.StatusUnauthorized, "USER_INACTIVE", "The account does not exist or is disabled", nil)
 		return req, repository.User{}, false
 	}
-	if claims.ID != credentialFingerprint(u) {
+	if u.MustChangePassword || claims.ID != credentialFingerprint(u) {
 		response.Error(w, r, http.StatusUnauthorized, "MFA_CHALLENGE_EXPIRED", "Sign in again to continue", nil)
 		return req, repository.User{}, false
 	}

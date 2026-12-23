@@ -117,6 +117,24 @@ describe('AuditLogsService', () => {
     expect(queries[0].params).toEqual(['staff-1', '', null, null]);
   });
 
+  it('pages and filters the history of exception cases', async () => {
+    const { service, queries } = databaseWith(
+      [{ id: 'CASE-1-2', event: 'CASE_UPDATE', actor_user_id: 'lead-binh', target_id: 'CASE-1', reason: 'Called 0901234567', at: new Date('2026-12-01T08:00:00Z') }],
+      7,
+    );
+
+    const page = await service.listAuditLogs({ source: 'CASES', actorId: 'lead-binh', page: '2', limit: '5' }, undefined);
+
+    expect(page).toMatchObject({ total: 7, page: 2, pageCount: 2, limit: 5 });
+    expect(page.items[0]).toMatchObject({ id: 'CASE-1-2', source: 'CASES', event: 'CASE_UPDATE', targetId: 'CASE-1', outcome: 'SUCCESS' });
+    expect(page.items[0].reason).not.toContain('0901234567');
+    const rows = queries.find((entry) => !entry.text.includes('count(*)'));
+    expect(rows?.text).toContain('support.exception_cases');
+    expect(rows?.text).toContain('jsonb_array_elements(c.timeline_json) WITH ORDINALITY');
+    expect(rows?.text).toContain('c.case_id DESC, t.position DESC');
+    expect(rows?.params).toEqual(['lead-binh', '', null, null, 5, 5]);
+  });
+
   it('answers 503 when the support database cannot be read', async () => {
     const service = unreadableDatabase();
 

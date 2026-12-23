@@ -75,10 +75,10 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			return
 		}
 		if !ok {
-			response.Error(w, r, http.StatusNotFound, "SKU_NOT_FOUND", "Không tìm thấy tồn kho cho SKU "+skuID, nil)
+			response.Error(w, r, http.StatusNotFound, "SKU_NOT_FOUND", "No stock found for SKU "+skuID, nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Lấy thông tin tồn kho thành công", stockView(st), nil)
+		response.JSON(w, http.StatusOK, "Stock retrieved", stockView(st), nil)
 	}))))
 
 	mux.HandleFunc("GET /api/v1/inventory/availability", availabilityHandler(repo, options.lowStockThreshold))
@@ -93,7 +93,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			Allocations []domain.WarehouseAllocation `json:"allocations"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.OrderID == "" {
-			response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "Dữ liệu giữ tồn không hợp lệ", nil)
+			response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "Invalid reservation request", nil)
 			return
 		}
 		if len(req.Allocations) > 0 {
@@ -110,7 +110,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 				response.Error(w, r, http.StatusConflict, "INSUFFICIENT_STOCK", err.Error(), nil)
 				return
 			}
-			response.JSON(w, http.StatusCreated, "Giữ hàng 10 phút thành công (P03)", recs, nil)
+			response.JSON(w, http.StatusCreated, "Stock reserved for 10 minutes (P03)", recs, nil)
 			return
 		}
 		rec, err := repo.ReserveForOrder(r.Context(), req.OrderID, req.WarehouseID, req.Lines)
@@ -126,7 +126,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			response.Error(w, r, http.StatusConflict, "INSUFFICIENT_STOCK", err.Error(), nil)
 			return
 		}
-		response.JSON(w, http.StatusCreated, "Giữ hàng 10 phút thành công (P03)", rec, nil)
+		response.JSON(w, http.StatusCreated, "Stock reserved for 10 minutes (P03)", rec, nil)
 	})))
 
 	// SC02: Chuyển Giữ tạm -> Cam kết chưa xuất khi thu tiền thành công
@@ -141,7 +141,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			response.Error(w, r, http.StatusConflict, "COMMIT_RESERVATION_FAILED", err.Error(), nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Cam kết giữ tồn kho thành công (SC02)", rec, nil)
+		response.JSON(w, http.StatusOK, "Reservation committed (SC02)", rec, nil)
 	})))
 
 	// P05, SC05: payment is unknown, so keep the stock for 30 minutes (from the reservation) instead of 10.
@@ -177,7 +177,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			response.Error(w, r, http.StatusConflict, "RELEASE_RESERVATION_FAILED", err.Error(), nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Nhả giữ tồn kho về Khả dụng thành công", rec, nil)
+		response.JSON(w, http.StatusOK, "Reservation released back to available stock", rec, nil)
 	})))
 
 	// B05: a paid order is cancelled before handover, so its committed stock goes back to available. It cannot
@@ -249,7 +249,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			response.Error(w, r, http.StatusConflict, "HANDOVER_FAILED", err.Error(), nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Bàn giao vận chuyển và trừ tồn thực tế thành công (SC02)", rec, nil)
+		response.JSON(w, http.StatusOK, "Shipment handed over and on-hand stock reduced (SC02)", rec, nil)
 	}
 	handover := func(w http.ResponseWriter, r *http.Request) {
 		executeHandover(w, r, true, false)
@@ -339,7 +339,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			response.Error(w, r, http.StatusConflict, "RECEIVE_RETURN_FAILED", err.Error(), nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Kho nhận hàng trả: OnHand +qty, Unsellable +qty (SC07)", stockView(st), nil)
+		response.JSON(w, http.StatusOK, "Returned goods received: OnHand +qty, Unsellable +qty (SC07)", stockView(st), nil)
 	})))
 
 	// SC07: Thẩm định QC đạt -> Unsellable -qty, Available +qty
@@ -363,7 +363,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 			response.Error(w, r, http.StatusConflict, "QC_PASS_FAILED", err.Error(), nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "QC đạt: Chuyển Unsellable sang Available (SC07)", stockView(st), nil)
+		response.JSON(w, http.StatusOK, "QC passed: moved from Unsellable to Available (SC07)", stockView(st), nil)
 	})))
 
 	// SC07: Thẩm định QC hỏng -> giữ nguyên trong Unsellable để cách ly/tiêu hủy
@@ -379,10 +379,10 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 		}
 		st, ok, err := repo.GetStock(r.Context(), req.WarehouseID, req.SkuID)
 		if err != nil || !ok {
-			response.Error(w, r, http.StatusNotFound, "SKU_NOT_FOUND", "Không tìm thấy tồn kho cho SKU "+req.SkuID, nil)
+			response.Error(w, r, http.StatusNotFound, "SKU_NOT_FOUND", "No stock found for SKU "+req.SkuID, nil)
 			return
 		}
-		response.JSON(w, http.StatusOK, "QC không đạt: Hàng giữ trong Unsellable cách ly (SC07)", stockView(st), nil)
+		response.JSON(w, http.StatusOK, "QC failed: goods stay quarantined in Unsellable (SC07)", stockView(st), nil)
 	})))
 
 	registerAdminRoutes(mux, repo)

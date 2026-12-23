@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	ErrRefundCeilingExceeded = errors.New("vượt trần hoàn tiền cho phép: Đã hoàn + Đang hoàn không được vượt Thực thu (I03, SC08)")
+	ErrRefundCeilingExceeded = errors.New("refund ceiling exceeded: refunded plus pending cannot be more than the captured amount (I03, SC08)")
 )
 
 // PaymentSummary bảo vệ bất biến I03 & kịch bản SC08
@@ -55,7 +55,7 @@ func (e *PaymentEngine) CompleteRefund(orderID string, amount int64) (*PaymentSu
 
 	s, ok := e.summaries[orderID]
 	if !ok || s.RefundPending < amount {
-		return nil, errors.New("khoản hoàn đang chờ không hợp lệ")
+		return nil, errors.New("invalid pending refund amount")
 	}
 	s.RefundPending -= amount
 	s.RefundedAmount += amount

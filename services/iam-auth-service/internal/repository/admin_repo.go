@@ -162,7 +162,9 @@ func (r *AdminRepository) CreateStaff(ctx context.Context, in CreateStaffInput) 
 	}
 	var requestID string
 	if len(pending) > 0 {
-		if requestID, err = insertGrantRequest(ctx, tx, in.ActorID, u.ID, pending, in.Reason); err != nil {
+		if requestID, err = insertGrantRequest(ctx, tx, newGrantRequest{
+			action: RequestActionGrant, makerID: in.ActorID, targetID: u.ID, grants: pending, reason: in.Reason,
+		}); err != nil {
 			return User{}, err
 		}
 	}
@@ -210,7 +212,9 @@ func (r *AdminRepository) SetRoles(ctx context.Context, actorID, targetID string
 	}
 	var requestID string
 	if len(pending) > 0 {
-		if requestID, err = insertGrantRequest(ctx, tx, actorID, targetID, pending, reason); err != nil {
+		if requestID, err = insertGrantRequest(ctx, tx, newGrantRequest{
+			action: RequestActionGrant, makerID: actorID, targetID: targetID, grants: pending, reason: reason,
+		}); err != nil {
 			return User{}, err
 		}
 	}
@@ -301,7 +305,7 @@ func (r *AdminRepository) ListUsers(ctx context.Context, f ListFilter) ([]User, 
 	var users []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.WarehouseScope, &u.IsActive, &u.Phone, &u.DeletedAt, &u.AnonymizedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &u.WarehouseScope, &u.IsActive, &u.Phone, &u.DeletedAt, &u.AnonymizedAt, &u.MustChangePassword); err != nil {
 			return nil, 0, dependency.Wrap(err)
 		}
 		users = append(users, u)
