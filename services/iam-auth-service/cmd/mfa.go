@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"slices"
@@ -72,7 +74,7 @@ func (m *MFA) challenge(w http.ResponseWriter, r *http.Request, u repository.Use
 	if !enrolled && !m.Required {
 		return false
 	}
-	token, err := auth.SignChallengeToken(u.ID)
+	token, err := auth.SignChallengeToken(u.ID, credentialFingerprint(u))
 	if err != nil {
 		response.Error(w, r, http.StatusInternalServerError, "TOKEN_SIGN_ERROR", "Could not start verification", nil)
 		return true
@@ -87,6 +89,11 @@ func writeMFAError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	response.Error(w, r, http.StatusInternalServerError, "MFA_FAILED", "Verification could not be completed", nil)
+}
+
+func credentialFingerprint(u repository.User) string {
+	sum := sha256.Sum256([]byte(u.PasswordHash))
+	return hex.EncodeToString(sum[:16])
 }
 
 type mfaRequest struct {
@@ -128,6 +135,10 @@ func (h mfaHandlers) subject(w http.ResponseWriter, r *http.Request) (mfaRequest
 		response.Error(w, r, http.StatusUnauthorized, "USER_INACTIVE", "The account does not exist or is disabled", nil)
 		return req, repository.User{}, false
 	}
+	if claims.ID != credentialFingerprint(u) {
+		response.Error(w, r, http.StatusUnauthorized, "MFA_CHALLENGE_EXPIRED", "Sign in again to continue", nil)
+		return req, repository.User{}, false
+	}
 	return req, u, true
 }
 
@@ -135,21 +146,18 @@ func (h mfaHandlers) blocked(w http.ResponseWriter, r *http.Request, key string)
 	if h.limiter == nil {
 		return false
 	}
-	blocked, _, err := h.limiter.Blocked(r.Context(), key)
+	allowed, err := h.limiter.Consume(r.Context(), key)
 	if err != nil {
 		dependency.WriteUnavailable(w, r, err)
 		return true
 	}
-	if blocked {
+	if !allowed {
 		response.Error(w, r, http.StatusTooManyRequests, "TOO_MANY_ATTEMPTS", "Too many failed attempts; try again later", nil)
 	}
-	return blocked
+	return !allowed
 }
 
-func (h mfaHandlers) reject(w http.ResponseWriter, r *http.Request, key, userID string) {
-	if h.limiter != nil {
-		_ = h.limiter.RecordFailure(r.Context(), key)
-	}
+func (h mfaHandlers) reject(w http.ResponseWriter, r *http.Request, userID string) {
 	h.record(r, "MFA_FAILED", audit.OutcomeFailure, userID, nil)
 	response.Error(w, r, http.StatusUnauthorized, "INVALID_MFA_CODE", "The code is not valid", nil)
 }
@@ -212,7 +220,7 @@ func (h mfaHandlers) activate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !matched {
-		h.reject(w, r, key, u.ID)
+		h.reject(w, r, u.ID)
 		return
 	}
 	codes, hashes, err := mfa.NewRecoveryCodes()
@@ -228,6 +236,13 @@ func (h mfaHandlers) activate(w http.ResponseWriter, r *http.Request) {
 	if !activated {
 		response.Error(w, r, http.StatusConflict, "MFA_ALREADY_ENABLED", "Verification is already set up", nil)
 		return
+	}
+	if err := h.tokens.RevokeAllForUser(r.Context(), u.ID); err != nil {
+		writeMFAError(w, r, err)
+		return
+	}
+	if h.limiter != nil {
+		_ = h.limiter.Reset(r.Context(), key)
 	}
 	h.record(r, "MFA_ENABLED", audit.OutcomeSuccess, u.ID, nil)
 	response.JSON(w, http.StatusOK, "Verification is set up", map[string][]string{"recoveryCodes": codes}, nil)
@@ -248,7 +263,7 @@ func (h mfaHandlers) verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !accepted {
-		h.reject(w, r, key, u.ID)
+		h.reject(w, r, u.ID)
 		return
 	}
 	profile, ok := issueSession(w, r, h.tokens, u)

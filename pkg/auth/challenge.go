@@ -20,7 +20,7 @@ func challengeSecret(accessSecret string) string {
 	return string(mac.Sum(nil))
 }
 
-func SignChallengeToken(userID string) (string, error) {
+func SignChallengeToken(userID, fingerprint string) (string, error) {
 	secrets, err := currentSecrets()
 	if err != nil {
 		return "", err
@@ -30,6 +30,7 @@ func SignChallengeToken(userID string) (string, error) {
 		UserID:    userID,
 		TokenType: challengeTokenType,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        fingerprint,
 			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(ChallengeTokenTTL)),

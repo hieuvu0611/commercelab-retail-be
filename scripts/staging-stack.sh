@@ -84,6 +84,9 @@ INFRA_SERVICES=(
 
 init_env() {
   if [[ -f "${ENV_FILE}" ]]; then
+    if ! grep -q '^MFA_ENCRYPTION_KEY=' "${ENV_FILE}"; then
+      printf 'MFA_REQUIRED=false\nMFA_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" >> "${ENV_FILE}"
+    fi
     return
   fi
   local pg_port mongo_port redis_port s3_port rp_kafka_port rp_admin_port os_port ch_port gw_port bo_port noti_port

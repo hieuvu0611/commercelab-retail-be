@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
+	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/repository"
 )
 
 const (
@@ -44,6 +45,10 @@ func bootstrapAdmin(ctx context.Context, store adminBootstrapper, email, plain s
 func runAdminBootstrap(ctx context.Context, store adminBootstrapper) error {
 	l := config.NewLoader()
 	created, err := bootstrapAdmin(ctx, store, l.Optional(bootstrapAdminEmailEnv, ""), l.Optional(bootstrapAdminPasswordEnv, ""), config.IsDev())
+	if errors.Is(err, repository.ErrBootstrapEmailTaken) {
+		log.Printf("[iam-auth-service] WARNING: no administrator was created: %v", err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,8 @@ const (
 	bootstrapAdminRole    = "ACCESS_ADMIN"
 )
 
+var ErrBootstrapEmailTaken = errors.New("the bootstrap email belongs to an account that is not an administrator")
+
 var demoUserIDs = []string{
 	"user-lan", "staff-wh-hcm", "staff-wh-hn", "staff-cskh", "staff-finance", "mgr-ops", "staff-admin",
 	"staff-product", "staff-marketing", "staff-whm-hcm", "staff-whm-all", "staff-delivery-coord",
@@ -53,6 +55,13 @@ func (r *AdminRepository) EnsureBootstrapAdmin(ctx context.Context, email, fullN
 	case err != nil:
 		return false, dependency.Wrap(err)
 	case !isPublishedHash(currentHash):
+		var isAdmin bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_roles WHERE user_id = $1 AND role = $2)`, userID, bootstrapAdminRole).Scan(&isAdmin); err != nil {
+			return false, dependency.Wrap(err)
+		}
+		if !isAdmin {
+			return false, ErrBootstrapEmailTaken
+		}
 		return false, nil
 	default:
 		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, is_active = TRUE WHERE id = $1`, userID, hash); err != nil {

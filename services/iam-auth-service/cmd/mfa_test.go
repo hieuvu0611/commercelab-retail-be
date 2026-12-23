@@ -184,3 +184,33 @@ func TestMFAIsRequiredOutsideDevUnlessTurnedOff(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrolmentEndsSessionsCreatedBeforeTheSecondFactor(t *testing.T) {
+	authtest.Configure(t)
+	vault, err := mfa.NewVault("test-mfa-key-0123456789abcdef012345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, tokens, store := newFakeStore(t), newFakeTokens(), fakeMFAStore{}
+	deps := Deps{Users: users, Tokens: tokens, DBConnected: true, MFA: &MFA{Store: store, Vault: vault, Now: time.Now}}
+	f := &mfaFixture{srv: NewServerFromDeps(deps), now: time.Now()}
+	old := f.staffLogin(t)
+	if old.Data.AccessToken == "" {
+		t.Fatal("expected a password-only session while verification is optional")
+	}
+	var session struct {
+		Data tokenPair `json:"data"`
+	}
+	rec, _ := f.post(t, "/api/v1/auth/login", map[string]string{"email": "wh.hcm@commercelab.vn", "password": testPassword})
+	if err := json.Unmarshal(rec.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	deps.MFA.Required = true
+	challenge := f.staffLogin(t).Data.ChallengeToken
+	_, enrolled := f.post(t, "/api/v1/auth/mfa/enroll", map[string]string{"challengeToken": challenge})
+	f.post(t, "/api/v1/auth/mfa/activate", map[string]string{"challengeToken": challenge, "code": f.code(t, enrolled.Data.Secret)})
+
+	if rec := refreshWith(t, f.srv, "/api/v1/auth/refresh", session.Data.RefreshToken); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a session without a second factor survived enrolment: %d", rec.Code)
+	}
+}

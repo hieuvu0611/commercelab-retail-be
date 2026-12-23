@@ -167,6 +167,9 @@ func (brokenLimiter) Blocked(context.Context, string) (bool, time.Duration, erro
 func (brokenLimiter) RecordFailure(context.Context, string) error {
 	return dependency.Wrap(errors.New("redis down"))
 }
+func (brokenLimiter) Consume(context.Context, string) (bool, error) {
+	return false, dependency.Wrap(errors.New("redis down"))
+}
 func (brokenLimiter) Reset(context.Context, string) error {
 	return dependency.Wrap(errors.New("redis down"))
 }

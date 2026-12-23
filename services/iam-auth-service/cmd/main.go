@@ -559,12 +559,21 @@ func NewServerFromDeps(d Deps) http.Handler {
 			response.Error(w, r, http.StatusInternalServerError, "CHANGE_PASSWORD_FAILED", "Could not sign out other sessions", nil)
 			return
 		}
-		profile, ok := issueSession(w, r, tokens, u)
+		record(r, audit.PasswordChanged, audit.OutcomeSuccess, u.ID, nil)
+		changed, err := repo.FindByID(r.Context(), u.ID)
+		if err != nil {
+			writeLookupError(w, r, err)
+			return
+		}
+		if d.MFA.challenge(w, r, changed) {
+			resetFailures(r, limiterKey)
+			return
+		}
+		profile, ok := issueSession(w, r, tokens, changed)
 		if !ok {
 			return
 		}
 		resetFailures(r, limiterKey)
-		record(r, audit.PasswordChanged, audit.OutcomeSuccess, u.ID, nil)
 		response.JSON(w, http.StatusOK, "Password changed; other sessions were signed out", profile, nil)
 	})))
 
