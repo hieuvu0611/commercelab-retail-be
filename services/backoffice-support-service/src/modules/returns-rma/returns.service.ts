@@ -107,14 +107,29 @@ export class ReturnsRmaService implements OnModuleInit {
     if (this.hydrated || !this.dbReady()) return;
     this.hydrated = true;
 
+    for (const record of await this.loadCases()) {
+      if (!this.returnCases.has(record.returnId)) this.returnCases.set(record.returnId, record);
+    }
+  }
+
+  private async reload(returnId: string): Promise<void> {
+    if (!this.dbReady()) return;
+    for (const record of await this.loadCases(returnId)) {
+      this.returnCases.set(record.returnId, record);
+    }
+  }
+
+  private async loadCases(returnId?: string): Promise<ReturnCaseRecord[]> {
     const reqRes = await this.db.query(
       `SELECT rma_id, order_id, customer_id, warehouse_id, reason, status,
               refundable_amount_vnd, shipping_refund_vnd, is_exchange, linked_order_id, notes,
               customer_note, created_at, updated_at
        FROM support.rma_requests
+       ${returnId ? 'WHERE rma_id = $1' : ''}
        ORDER BY created_at DESC`,
+      returnId ? [returnId] : [],
     );
-    if (!reqRes.rows || reqRes.rows.length === 0) return;
+    if (!reqRes.rows || reqRes.rows.length === 0) return [];
 
     const rmaIds = reqRes.rows.map((r: any) => String(r.rma_id));
     const itemRes = await this.db.query(
@@ -165,14 +180,13 @@ export class ReturnsRmaService implements OnModuleInit {
       tlByRma.set(rmaId, list);
     }
 
-    for (const row of reqRes.rows) {
+    return reqRes.rows.map((row): ReturnCaseRecord => {
       const rmaId = String(row.rma_id);
-      if (this.returnCases.has(rmaId)) continue;
       const items = itemsByRma.get(rmaId) || [];
       const refundTotal = Number(row.refundable_amount_vnd);
       const shippingRefund = Number(row.shipping_refund_vnd);
       const status = String(row.status) as ReturnCaseRecord['status'];
-      this.returnCases.set(rmaId, {
+      return {
         returnId: rmaId,
         orderId: String(row.order_id),
         customerId: String(row.customer_id),
@@ -195,8 +209,8 @@ export class ReturnsRmaService implements OnModuleInit {
         createdAt: new Date(row.created_at).toISOString(),
         updatedAt: new Date(row.updated_at).toISOString(),
         timeline: tlByRma.get(rmaId) || [],
-      });
-    }
+      };
+    });
   }
 
   private async hydrateCeilingsFromOrderServices(
@@ -592,15 +606,6 @@ export class ReturnsRmaService implements OnModuleInit {
     });
   }
 
-  async syncRecord(record: ReturnCaseRecord): Promise<void> {
-    if (!this.dbReady()) return;
-    const latest = record.timeline[record.timeline.length - 1];
-    await this.persistRma(
-      record,
-      latest ? { status: record.status, ...latest } : undefined,
-    );
-  }
-
   getReturn(returnId: string): ReturnCaseRecord {
     const record = this.returnCases.get(returnId);
     if (!record) {
@@ -638,12 +643,14 @@ export class ReturnsRmaService implements OnModuleInit {
   /**
    * Hỗ trợ phê duyệt hồ sơ trả hàng bởi CSKH
    */
-  approveReturn(returnId: string, actor: string): ReturnCaseRecord {
-    const record = this.getReturn(returnId);
-    if (record.status !== 'REQUESTED') {
-      throw new ConflictException(`Không thể phê duyệt yêu cầu ở trạng thái ${record.status}`);
+  async approveReturn(returnId: string, actor: string): Promise<ReturnCaseRecord> {
+    await this.reload(returnId);
+    const current = this.getReturn(returnId);
+    if (current.status !== 'REQUESTED') {
+      throw new ConflictException(`Không thể phê duyệt yêu cầu ở trạng thái ${current.status}`);
     }
 
+    const record = structuredClone(current);
     const nowIso = new Date().toISOString();
     record.status = 'APPROVED';
     record.updatedAt = nowIso;
@@ -653,7 +660,7 @@ export class ReturnsRmaService implements OnModuleInit {
       note: 'CSKH đã duyệt yêu cầu trả hàng, chờ khách gửi hàng về kho.',
     });
 
-    return record;
+    return this.persistTransition(record, current.status);
   }
 
   private async syncInventoryReturnStep(
@@ -699,6 +706,7 @@ export class ReturnsRmaService implements OnModuleInit {
    * Kho tiếp nhận kiện hàng trả (SC07: OnHand +qty, Unsellable +qty, Available giữ nguyên)
    */
   async receiveRma(returnId: string, actor: string): Promise<ReturnCaseRecord> {
+    await this.reload(returnId);
     const current = this.getReturn(returnId);
     const expectedStatus = current.status;
     const record = structuredClone(current);
@@ -730,7 +738,7 @@ export class ReturnsRmaService implements OnModuleInit {
       note: `Kho đã tiếp nhận kiện hàng trả. Tồn kho chuyển vào xô Chờ kiểm định (Unsellable +${record.items.map((i) => i.quantity).reduce((a, b) => a + b, 0)}).`,
     });
 
-    return this.persistTransition(record, current, expectedStatus);
+    return this.persistTransition(record, expectedStatus);
   }
 
   /**
@@ -741,6 +749,7 @@ export class ReturnsRmaService implements OnModuleInit {
     results: Array<{ skuId: string; passedQuantity: number; failedQuantity: number }>,
     actor: string,
   ): Promise<ReturnCaseRecord> {
+    await this.reload(returnId);
     const current = this.getReturn(returnId);
     const record = structuredClone(current);
     if (record.status !== 'RECEIVED') {
@@ -848,7 +857,7 @@ export class ReturnsRmaService implements OnModuleInit {
       });
     }
 
-    await this.persistTransition(record, current, 'RECEIVED');
+    await this.persistTransition(record, 'RECEIVED');
     if (record.status === 'QC_FAILED') {
       for (const item of record.items) {
         const ceiling = this.getCeiling(record.orderId, item.skuId, record.warehouseId);
@@ -863,11 +872,10 @@ export class ReturnsRmaService implements OnModuleInit {
 
   private async persistTransition(
     record: ReturnCaseRecord,
-    previous: ReturnCaseRecord,
     expectedStatus: ReturnCaseRecord['status'],
   ): Promise<ReturnCaseRecord> {
     const current = this.getReturn(record.returnId);
-    if (current !== previous || current.status !== expectedStatus || current.linkedOrderId) {
+    if ((!this.dbReady() && current.status !== expectedStatus) || current.linkedOrderId) {
       throw new ConflictException('The return changed before the operation could be saved');
     }
     await this.persistRma(record, record.timeline[record.timeline.length - 1], expectedStatus);
@@ -878,20 +886,18 @@ export class ReturnsRmaService implements OnModuleInit {
   /**
    * Từ chối yêu cầu trả hàng -> nhả lại hạn mức returnOpenQty (I07 an toàn)
    */
-  rejectReturn(returnId: string, note: string, actor: string): ReturnCaseRecord {
-    const record = this.getReturn(returnId);
-    if (['REFUNDED', 'REJECTED'].includes(record.status)) {
-      throw new ConflictException(`Hồ sơ đã kết thúc ở trạng thái ${record.status}`);
+  async rejectReturn(returnId: string, note: string, actor: string): Promise<ReturnCaseRecord> {
+    await this.reload(returnId);
+    const current = this.getReturn(returnId);
+    if (['REFUNDED', 'REJECTED'].includes(current.status)) {
+      throw new ConflictException(`Hồ sơ đã kết thúc ở trạng thái ${current.status}`);
     }
-
-    // Nhả lại returnOpenQty
-    for (const item of record.items) {
-      const ceiling = this.getCeiling(record.orderId, item.skuId, record.warehouseId);
-      if (ceiling) {
-        ceiling.returnOpenQty = Math.max(0, ceiling.returnOpenQty - item.quantity);
-      }
+    if (current.status === 'REFUND_PENDING') {
+      throw new ConflictException('A refund is being paid for this return, so it can no longer be rejected');
     }
+    this.assertNotExchanged(current);
 
+    const record = structuredClone(current);
     const nowIso = new Date().toISOString();
     record.status = 'REJECTED';
     record.rejectionNote = note;
@@ -901,8 +907,25 @@ export class ReturnsRmaService implements OnModuleInit {
       actor,
       note: `Từ chối yêu cầu: ${note}. Đã giải phóng hạn mức trả hàng I07.`,
     });
+    await this.persistTransition(record, current.status);
+
+    // Nhả lại returnOpenQty
+    for (const item of record.items) {
+      const ceiling = this.getCeiling(record.orderId, item.skuId, record.warehouseId);
+      if (ceiling) {
+        ceiling.returnOpenQty = Math.max(0, ceiling.returnOpenQty - item.quantity);
+      }
+    }
 
     return record;
+  }
+
+  private assertNotExchanged(record: ReturnCaseRecord): void {
+    if (record.linkedOrderId) {
+      throw new ConflictException(
+        `This return is linked to exchange order ${record.linkedOrderId}, so it can no longer be refunded or rejected`,
+      );
+    }
   }
 
   /**
@@ -913,6 +936,7 @@ export class ReturnsRmaService implements OnModuleInit {
    * 4. Cập nhật trạng thái REFUNDED và refund.status = 'COMPLETED'.
    */
   async disburseRefund(returnId: string, actor: string): Promise<ReturnCaseRecord> {
+    await this.reload(returnId);
     const record = this.getReturn(returnId);
     if (record.refund?.status === 'COMPLETED' || record.status === 'REFUNDED') {
       throw new ConflictException('Hồ sơ trả hàng này đã được hoàn tiền');
@@ -923,6 +947,7 @@ export class ReturnsRmaService implements OnModuleInit {
         `Chỉ có thể hoàn tiền sau khi hoàn tất QC đạt chuẩn (trạng thái hiện tại: ${record.status})`,
       );
     }
+    this.assertNotExchanged(record);
 
     const totalPassed = record.items.reduce((sum, item) => sum + item.qcPassedQuantity, 0);
     const totalReturned = record.items.reduce((sum, item) => sum + item.quantity, 0);
@@ -941,9 +966,6 @@ export class ReturnsRmaService implements OnModuleInit {
       throw new ConflictException('Số tiền hoàn hợp lệ sau QC phải lớn hơn 0');
     }
 
-    record.shippingRefundVnd = shippingVnd;
-    record.refundableAmountVnd = amountVnd;
-
     // Ngưỡng phê duyệt hoàn tiền (P05/P10):
     // Nếu hoàn > 500.000đ: Bắt buộc phải có phiếu duyệt Maker-Checker đã APPROVED từ Quản lý
     if (amountVnd > 500_000) {
@@ -957,41 +979,68 @@ export class ReturnsRmaService implements OnModuleInit {
       }
     }
 
+    const pending = structuredClone(record);
+    pending.shippingRefundVnd = shippingVnd;
+    pending.refundableAmountVnd = amountVnd;
+    const claimedNow = pending.status === 'QC_PASSED';
+    if (claimedNow) {
+      await this.persistTransition(
+        this.withStatus(pending, 'REFUND_PENDING', actor, `Refund of ${amountVnd.toLocaleString('en-US')} VND started.`),
+        'QC_PASSED',
+      );
+    }
+    const claimed = this.getReturn(returnId);
+
     // 1. Khóa trần hoàn tiền (I03, SC08)
-    await this.paymentClient.reserveRefundCeiling(record.orderId, amountVnd, record.returnId);
+    try {
+      await this.paymentClient.reserveRefundCeiling(record.orderId, amountVnd, record.returnId);
+    } catch (error) {
+      if (claimedNow && error instanceof ConflictException) {
+        await this.persistTransition(
+          this.withStatus(claimed, 'QC_PASSED', actor, 'The refund could not be reserved, so it was not started.'),
+          'REFUND_PENDING',
+        );
+      }
+      throw error;
+    }
 
     // 2. Chuyển tiền qua đối tác / simulator
     await this.paymentClient.executeRefundPayout(record.orderId, amountVnd, record.returnId);
 
-    for (const item of record.items) {
-      const ceiling = this.getCeiling(record.orderId, item.skuId, record.warehouseId);
+    const refunded = this.withStatus(
+      claimed,
+      'REFUNDED',
+      actor,
+      `Hoàn tất chi trả hoàn tiền ${amountVnd.toLocaleString('vi-VN')} đ cho khách hàng (I03/SC08).`,
+    );
+    refunded.shippingRefundVnd = shippingVnd;
+    refunded.refundableAmountVnd = amountVnd;
+    refunded.refund = { amountVnd, goodsVnd, shippingVnd, status: 'COMPLETED' };
+    await this.persistTransition(refunded, 'REFUND_PENDING');
+
+    for (const item of refunded.items) {
+      const ceiling = this.getCeiling(refunded.orderId, item.skuId, refunded.warehouseId);
       if (ceiling) {
         ceiling.returnedAcceptedQty += item.qcPassedQuantity;
         ceiling.returnOpenQty = Math.max(0, ceiling.returnOpenQty - item.quantity);
       }
     }
 
+    return refunded;
+  }
+
+  private withStatus(
+    record: ReturnCaseRecord,
+    status: ReturnCaseRecord['status'],
+    actor: string,
+    note: string,
+  ): ReturnCaseRecord {
+    const next = structuredClone(record);
     const nowIso = new Date().toISOString();
-    record.status = 'REFUNDED';
-    record.updatedAt = nowIso;
-    record.refund = {
-      amountVnd,
-      goodsVnd,
-      shippingVnd,
-      status: 'COMPLETED',
-    };
-
-    record.timeline.push({
-      at: nowIso,
-      actor,
-      note: `Hoàn tất chi trả hoàn tiền ${amountVnd.toLocaleString(
-        'vi-VN',
-      )} đ cho khách hàng (I03/SC08).`,
-    });
-
-    await this.syncRecord(record);
-
-    return record;
+    next.status = status;
+    next.updatedAt = nowIso;
+    next.timeline.push({ at: nowIso, actor, note });
+    return next;
   }
 
   /**
@@ -1020,6 +1069,7 @@ export class ReturnsRmaService implements OnModuleInit {
     replacementSkuId?: string,
     actor = 'support-agent',
   ): Promise<ReturnCaseRecord> {
+    await this.reload(returnId);
     const current = this.getReturn(returnId);
     if (current.status !== 'QC_PASSED') {
       throw new ConflictException('The return must pass warehouse QC before an exchange can be linked');
@@ -1044,7 +1094,7 @@ export class ReturnsRmaService implements OnModuleInit {
       note: `Linked exchange order ${linkedOrderId} for replacement SKU ${targetSku} (B06).`,
     });
 
-    return this.persistTransition(record, current, 'QC_PASSED');
+    return this.persistTransition(record, 'QC_PASSED');
   }
 
   /**

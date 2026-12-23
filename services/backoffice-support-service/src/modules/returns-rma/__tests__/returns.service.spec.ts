@@ -139,7 +139,7 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
 
     expect(service.getCeiling('O-001', 'SKU-BALO-BLACK-20L')?.returnOpenQty).toBe(1);
 
-    const rejected = service.rejectReturn(rma.returnId, 'Customer cancelled', 'support-user');
+    const rejected = await service.rejectReturn(rma.returnId, 'Customer cancelled', 'support-user');
     expect(rejected.status).toBe('REJECTED');
     expect(service.getCeiling('O-001', 'SKU-BALO-BLACK-20L')?.returnOpenQty).toBe(0);
   });
@@ -249,4 +249,30 @@ describe('ReturnsRmaService (P8-T02, B06, I07, SC07)', () => {
       else process.env.FULFILLMENT_SERVICE_URL = prevFulfillmentUrl;
     }
   });
+
+  it('saves a paid refund even when a slower read put an older status back in the cache', async () => {
+    const previousUrl = process.env.DATABASE_URL_SUPPORT;
+    process.env.DATABASE_URL_SUPPORT = 'postgres://unit-test';
+    try {
+      const rma = await service.openRmaRequest({
+        orderId: 'O-001',
+        reason: 'CHANGED_MIND',
+        lines: [{ skuId: 'SKU-BALO-BLACK-20L', quantity: 1 }],
+      });
+      await service.receiveRma(rma.returnId, 'wh-staff');
+      await service.submitQcResult(rma.returnId, [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 0 }], 'qc-staff');
+      const stale = structuredClone(service.getReturn(rma.returnId));
+      const payout = paymentClient.executeRefundPayout.bind(paymentClient);
+      jest.spyOn(paymentClient, 'executeRefundPayout').mockImplementationOnce(async (orderId, amountVnd, referenceId) => {
+        service.updateRecord(stale);
+        return payout(orderId, amountVnd, referenceId);
+      });
+
+      await expect(service.disburseRefund(rma.returnId, 'finance-lead')).resolves.toMatchObject({ status: 'REFUNDED' });
+    } finally {
+      if (previousUrl === undefined) delete process.env.DATABASE_URL_SUPPORT;
+      else process.env.DATABASE_URL_SUPPORT = previousUrl;
+    }
+  });
 });
+

@@ -204,8 +204,7 @@ export class AppController {
   async approveBackofficeReturn(@Req() req: any, @Param('rmaId') rmaId: string) {
     await this.returnsService.ensureHydrated();
     const actor = req.user?.userId || 'support-agent';
-    const item = this.returnsService.approveReturn(rmaId, actor);
-    await this.returnsService.syncRecord(item);
+    const item = await this.returnsService.approveReturn(rmaId, actor);
     return new ApiResult(item, 'Return request approved successfully');
   }
 
@@ -339,8 +338,7 @@ export class AppController {
   ) {
     await this.returnsService.ensureHydrated();
     const actor = req.user?.userId || 'support-agent';
-    const item = this.returnsService.rejectReturn(rmaId, note || 'Ineligible return request', actor);
-    await this.returnsService.syncRecord(item);
+    const item = await this.returnsService.rejectReturn(rmaId, note || 'Ineligible return request', actor);
     return new ApiResult(item, 'Return request rejected and ceiling released');
   }
 
