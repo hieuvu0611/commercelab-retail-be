@@ -3,6 +3,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Headers,
   NotFoundException,
   Param,
   Post,
@@ -467,25 +468,20 @@ export class AppController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('SUPPORT_LEAD', 'WAREHOUSE_MGR', 'FINANCE_MGR', 'OPS_MGR', 'ACCESS_ADMIN', 'ADMIN')
   async listAuditLogs(
+    @Headers('authorization') authorization?: string,
+    @Query('source') source?: string,
     @Query('actorId') actorId?: string,
     @Query('event') event?: string,
-    @Query('source') source?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
-    const items = await this.auditLogs.listAuditLogs({
-      actorId,
-      event,
-      source,
-      from,
-      to,
-    });
-    return new ApiResult(items, 'Audit logs retrieved successfully', {
-      total: items.length,
-      page: 1,
-      pageCount: 1,
-      limit: items.length || 50,
-    });
+    const { items, ...metadata } = await this.auditLogs.listAuditLogs(
+      { source, actorId, event, from, to, page, limit },
+      authorization,
+    );
+    return new ApiResult(items, 'Audit logs retrieved successfully', metadata);
   }
 
   // ==========================================

@@ -1,142 +1,239 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { DatabaseService } from '../../database/database.service';
-import { redactObject } from '../../common/privacy/pii-redactor';
+import { redactObject, redactText } from '../../common/privacy/pii-redactor';
+
+export type AuditSource = 'IAM' | 'APPROVAL' | 'RETURNS';
 
 export interface AuditLogEntry {
   id: string;
-  source: 'IAM' | 'APPROVAL' | 'EXCEPTION_CASE' | 'RETURNS';
+  source: AuditSource;
   event: string;
   actorUserId: string;
-  targetId?: string;
-  outcome: 'SUCCESS' | 'FAILURE' | 'BLOCKED';
-  reason?: string;
-  detail?: Record<string, any>;
+  targetId: string;
+  outcome: string;
+  reason: string;
+  detail: Record<string, unknown>;
   at: string;
+}
+
+export interface AuditLogQuery {
+  source?: string;
+  actorId?: string;
+  event?: string;
+  from?: string;
+  to?: string;
+  page?: string;
+  limit?: string;
+}
+
+export interface AuditLogPage {
+  items: AuditLogEntry[];
+  total: number;
+  page: number;
+  pageCount: number;
+  limit: number;
+}
+
+interface Filter {
+  actorId: string;
+  event: string;
+  from: string | null;
+  to: string | null;
+  page: number;
+  limit: number;
+}
+
+interface IamRow {
+  id: string;
+  event: string;
+  actorUserId: string;
+  targetUserId: string;
+  outcome: string;
+  reason: string;
+  detail: Record<string, unknown> | null;
+  at: string;
+}
+
+interface IamResponse {
+  data: IamRow[];
+  metadata: { total: number; page: number; pageCount: number; limit: number };
+}
+
+interface SupportRow {
+  id: string;
+  event: string;
+  actor_user_id: string;
+  target_id: string;
+  reason: string;
+  at: Date;
+}
+
+interface SupportSource {
+  columns: string;
+  from: string;
+  actor: string;
+  event: string;
+  at: string;
+  tieBreaker: string;
+}
+
+const SUPPORT_SOURCES: Record<'APPROVAL' | 'RETURNS', SupportSource> = {
+  APPROVAL: {
+    columns: `approval_id AS id, 'APPROVAL_' || status AS event,
+      COALESCE(checker_user_id, maker_user_id) AS actor_user_id, reference_id AS target_id,
+      COALESCE(decision_note, reason, '') AS reason, updated_at AS at`,
+    from: 'support.approval_requests',
+    actor: 'COALESCE(checker_user_id, maker_user_id)',
+    event: `'APPROVAL_' || status`,
+    at: 'updated_at',
+    tieBreaker: 'approval_id',
+  },
+  RETURNS: {
+    columns: `id::text AS id, 'RETURN_' || status AS event, actor AS actor_user_id, rma_id AS target_id,
+      COALESCE(note, '') AS reason, created_at AS at`,
+    from: 'support.rma_timeline',
+    actor: 'actor',
+    event: `'RETURN_' || status`,
+    at: 'created_at',
+    tieBreaker: 'rma_timeline.id',
+  },
+};
+
+const DEFAULT_LIMIT = 25;
+const MAX_LIMIT = 100;
+const MAX_PAGE = 1_000_000;
+const IAM_TIMEOUT_MS = 5000;
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+function parseFilter(query: AuditLogQuery): Filter {
+  const errors: Record<string, string[]> = {};
+  const wholeNumber = (name: 'page' | 'limit', fallback: number, max: number): number => {
+    const raw = query[name];
+    if (!raw) return fallback;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 1 || value > max) {
+      errors[name] = [`${name} must be a whole number from 1 to ${max}`];
+    }
+    return value;
+  };
+  const moment = (name: 'from' | 'to'): string | null => {
+    const raw = query[name];
+    if (!raw) return null;
+    if (!DATE_TIME.test(raw) || Number.isNaN(Date.parse(raw))) {
+      errors[name] = [`${name} must be a date and time such as 2026-01-31T00:00:00Z`];
+    }
+    return raw;
+  };
+  const filter = {
+    actorId: query.actorId ?? '',
+    event: query.event ?? '',
+    from: moment('from'),
+    to: moment('to'),
+    page: wholeNumber('page', 1, MAX_PAGE),
+    limit: wholeNumber('limit', DEFAULT_LIMIT, MAX_LIMIT),
+  };
+  if (Object.keys(errors).length > 0) {
+    throw new UnprocessableEntityException({
+      code: 'VALIDATION_FAILED',
+      message: 'Request validation failed',
+      errors,
+    });
+  }
+  return filter;
 }
 
 @Injectable()
 export class AuditLogsService {
-  private readonly inMemoryLogs: AuditLogEntry[] = [
-    {
-      id: 'AUD-001',
-      source: 'IAM',
-      event: 'LOGIN_SUCCESS',
-      actorUserId: 'admin-user',
-      targetId: 'admin-user',
-      outcome: 'SUCCESS',
-      detail: { ip: '127.0.0.1', email: 'a***@example.com' },
-      at: new Date(Date.now() - 3600 * 1000).toISOString(),
-    },
-    {
-      id: 'AUD-002',
-      source: 'APPROVAL',
-      event: 'APPROVAL_DECIDED',
-      actorUserId: 'lead-binh',
-      targetId: 'APP-001',
-      outcome: 'SUCCESS',
-      reason: 'Approved after verifying damage photo',
-      detail: { requestType: 'EXCEPTION_REFUND', amountVnd: 270000 },
-      at: new Date(Date.now() - 1800 * 1000).toISOString(),
-    },
-    {
-      id: 'AUD-003',
-      source: 'EXCEPTION_CASE',
-      event: 'CASE_ASSIGNED',
-      actorUserId: 'ops-lead',
-      targetId: 'CASE-SC11-001',
-      outcome: 'SUCCESS',
-      reason: 'Assigned within 30-min SLA to finance officer',
-      detail: { ownerId: 'finance-an' },
-      at: new Date(Date.now() - 600 * 1000).toISOString(),
-    },
-  ];
+  private readonly logger = new Logger(AuditLogsService.name);
 
-  constructor(private readonly db?: DatabaseService) {}
+  constructor(private readonly db: DatabaseService) {}
 
-  record(entry: Omit<AuditLogEntry, 'id' | 'at'> & { at?: string }): AuditLogEntry {
-    const id = `AUD-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    const log: AuditLogEntry = {
-      id,
-      at: entry.at || new Date().toISOString(),
-      ...entry,
-      detail: this.maskPii(entry.detail),
+  async listAuditLogs(query: AuditLogQuery, authorization: string | undefined): Promise<AuditLogPage> {
+    const source = query.source || 'IAM';
+    if (source !== 'IAM' && source !== 'APPROVAL' && source !== 'RETURNS') {
+      throw new BadRequestException('source must be IAM, APPROVAL or RETURNS');
+    }
+    const filter = parseFilter(query);
+    try {
+      return source === 'IAM'
+        ? await this.listFromIam(filter, authorization)
+        : await this.listFromSupport(source, filter);
+    } catch (error) {
+      this.logger.error(redactText(`Audit source ${source} cannot be read: ${String(error)}`));
+      throw new ServiceUnavailableException('The audit log cannot be read');
+    }
+  }
+
+  private async listFromIam(filter: Filter, authorization: string | undefined): Promise<AuditLogPage> {
+    const params = new URLSearchParams({ page: String(filter.page), limit: String(filter.limit) });
+    for (const name of ['actorId', 'event', 'from', 'to'] as const) {
+      const value = filter[name];
+      if (value) params.set(name, value);
+    }
+    const base = process.env.IAM_SERVICE_URL || 'http://localhost:8087';
+    const response = await fetch(`${base}/api/v1/admin/audit-logs?${params.toString()}`, {
+      headers: authorization ? { Authorization: authorization } : {},
+      signal: AbortSignal.timeout(IAM_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`IAM answered ${response.status}`);
+    const { data, metadata } = (await response.json()) as IamResponse;
+    return {
+      items: data.map((row) => ({
+        id: `IAM-${row.id}`,
+        source: 'IAM' as const,
+        event: row.event,
+        actorUserId: row.actorUserId || row.targetUserId,
+        targetId: row.targetUserId,
+        outcome: row.outcome,
+        reason: redactText(row.reason),
+        detail: redactObject(row.detail ?? {}) ?? {},
+        at: row.at,
+      })),
+      total: metadata.total,
+      page: metadata.page,
+      pageCount: metadata.pageCount,
+      limit: metadata.limit,
     };
-    this.inMemoryLogs.unshift(log);
-    return log;
   }
 
-  async listAuditLogs(filters?: {
-    actorId?: string;
-    event?: string;
-    source?: string;
-    from?: string;
-    to?: string;
-  }): Promise<AuditLogEntry[]> {
-    if (this.db) {
-      try {
-        const query = `
-          SELECT id::text, 'IAM' as source, event, COALESCE(actor_user_id, '') as actor_user_id,
-                 COALESCE(target_user_id, '') as target_id, outcome, COALESCE(reason, '') as reason,
-                 detail, at
-          FROM iam.auth_audit_logs
-          ORDER BY id DESC
-          LIMIT 50
-        `;
-        const res = await this.db.query(query);
-        if (res.rows && res.rows.length > 0) {
-          const dbLogs: AuditLogEntry[] = res.rows.map((r: any) => ({
-            id: `IAM-${r.id}`,
-            source: 'IAM',
-            event: r.event,
-            actorUserId: r.actor_user_id,
-            targetId: r.target_id,
-            outcome: (r.outcome || 'SUCCESS').toUpperCase(),
-            reason: r.reason,
-            detail: this.maskPii(r.detail),
-            at: new Date(r.at).toISOString(),
-          }));
-          return this.applyFilters([...this.inMemoryLogs, ...dbLogs], filters);
-        }
-      } catch {
-        // Fallback in-memory
-      }
-    }
-
-    return this.applyFilters(this.inMemoryLogs, filters);
-  }
-
-  private applyFilters(
-    logs: AuditLogEntry[],
-    filters?: {
-      actorId?: string;
-      event?: string;
-      source?: string;
-      from?: string;
-      to?: string;
-    },
-  ): AuditLogEntry[] {
-    let result = [...logs];
-    if (filters?.actorId) {
-      result = result.filter((l) => l.actorUserId === filters.actorId);
-    }
-    if (filters?.event) {
-      result = result.filter((l) => l.event === filters.event);
-    }
-    if (filters?.source) {
-      result = result.filter((l) => l.source === filters.source);
-    }
-    if (filters?.from) {
-      const fromTime = new Date(filters.from).getTime();
-      result = result.filter((l) => new Date(l.at).getTime() >= fromTime);
-    }
-    if (filters?.to) {
-      const toTime = new Date(filters.to).getTime();
-      result = result.filter((l) => new Date(l.at).getTime() <= toTime);
-    }
-    return result.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
-  }
-
-  maskPii(detail?: Record<string, any>): Record<string, any> | undefined {
-    return redactObject(detail);
+  private async listFromSupport(source: 'APPROVAL' | 'RETURNS', filter: Filter): Promise<AuditLogPage> {
+    const table = SUPPORT_SOURCES[source];
+    const where = `FROM ${table.from}
+      WHERE ($1::text = '' OR ${table.actor} = $1::text)
+        AND ($2::text = '' OR ${table.event} = $2::text)
+        AND ($3::timestamptz IS NULL OR ${table.at} >= $3::timestamptz)
+        AND ($4::timestamptz IS NULL OR ${table.at} < $4::timestamptz)`;
+    const conditions = [filter.actorId, filter.event, filter.from, filter.to];
+    const count = await this.db.query<{ total: string }>(`SELECT count(*) AS total ${where}`, conditions);
+    const rows = await this.db.query<SupportRow>(
+      `SELECT ${table.columns} ${where}
+       ORDER BY ${table.at} DESC, ${table.tieBreaker} DESC
+       LIMIT $5 OFFSET $6`,
+      [...conditions, filter.limit, (filter.page - 1) * filter.limit],
+    );
+    const total = Number(count.rows[0].total);
+    return {
+      items: rows.rows.map((row) => ({
+        id: row.id,
+        source,
+        event: row.event,
+        actorUserId: row.actor_user_id,
+        targetId: row.target_id,
+        outcome: 'SUCCESS',
+        reason: redactText(row.reason),
+        detail: {},
+        at: row.at.toISOString(),
+      })),
+      total,
+      page: filter.page,
+      pageCount: Math.ceil(total / filter.limit),
+      limit: filter.limit,
+    };
   }
 }
