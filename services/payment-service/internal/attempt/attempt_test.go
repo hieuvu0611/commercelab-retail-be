@@ -185,6 +185,15 @@ func TestEventsForAnnounceCaptureUnknownAndLateRefund(t *testing.T) {
 		evs[0].Payload["amountVnd"] != int64(660000) || evs[0].Payload["expectedAmountVnd"] != int64(660000) || evs[0].Payload["late"] != false {
 		t.Fatalf("captured events = %+v", evs)
 	}
+	if evs[0].Payload["paymentMethod"] != MethodPrepaid {
+		t.Fatalf("captured method = %v", evs[0].Payload["paymentMethod"])
+	}
+	cash := cur
+	cash.PaymentMethod, cash.Status = MethodCOD, StatusCODPending
+	collected, cashChange := apply(t, cash, OutcomeCODCollected, 660000, t0)
+	if got := EventsFor(cash, collected, cashChange, t0); len(got) != 1 || got[0].Payload["paymentMethod"] != MethodCOD {
+		t.Fatalf("cash captured events = %+v", got)
+	}
 
 	unknown, ch := apply(t, cur, OutcomeUnknown, 0, t0.Add(time.Minute))
 	evs = EventsFor(cur, unknown, ch, t0)

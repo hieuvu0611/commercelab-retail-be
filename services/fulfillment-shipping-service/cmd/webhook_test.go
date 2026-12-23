@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/services/fulfillment-shipping-service/internal/shipment"
 )
 
@@ -204,5 +205,107 @@ func TestWithoutAConfiguredSecretNothingValidates(t *testing.T) {
 	body := `{"eventId":"c-1","shipmentId":"SHP-O-1","type":"IN_TRANSIT"}`
 	if rec := e.carrier(t, body, "sign"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status %d", rec.Code)
+	}
+}
+
+type eventRecorder struct {
+	shipment.Store
+	mu     sync.Mutex
+	events []events.DomainEvent
+}
+
+func (r *eventRecorder) SaveWith(ctx context.Context, s shipment.Shipment, expectedVersion int64, o shipment.SaveOptions) error {
+	if err := r.Store.SaveWith(ctx, s, expectedVersion, o); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, o.Events...)
+	return nil
+}
+
+func (r *eventRecorder) codEvents() []events.DomainEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []events.DomainEvent
+	for _, e := range r.events {
+		if e.EventType == events.EventPaymentCODCollected || e.EventType == events.EventPaymentCODCancelled {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func dispatchedParcel(t *testing.T, orderID, paymentMethod string, codAmount int64) (*env, *eventRecorder, string) {
+	t.Helper()
+	e := webhookEnv(t)
+	s, err := shipment.NewWithCOD(orderID, "user-1", "WH-HCM-01", paymentMethod, codAmount, []shipment.Item{{SkuID: "SKU-A", Quantity: 2}, {SkuID: "SKU-B", Quantity: 1}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.store.Create(context.Background(), s, "evt-"+orderID); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &eventRecorder{Store: e.store}
+	e.srv = NewServer(Deps{Shipments: recorder, Stock: &fakeStock{}, WebhookSecret: webhookSecret, Timeline: e.tl, Now: func() time.Time { return t0 }})
+	pack(t, e, s.ShipmentID, &hcmStaff)
+	if rec := e.call(t, "POST", "/api/v1/admin/shipments/"+s.ShipmentID+"/handover", `{}`, &hcmStaff); rec.Code != 200 {
+		t.Fatalf("handover: %d %s", rec.Code, rec.Body)
+	}
+	return e, recorder, s.ShipmentID
+}
+
+func partialNotice(shipmentID, extra string) string {
+	return `{"eventId":"c-1","shipmentId":"` + shipmentID + `","type":"PARTIALLY_DELIVERED","items":[{"skuId":"SKU-A","quantity":1}]` + extra + `}`
+}
+
+func TestAPartialCashDeliveryRecordsExactlyTheCashTaken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra     string
+		eventType string
+		amount    any
+	}{
+		"part of the amount": {`,"codCollectedVnd":100000`, events.EventPaymentCODCollected, int64(100000)},
+		"the whole amount":   {`,"codCollectedVnd":300000`, events.EventPaymentCODCollected, int64(300000)},
+		"no cash":            {`,"codCollectedVnd":0`, events.EventPaymentCODCancelled, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, recorder, id := dispatchedParcel(t, "O-COD", "COD", 300000)
+			if rec := e.carrier(t, partialNotice(id, tc.extra), "sign"); rec.Code != 200 {
+				t.Fatalf("notice: %d %s", rec.Code, rec.Body)
+			}
+			got := recorder.codEvents()
+			if len(got) != 1 || got[0].EventType != tc.eventType || got[0].Payload["amountVnd"] != tc.amount {
+				t.Fatalf("cash events = %+v", got)
+			}
+			if tc.eventType == events.EventPaymentCODCancelled && got[0].Payload["reason"] != "PARTIAL_DELIVERY_NO_CASH" {
+				t.Fatalf("reason = %v", got[0].Payload["reason"])
+			}
+		})
+	}
+}
+
+func TestAPartialDeliveryWithAWrongCashAmountChangesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		method string
+		amount int64
+		extra  string
+	}{
+		"missing":           {"COD", 300000, ""},
+		"negative":          {"COD", 300000, `,"codCollectedVnd":-1`},
+		"above the amount":  {"COD", 300000, `,"codCollectedVnd":300001`},
+		"prepaid with cash": {"PREPAID", 0, `,"codCollectedVnd":0`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, recorder, id := dispatchedParcel(t, "O-BAD", tc.method, tc.amount)
+			rec := e.carrier(t, partialNotice(id, tc.extra), "sign")
+			if rec.Code != 400 || errCode(t, rec) != "VALIDATION_FAILED" {
+				t.Fatalf("notice: %d %s", rec.Code, rec.Body)
+			}
+			s, _ := e.store.Get(context.Background(), id)
+			if s.Status == shipment.StatusPartiallyDelivered || len(recorder.codEvents()) != 0 {
+				t.Fatalf("shipment changed: %+v", s)
+			}
+		})
 	}
 }

@@ -75,3 +75,30 @@ func TestPostgresStoreContractAndLateCapture(t *testing.T) {
 		}
 	})
 }
+
+func TestPostgresCODParcelContract(t *testing.T) {
+	r := newResilienceRun(t)
+	t.Cleanup(func() {
+		if _, err := r.pool.Exec(context.Background(), `DELETE FROM payments.cod_parcel_outcomes WHERE shipment_id LIKE '%'||$1||'%'`, r.id); err != nil {
+			t.Errorf("clean up: %v", err)
+		}
+	})
+	var n atomic.Int64
+	uniq := func(p string) string { return fmt.Sprintf("%s-%s-%d", p, r.id, n.Add(1)) }
+	runCODParcelContract(t, r.store, uniq, func(orderID string) []int64 {
+		rows, err := r.pool.Query(r.ctx, `SELECT (payload->>'amountVnd')::bigint FROM payments.outbox_events WHERE aggregate_id = $1 AND event_type = 'payment.captured.v1' ORDER BY id`, orderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []int64
+		for rows.Next() {
+			var amount int64
+			if err := rows.Scan(&amount); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, amount)
+		}
+		return out
+	})
+}
