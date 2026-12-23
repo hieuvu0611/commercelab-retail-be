@@ -13,6 +13,8 @@ ENV_FILE="${STATE_DIR}/.env"
 export MFA_REQUIRED=true
 export LOCAL_PAYMENT_ENABLED=true
 export RELIABILITY_RUNS_ENABLED=true
+export FAULT_INJECTION_ENABLED=true
+export CONTAINER_APP_ENV=staging
 
 endpoint() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "${STATE_DIR}/endpoints.json" "$1"
@@ -44,6 +46,8 @@ start_runner() {
     --database-stop "${compose} stop postgres" --database-start "${compose} start postgres" \
     --redis-stop "${compose} stop redis" --redis-start "${compose} start redis" \
     --broker-stop "${compose} stop redpanda" --broker-start "${compose} start redpanda" \
+    --compose "${compose} --profile app" \
+    --migrate-command "bash ${SCRIPT_DIR}/staging-stack.sh migrate --project ${PROJECT} --state-dir ${STATE_DIR}" \
     >"${STATE_DIR}/runner.log" 2>&1 &
   echo $! >"${STATE_DIR}/runner.pid"
 }

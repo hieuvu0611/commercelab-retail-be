@@ -11,6 +11,7 @@ usage() {
 Usage:
   staging-stack.sh up      --project <name> --state-dir <dir> [--be-dir <path>] [--cleanup-on-fail]
   staging-stack.sh smoke   --project <name> --state-dir <dir>
+  staging-stack.sh migrate --project <name> --state-dir <dir>
   staging-stack.sh redeploy --project <name> --state-dir <dir> --be-dir <path>
   staging-stack.sh backup  --project <name> --state-dir <dir> --backup-dir <dir>
   staging-stack.sh restore --project <name> --state-dir <dir> --backup-dir <dir> [--be-dir <path>] [--cleanup-on-fail]
@@ -338,6 +339,10 @@ case "${CMD}" in
     ;;
   smoke)
     run_smoke
+    ;;
+  migrate)
+    load_env
+    make -C "${TARGET_BE_DIR}" migrate
     ;;
   redeploy)
     load_env
