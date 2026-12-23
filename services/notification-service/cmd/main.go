@@ -219,26 +219,6 @@ func main() {
 		}
 	}()
 
-	// Seed sample notifications for development users.
-	dispatcher.Dispatch(domain.NotificationItem{
-		NotificationID: "NOTI-INIT-01",
-		EventID:        "evt-seed-01",
-		RecipientID:    "user-lan",
-		Channel:        "IN_APP",
-		Category:       "ORDER_CONFIRMED",
-		Title:          "Order O-001 confirmed",
-		Message:        "Warehouse WH-HCM-01 is packing your order items.",
-	})
-	dispatcher.Dispatch(domain.NotificationItem{
-		NotificationID: "NOTI-INIT-02",
-		EventID:        "evt-seed-02",
-		RecipientID:    "warehouse-minh",
-		Channel:        "IN_APP",
-		Category:       "WAREHOUSE_STOP_SIGNAL",
-		Title:          "Alert: Stop packing request for S-001",
-		Message:        "Customer requested cancellation of order O-001. Confirm stop before courier handover (SC06).",
-	})
-
 	log.Printf("[notification-service] listening on :%s (schema: notifications, mongo: notify_user_inboxes)", port)
 	if err := httpserver.ListenAndServe(":"+port, NewServer(dispatcher, hub, defaultKeepAlive)); err != nil {
 		log.Fatal(err)
