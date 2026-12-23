@@ -344,7 +344,7 @@ func TestStopShipmentSendsParcelsInTheFieldsFulfillmentAccepts(t *testing.T) {
 func TestPaymentsCloseAttemptForCancelSendsTheReason(t *testing.T) {
 	t.Cleanup(internalauth.Reset)
 	_ = internalauth.Configure("0123456789abcdef0123456789abcdef")
-	var got map[string]string
+	var got map[string]any
 	var path, key string
 	status := http.StatusOK
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -355,11 +355,11 @@ func TestPaymentsCloseAttemptForCancelSendsTheReason(t *testing.T) {
 	}))
 	defer srv.Close()
 	p := NewPayments(srv.URL, client())
-	if err := p.CloseAttemptForCancel(context.Background(), "PAY-O-1"); err != nil || path != "/api/v1/payments/attempts/PAY-O-1/close" || got["reason"] != "ORDER_CANCELLED" || key == "" {
+	if err := p.CloseAttemptForCancel(context.Background(), "PAY-O-1", 30000); err != nil || got["keepVnd"] != float64(30000) || path != "/api/v1/payments/attempts/PAY-O-1/close" || got["reason"] != "ORDER_CANCELLED" || key == "" {
 		t.Fatalf("err=%v path=%s body=%v key=%q", err, path, got, key)
 	}
 	status = http.StatusNotFound
-	if err := p.CloseAttemptForCancel(context.Background(), "PAY-O-1"); err != nil {
+	if err := p.CloseAttemptForCancel(context.Background(), "PAY-O-1", 30000); err != nil {
 		t.Fatalf("an unknown attempt counts as closed: %v", err)
 	}
 }

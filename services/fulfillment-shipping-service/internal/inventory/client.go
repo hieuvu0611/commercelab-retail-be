@@ -79,3 +79,26 @@ func (c *Client) ReleaseOrderCommitted(ctx context.Context, orderID string) erro
 	}
 	return err
 }
+
+func (c *Client) ReceiveReturn(ctx context.Context, key, warehouseID, skuID string, quantity int64) error {
+	return c.returnStep(ctx, "receive", key, warehouseID, skuID, quantity)
+}
+
+func (c *Client) PassReturn(ctx context.Context, key, warehouseID, skuID string, quantity int64) error {
+	return c.returnStep(ctx, "qc-pass", key, warehouseID, skuID, quantity)
+}
+
+func (c *Client) FailReturn(ctx context.Context, key, warehouseID, skuID string, quantity int64) error {
+	return c.returnStep(ctx, "qc-fail", key, warehouseID, skuID, quantity)
+}
+
+func (c *Client) returnStep(ctx context.Context, step, key, warehouseID, skuID string, quantity int64) error {
+	body := map[string]any{"warehouseId": warehouseID, "skuId": skuID, "quantity": quantity}
+	_, err := c.c.Do(ctx, http.MethodPost, c.base+"/api/v1/inventory/returns/"+step,
+		svcclient.Options{Internal: true, IdempotencyKey: key}, body, nil)
+	var apiErr *svcclient.APIError
+	if errors.As(err, &apiErr) && apiErr.Status < http.StatusInternalServerError {
+		return ErrRejected
+	}
+	return err
+}

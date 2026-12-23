@@ -1,96 +1,111 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { ReturnsRmaService } from '../returns.service';
+import { ExchangeRefused, OrderClient, OrderDetail } from '../order.client';
 import { PaymentClient } from '../payment.client';
 import { MakerCheckerPolicyService } from '../../../common/guards/maker-checker.guard';
 import { DatabaseService } from '../../../database/database.service';
 import { seedSc01Order } from './sc01-order.fixture';
 
-describe('Exchange Orders (P8-T06, B06)', () => {
+const skuId = 'SKU-BALO-BLACK-20L';
+const request = { lines: [{ skuId, replacementSkuId: 'SKU-BALO-RED-20L' }], sellerFault: false };
+
+const replacement = (status: string): OrderDetail => ({
+  orderId: 'O-NEW',
+  customerId: 'cust-default',
+  status,
+  paymentMethod: 'EXCHANGE',
+  shippingFeeVnd: 0,
+  items: [],
+});
+
+describe('exchange of a return', () => {
   let service: ReturnsRmaService;
-  let paymentClient: PaymentClient;
-  let makerChecker: MakerCheckerPolicyService;
-  let mockDb: any;
+  let payments: PaymentClient;
+  let orders: OrderClient;
+  let create: jest.SpyInstance;
+  let returnId: string;
 
-  beforeEach(() => {
-    mockDb = {
-      query: jest.fn().mockResolvedValue({ rows: [], rowCount: 1 }),
-      transaction: (work: (client: typeof mockDb) => Promise<unknown>) => work(mockDb),
-      ping: jest.fn().mockResolvedValue(true),
-    };
-    paymentClient = new PaymentClient();
-    makerChecker = new MakerCheckerPolicyService(mockDb as DatabaseService);
-    service = new ReturnsRmaService(mockDb as DatabaseService, paymentClient, makerChecker);
-    seedSc01Order(service, paymentClient);
+  beforeEach(async () => {
+    payments = new PaymentClient();
+    orders = new OrderClient();
+    create = jest.spyOn(orders, 'createExchange').mockResolvedValue({ orderId: 'O-NEW' });
+    jest.spyOn(orders, 'getOrder').mockResolvedValue(replacement('CONFIRMED'));
+    service = new ReturnsRmaService(new DatabaseService(), payments, new MakerCheckerPolicyService(), orders);
+    seedSc01Order(service, payments);
+    ({ returnId } = await service.openRmaRequest({ orderId: 'O-001', reason: 'DEFECTIVE', lines: [{ skuId, quantity: 1 }] }));
+    await service.receiveRma(returnId, 'warehouse');
+    await service.submitQcResult(returnId, [{ skuId, passedQuantity: 1, failedQuantity: 0 }], 'quality');
   });
 
-  it('links a new exchange order without mutating old order lines (B06)', async () => {
-    const rma = await service.openRmaRequest({
-      orderId: 'O-001',
-      reason: 'DEFECTIVE',
-      lines: [{ skuId: 'SKU-BALO-BLACK-20L', quantity: 1 }],
+  it('stores the replacement order and pays nothing', async () => {
+    await expect(service.exchangeReturn(returnId, request, 'support')).resolves.toMatchObject({
+      linkedOrderId: 'O-NEW',
       isExchange: true,
+      refundableAmountVnd: 0,
+      items: [{ skuId, acceptedQuantity: 1 }],
     });
+    expect(create).toHaveBeenCalledWith({
+      returnId,
+      originalOrderId: 'O-001',
+      warehouseId: 'WH-HCM-01',
+      attempt: 1,
+      items: [{ skuId: 'SKU-BALO-RED-20L', replacesSkuId: skuId, quantity: 1 }],
+    });
+    await expect(service.disburseRefund(returnId, 'finance')).rejects.toThrow(/linked to exchange order/);
+    await expect(service.rejectReturn(returnId, 'no', 'support')).rejects.toThrow(/linked to exchange order/);
+    await expect(service.exchangeReturn(returnId, request, 'support')).rejects.toThrow(ConflictException);
+  });
 
-    await expect(service.createLinkedExchangeOrder(rma.returnId)).rejects.toThrow(ConflictException);
-    await service.receiveRma(rma.returnId, 'wh-staff');
-    await expect(service.createLinkedExchangeOrder(rma.returnId)).rejects.toThrow(ConflictException);
-    await service.submitQcResult(
-      rma.returnId,
-      [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 0 }],
-      'qc-staff',
-    );
+  it('frees the return when the replacement is refused and counts the next attempt', async () => {
+    create.mockRejectedValueOnce(new ExchangeRefused('The replacement is out of stock in this warehouse'));
+    await expect(service.exchangeReturn(returnId, request, 'support')).rejects.toThrow('out of stock');
+    expect(service.getReturn(returnId)).toMatchObject({ isExchange: false });
+    expect(service.getReturn(returnId).linkedOrderId).toBeUndefined();
+    await service.exchangeReturn(returnId, request, 'support');
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ attempt: 2 }));
+  });
 
-    const exchanged = await service.createLinkedExchangeOrder(
-      rma.returnId,
-      'SKU-BALO-RED-20L',
-      'support-agent',
-    );
+  it('keeps the claim while the outcome is unknown so only a retry can continue', async () => {
+    create.mockRejectedValueOnce(new ServiceUnavailableException('order service unavailable'));
+    await expect(service.exchangeReturn(returnId, request, 'support')).rejects.toThrow(ServiceUnavailableException);
+    await expect(service.decideRefund(returnId, { lines: [{ skuId, acceptedQuantity: 1 }], sellerFault: false }, 'support'))
+      .rejects.toThrow(ConflictException);
+    await expect(service.exchangeReturn(returnId, request, 'support')).resolves.toMatchObject({ linkedOrderId: 'O-NEW' });
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ attempt: 1 }));
+  });
 
-    expect(exchanged.isExchange).toBe(true);
-    expect(exchanged.linkedOrderId).toBe(`O-EXCH-${rma.returnId}`);
-    expect(exchanged.items[0].skuId).toBe('SKU-BALO-BLACK-20L'); // original SKU unchanged
-    expect(mockDb.query).toHaveBeenCalledWith(
-      expect.stringContaining('INSERT INTO support.rma_timeline'),
-      expect.arrayContaining([rma.returnId, expect.stringContaining('Linked exchange order')]),
-    );
-
-    // Repeated call throws ConflictException
+  it('allows a refund decision once the replacement was cancelled', async () => {
+    await service.exchangeReturn(returnId, request, 'support');
+    jest.spyOn(orders, 'getOrder').mockResolvedValue(replacement('CANCELLED'));
     await expect(
-      service.createLinkedExchangeOrder(rma.returnId, 'SKU-BALO-RED-20L', 'support-agent'),
-    ).rejects.toThrow(ConflictException);
+      service.decideRefund(returnId, { lines: [{ skuId, acceptedQuantity: 1 }], sellerFault: false }, 'support'),
+    ).resolves.toMatchObject({ refundableAmountVnd: 270_000 });
+    expect(service.getReturn(returnId).linkedOrderId).toBeUndefined();
   });
 
-  it('can neither refund nor reject a return that was exchanged', async () => {
-    const rma = await service.openRmaRequest({
-      orderId: 'O-001',
-      reason: 'DEFECTIVE',
-      lines: [{ skuId: 'SKU-BALO-BLACK-20L', quantity: 1 }],
-      isExchange: true,
-    });
-    await service.receiveRma(rma.returnId, 'wh-staff');
-    await service.submitQcResult(rma.returnId, [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 0 }], 'qc-staff');
-    await service.createLinkedExchangeOrder(rma.returnId);
-    const reserve = jest.spyOn(paymentClient, 'reserveRefundCeiling');
+  it('lists every eligible line before claiming the return', async () => {
+    await expect(service.exchangeReturn(returnId, { lines: [], sellerFault: false }, 'support')).rejects.toThrow(/every eligible/);
+    expect(create).not.toHaveBeenCalled();
+  });
 
-    await expect(service.disburseRefund(rma.returnId, 'finance-lead')).rejects.toThrow(/linked to exchange order/);
-    await expect(Promise.resolve().then(() => service.rejectReturn(rma.returnId, 'no', 'support'))).rejects.toThrow(
-      /linked to exchange order/,
+  it('refuses a return of a replacement order', async () => {
+    const env = { ...process.env };
+    const fetchBefore = global.fetch;
+    process.env.ORDER_SERVICE_URL = 'http://orders.test';
+    process.env.FULFILLMENT_SERVICE_URL = 'http://fulfillment.test';
+    process.env.INTERNAL_SERVICE_TOKEN = 'test-internal-token';
+    global.fetch = jest.fn(async (url: string | URL | Request) =>
+      String(url).includes('shipments')
+        ? Response.json({ data: [] })
+        : Response.json({ data: { customerId: 'cust-default', paymentMethod: 'EXCHANGE', items: [] } }),
     );
-    expect(reserve).not.toHaveBeenCalled();
-    expect(service.getReturn(rma.returnId).status).toBe('QC_PASSED');
-  });
-
-  it('returns to QC passed when the refund amount cannot be reserved', async () => {
-    const rma = await service.openRmaRequest({
-      orderId: 'O-001',
-      reason: 'CHANGED_MIND',
-      lines: [{ skuId: 'SKU-BALO-BLACK-20L', quantity: 1 }],
-    });
-    await service.receiveRma(rma.returnId, 'wh-staff');
-    await service.submitQcResult(rma.returnId, [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 0 }], 'qc-staff');
-    jest.spyOn(paymentClient, 'reserveRefundCeiling').mockRejectedValueOnce(new ConflictException('above the ceiling'));
-
-    await expect(service.disburseRefund(rma.returnId, 'finance-lead')).rejects.toThrow('above the ceiling');
-    expect(service.getReturn(rma.returnId).status).toBe('QC_PASSED');
+    try {
+      await expect(
+        service.openRmaRequest({ orderId: 'O-NEW', reason: 'DEFECTIVE', lines: [{ skuId, quantity: 1 }] }),
+      ).rejects.toThrow('A replacement order cannot be returned; contact support');
+    } finally {
+      global.fetch = fetchBefore;
+      process.env = env;
+    }
   });
 });

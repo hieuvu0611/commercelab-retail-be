@@ -112,3 +112,14 @@ func TestStoreFailuresAreReturnedSoTheEventIsRetried(t *testing.T) {
 		t.Fatal("store failure was swallowed")
 	}
 }
+
+func TestAReplacementOrderWithNothingToPayCreatesAPrepaidShipment(t *testing.T) {
+	in, store := newIntake()
+	if err := in.Handle(context.Background(), confirmed("evt-x", "O-X", map[string]any{"totalPayableVnd": 0, "capturedAmountVnd": 0})); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.GetByOrder(context.Background(), "O-X")
+	if err != nil || s.PaymentMethod != "PREPAID" || s.CodAmountToCollect != 0 || s.Status != shipment.StatusPendingPick {
+		t.Fatalf("shipment = %+v, %v", s, err)
+	}
+}

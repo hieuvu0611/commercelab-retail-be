@@ -155,6 +155,7 @@ type fakePayments struct {
 	userID       string
 	failure      error
 	cancelCloses int
+	keeps        []int64
 	// afterClose, when set, is what AttemptState reports once the attempt was closed (money that slipped in).
 	afterClose *PaymentState
 }
@@ -201,9 +202,10 @@ func (f *fakePayments) CloseAttempt(_ context.Context, attemptID string) error {
 	return f.closeErr
 }
 
-func (f *fakePayments) CloseAttemptForCancel(ctx context.Context, attemptID string) error {
+func (f *fakePayments) CloseAttemptForCancel(ctx context.Context, attemptID string, keepVND int64) error {
 	f.mu.Lock()
 	f.cancelCloses++
+	f.keeps = append(f.keeps, keepVND)
 	f.mu.Unlock()
 	return f.CloseAttempt(ctx, attemptID)
 }

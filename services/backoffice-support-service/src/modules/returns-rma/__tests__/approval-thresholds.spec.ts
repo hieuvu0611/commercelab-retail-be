@@ -16,6 +16,7 @@ describe('Shipping Refund Rules & Approval Thresholds (P8-T05, P09, P11, P10)', 
       query: jest.fn().mockResolvedValue({ rows: [], rowCount: 1 }),
       transaction: (work: (client: typeof mockDb) => Promise<unknown>) => work(mockDb),
       ping: jest.fn().mockResolvedValue(true),
+      getPool: () => null,
     };
     paymentClient = new PaymentClient();
     makerChecker = new MakerCheckerPolicyService();
@@ -37,6 +38,7 @@ describe('Shipping Refund Rules & Approval Thresholds (P8-T05, P09, P11, P10)', 
       [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 1, failedQuantity: 0 }],
       'qc-staff',
     );
+    await service.decideRefund(rma.returnId, { lines: [{ skuId: 'SKU-BALO-BLACK-20L', acceptedQuantity: 1 }], sellerFault: false }, 'support');
 
     const refunded = await service.disburseRefund(rma.returnId, 'support-lead');
     expect(refunded.status).toBe('REFUNDED');
@@ -57,6 +59,7 @@ describe('Shipping Refund Rules & Approval Thresholds (P8-T05, P09, P11, P10)', 
       [{ skuId: 'SKU-BALO-BLACK-20L', passedQuantity: 2, failedQuantity: 0 }],
       'qc-staff',
     );
+    await service.decideRefund(rma.returnId, { lines: [{ skuId: 'SKU-BALO-BLACK-20L', acceptedQuantity: 2 }], sellerFault: false }, 'support');
 
     // 1. Direct disbursement without approval must be forbidden
     await expect(service.disburseRefund(rma.returnId, 'support-agent')).rejects.toThrow(

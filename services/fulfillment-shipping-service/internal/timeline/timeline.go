@@ -21,6 +21,9 @@ const (
 	TypePartiallyDelivered = "PARTIALLY_DELIVERED"
 	TypeStopRequested      = "STOP_REQUESTED"
 	TypeStopped            = "STOPPED_FOR_CANCEL"
+	TypeRedelivery         = "REDELIVERY"
+	TypeReturning          = "RETURN_TO_SENDER"
+	TypeReturned           = "RETURNED_TO_WAREHOUSE"
 )
 
 // Entry is one thing that happened to a shipment. Detail holds an internal note (a reason); customers see only

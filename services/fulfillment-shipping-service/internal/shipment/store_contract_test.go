@@ -45,6 +45,30 @@ func runStoreContract(t *testing.T, store Store, uniq func(string) string, outbo
 		}
 	})
 
+	t.Run("delivery attempts and a returned parcel are stored and number the next case", func(t *testing.T) {
+		s := newShipment(uniq("O"))
+		_, _, _ = store.Create(ctx, s, uniq("evt"), createdEvent(s))
+		failed := s
+		failed.Status, failed.Version = StatusDeliveryFailed, 2
+		if err := store.Save(ctx, failed, 1); err != nil {
+			t.Fatal(err)
+		}
+		again, err := failed.Redeliver(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Save(ctx, again, failed.Version); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Get(ctx, s.ShipmentID)
+		if err != nil || got.DeliveryAttempts != 2 || got.Status != StatusInTransit {
+			t.Fatalf("stored = %+v, %v", got, err)
+		}
+		if id := NewCase(got, CaseDeliveryFailed, "", 0, "nobody home", now).CaseID; id != "CASE-"+s.ShipmentID+"-DELIVERY_FAILED-2" {
+			t.Fatalf("case id = %s", id)
+		}
+	})
+
 	t.Run("a stopped parcel created before the order's event stays stopped and the late event adds nothing", func(t *testing.T) {
 		s := newShipment(uniq("O"))
 		stopped := s

@@ -32,6 +32,8 @@ func registerOrderAdminRoutes(mux *http.ServeMux, svc *checkout.Service) {
 	mux.Handle("GET /api/v1/orders/internal", internalauth.Require(listStaffOrders(svc)))
 	mux.Handle("GET /api/v1/orders/internal/{orderId}/owner", internalauth.Require(getOrderOwner(svc)))
 	mux.Handle("GET /api/v1/admin/orders/{orderId}", staff(getStaffOrder(svc)))
+	registerStaffCancelRoutes(mux, svc)
+	registerExchangeRoutes(mux, svc)
 }
 
 // maskName keeps the first letter of every word ("Nguyen Van Lan" -> "N*** V*** L***").

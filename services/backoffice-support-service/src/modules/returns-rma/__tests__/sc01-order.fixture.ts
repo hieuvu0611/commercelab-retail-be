@@ -11,8 +11,6 @@ export function seedSc01Order(returns: ReturnsRmaService, payments: PaymentClien
     returns.seedCeiling({
       ...line,
       orderId: 'O-001',
-      returnedAcceptedQty: 0,
-      returnOpenQty: 0,
       shippingFeeVnd: 30_000,
       deliveredAt,
     });
