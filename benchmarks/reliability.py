@@ -93,10 +93,10 @@ def drive(url: str, rps: int, seconds: float, workers: int = 64, until: Callable
 
 
 class Run:
-    def __init__(self, options: argparse.Namespace, scenario_id: str) -> None:
+    def __init__(self, options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> None:
         self.options = options
         self.scenario_id = scenario_id
-        self.run_id = f"{scenario_id}-{uuid.uuid4().hex[:12]}"[:64]
+        self.run_id = run_id or f"{scenario_id}-{uuid.uuid4().hex[:12]}"[:64]
 
     def report(self, status: str, progress: int, metrics: dict[str, float] | None = None,
                checks: list[dict[str, Any]] | None = None, note: str | None = None) -> None:
@@ -201,8 +201,17 @@ def server_errors(results: list[tuple[int, dict[str, Any]]]) -> int:
     return sum(1 for code, _ in results if code == 0 or code >= 500)
 
 
+def contention_target(options: argparse.Namespace) -> tuple[str | None, int | None]:
+    if not options.contention_query:
+        return options.contention_sku, options.contention_stock
+    output = subprocess.run(shlex.split(options.contention_query), check=True, capture_output=True, text=True).stdout.split()
+    if len(output) != 2:
+        raise RuntimeError("no SKU with available stock was found")
+    return output[0], int(output[1])
+
+
 def last_item_contention(run: Run):
-    sku, stock = run.options.contention_sku, run.options.contention_stock
+    sku, stock = contention_target(run.options)
     if not sku or stock is None:
         raise RuntimeError("needs --contention-sku and --contention-stock (the units available right now)")
     buyers = [new_buyer(run, sku) for _ in range(stock + 10)]
@@ -324,9 +333,56 @@ SCENARIOS: dict[str, Callable[[Run], tuple[dict[str, float], list[dict[str, Any]
 }
 
 
+def capabilities(options: argparse.Namespace) -> list[str]:
+    requirements = {
+        "last-item-contention": bool(options.contention_query or (options.contention_sku and options.contention_stock is not None)),
+        "duplicate-webhook": bool(os.environ.get("PAYMENT_WEBHOOK_SECRET")),
+        "zero-downtime-deploy": bool(options.deploy_command),
+        "service-kill": bool(options.kill_command),
+        "database-outage": bool(options.database_stop and options.database_start),
+        "redis-outage": bool(options.redis_stop and options.redis_start),
+        "broker-outage": bool(options.broker_stop and options.broker_start),
+    }
+    return [scenario_id for scenario_id in SCENARIOS if requirements.get(scenario_id, True)]
+
+
+def claim(options: argparse.Namespace, busy: bool = False) -> dict[str, str] | None:
+    code, body, _ = http_call(
+        "POST", f"{options.report_url}/backoffice/reliability/claim",
+        {"target": options.url, "commitSha": options.commit, "capabilities": capabilities(options), "busy": busy},
+        {"X-Internal-Token": os.environ["INTERNAL_SERVICE_TOKEN"]},
+    )
+    if code not in (200, 201):
+        print(f"claim failed: {code} {body.get('message')}", file=sys.stderr)
+        return None
+    return body["data"]["run"]
+
+
+def watch(options: argparse.Namespace, heartbeat_seconds: float = 3.0) -> None:
+    busy = threading.Event()
+
+    def keep_alive() -> None:
+        while True:
+            time.sleep(heartbeat_seconds)
+            if busy.is_set():
+                claim(options, busy=True)
+
+    threading.Thread(target=keep_alive, daemon=True).start()
+    while True:
+        claimed = claim(options)
+        if claimed:
+            busy.set()
+            try:
+                execute(options, claimed["scenarioId"], claimed["runId"])
+            finally:
+                busy.clear()
+        time.sleep(heartbeat_seconds)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenarios", nargs="+", choices=[*SCENARIOS, "all"])
+    parser.add_argument("scenarios", nargs="*", metavar="scenario", help=f"all, or any of: {', '.join(SCENARIOS)}")
+    parser.add_argument("--watch", action="store_true", help="Wait for runs started from the admin page")
     parser.add_argument("--url", default="http://127.0.0.1:8080", help="API gateway of the stack under test")
     parser.add_argument("--report-url", help="Backoffice API base ending in /api/v1; needs INTERNAL_SERVICE_TOKEN")
     parser.add_argument("--commit", default=None)
@@ -335,13 +391,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sku", default="SKU-BOTTLE-BLUE-500ML")
     parser.add_argument("--contention-sku")
     parser.add_argument("--contention-stock", type=int)
+    parser.add_argument("--contention-query", help="Command printing '<sku> <available>' for a fresh contention target")
     for name in ("deploy-command", "kill-command", "database-stop", "database-start", "redis-stop", "redis-start", "broker-stop", "broker-start"):
         parser.add_argument(f"--{name}")
-    return parser.parse_args(argv)
+    options = parser.parse_args(argv)
+    unknown = [name for name in options.scenarios if name not in (*SCENARIOS, "all")]
+    if unknown:
+        parser.error(f"unknown scenario: {', '.join(unknown)}")
+    return options
 
 
-def execute(options: argparse.Namespace, scenario_id: str) -> bool:
-    run = Run(options, scenario_id)
+def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> bool:
+    run = Run(options, scenario_id, run_id)
     run.report("RUNNING", 0)
     try:
         metrics, checks = SCENARIOS[scenario_id](run)
@@ -357,6 +418,14 @@ def main() -> int:
     options = parse_args()
     if options.report_url and not os.environ.get("INTERNAL_SERVICE_TOKEN"):
         print("--report-url needs INTERNAL_SERVICE_TOKEN", file=sys.stderr)
+        return 2
+    if options.watch:
+        if not options.report_url:
+            print("--watch needs --report-url", file=sys.stderr)
+            return 2
+        watch(options)
+    if not options.scenarios:
+        print("name at least one scenario or use --watch", file=sys.stderr)
         return 2
     chosen = list(SCENARIOS) if "all" in options.scenarios else options.scenarios
     results = [execute(options, scenario_id) for scenario_id in chosen]

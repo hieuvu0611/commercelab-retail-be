@@ -437,6 +437,7 @@ services:
       FULFILLMENT_SERVICE_URL: "http://fulfillment-shipping-service:8085"
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
+      RELIABILITY_RUNS_ENABLED: ${RELIABILITY_RUNS_ENABLED:-false}
     ports:
       - "${BACKOFFICE_SUPPORT_HOST_PORT:-8088}:8088"
     depends_on: *infra-healthy

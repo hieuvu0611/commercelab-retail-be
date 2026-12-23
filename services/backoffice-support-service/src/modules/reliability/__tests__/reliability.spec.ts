@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { DatabaseService } from '../../../database/database.service';
 import { ReliabilityController } from '../reliability.controller';
 import { ReliabilityService, RunReport } from '../reliability.service';
@@ -43,5 +43,52 @@ describe('reliability runs', () => {
 
     await expect(controller.record({ user: { isInternal: false } }, 'run-00001', running)).rejects.toThrow(ForbiddenException);
     await expect(controller.record({ user: { isInternal: true } }, 'run-00001', running)).resolves.toMatchObject({ data: { runId: 'run-00001' } });
+  });
+
+  describe('runs started from the page', () => {
+    afterEach(() => delete process.env.RELIABILITY_RUNS_ENABLED);
+
+    function serviceAnswering(...answers: unknown[][]) {
+      const query = jest.fn();
+      answers.forEach((rows) => query.mockResolvedValueOnce({ rows }));
+      return { query, service: new ReliabilityService({ query } as unknown as DatabaseService) };
+    }
+
+    it('refuses to queue unless the flag is on', async () => {
+      const { service, query } = serviceAnswering();
+
+      await expect(service.request('spike')).rejects.toThrow(ForbiddenException);
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('queues one run and refuses a second while one is active', async () => {
+      process.env.RELIABILITY_RUNS_ENABLED = 'true';
+
+      await expect(serviceAnswering([], [], [{ run_id: 'x' }]).service.request('spike')).resolves.toMatchObject({ runId: expect.stringContaining('spike-') });
+      await expect(serviceAnswering([], [], []).service.request('spike')).rejects.toThrow(ConflictException);
+    });
+
+    it('refuses a scenario the connected runner cannot run', async () => {
+      process.env.RELIABILITY_RUNS_ENABLED = 'true';
+      const { service } = serviceAnswering([{ capabilities: ['spike'], last_seen_at: new Date() }]);
+
+      await expect(service.request('zero-downtime-deploy')).rejects.toThrow(BadRequestException);
+    });
+
+    it('reports a runner as offline once it stops checking in', async () => {
+      const { service } = serviceAnswering([{ capabilities: ['spike'], last_seen_at: '2026-12-23T10:00:00Z' }]);
+
+      await expect(service.runner(Date.parse('2026-12-23T10:01:00Z'))).resolves.toEqual({ enabled: false, online: false, capabilities: [] });
+    });
+
+    it('hands the queued run to the runner only', async () => {
+      process.env.RELIABILITY_RUNS_ENABLED = 'true';
+      const { service } = serviceAnswering([], [{ run_id: 'spike-1', scenario_id: 'spike' }]);
+      const controller = new ReliabilityController(service);
+      const heartbeat = { target: 'http://lab', capabilities: ['spike'] };
+
+      await expect(controller.claim({ user: { isInternal: false } }, heartbeat)).rejects.toThrow(ForbiddenException);
+      await expect(controller.claim({ user: { isInternal: true } }, heartbeat)).resolves.toMatchObject({ data: { run: { runId: 'spike-1', scenarioId: 'spike' } } });
+    });
   });
 });
