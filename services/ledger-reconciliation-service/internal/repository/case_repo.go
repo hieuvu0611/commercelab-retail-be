@@ -15,9 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const systemActor = "SYSTEM"
+
 var (
-	ErrCaseNotFound        = errors.New("reconciliation case not found")
-	ErrCaseAlreadyResolved = errors.New("reconciliation case is already resolved")
+	ErrCaseNotFound = errors.New("reconciliation case not found")
 )
 
 type CaseFilter struct {
@@ -44,40 +45,59 @@ type caseExecer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-func createCaseWith(ctx context.Context, exec caseExecer, c domain.ReconciliationCase) error {
-	_, err := exec.Exec(ctx, `
+func createCaseWith(ctx context.Context, exec caseExecer, c domain.ReconciliationCase) (bool, error) {
+	tag, err := exec.Exec(ctx, `
 		INSERT INTO ledger.reconciliation_cases (
 			case_id, batch_id, line_number, order_id, transaction_ref,
 			expected_payout_vnd, actual_payout_vnd, discrepancy_vnd,
-			cause_category, status, assigned_to, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			cause_category, status, assigned_to, created_at, updated_at, kind, movement_id
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		ON CONFLICT (case_id) DO NOTHING
 	`,
 		c.CaseID, c.BatchID, c.LineNumber, c.OrderID, c.TransactionRef,
 		c.ExpectedPayoutVND, c.ActualPayoutVND, c.DiscrepancyVND,
-		c.CauseCategory, c.Status, c.AssignedTo, c.CreatedAt, c.UpdatedAt,
+		c.CauseCategory, c.Status, c.AssignedTo, c.CreatedAt, c.UpdatedAt, c.Kind, c.MovementID,
 	)
 	if err != nil {
-		return dependency.Wrap(err)
+		return false, dependency.Wrap(err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }
 
 // CreateCase persists a new reconciliation case (or ignores if already exists)
 func (r *CaseRepository) CreateCase(ctx context.Context, c domain.ReconciliationCase) error {
 	if r.pool == nil {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-
-		if _, exists := r.cases[c.CaseID]; exists {
-			return nil
-		}
-		cp := c
-		r.cases[c.CaseID] = &cp
+		r.insert(c)
 		return nil
 	}
 
-	return createCaseWith(ctx, r.pool, c)
+	_, err := createCaseWith(ctx, r.pool, c)
+	return err
+}
+
+func (r *CaseRepository) insert(c domain.ReconciliationCase) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.cases[c.CaseID]; exists {
+		return false
+	}
+	cp := c
+	r.cases[c.CaseID] = &cp
+	return true
+}
+
+func (r *CaseRepository) resolveMissing(movementID, notes string, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.cases {
+		if c.MovementID != movementID || c.Kind != domain.CaseMissing || c.Status == "RESOLVED" {
+			continue
+		}
+		resolved := *c
+		resolved.Status, resolved.ResolvedBy, resolved.ResolutionNotes = "RESOLVED", systemActor, notes
+		resolved.ResolvedAt, resolved.UpdatedAt = &at, at
+		r.cases[resolved.CaseID] = &resolved
+	}
 }
 
 // ListCases returns cases matching filter, sorted by created_at DESC
@@ -110,7 +130,8 @@ func (r *CaseRepository) ListCases(ctx context.Context, filter CaseFilter) ([]do
 			case_id, batch_id, line_number, order_id, transaction_ref,
 			expected_payout_vnd, actual_payout_vnd, discrepancy_vnd,
 			cause_category, status, assigned_to, resolved_by, resolution_notes,
-			resolved_at, created_at, updated_at
+			resolved_at, created_at, updated_at, kind, movement_id,
+			proposed_by, proposed_at, evidence_reference, compensating_account, write_off, rejection_notes
 		FROM ledger.reconciliation_cases
 		WHERE 1=1
 	`
@@ -147,7 +168,8 @@ func (r *CaseRepository) ListCases(ctx context.Context, filter CaseFilter) ([]do
 			&c.CaseID, &c.BatchID, &c.LineNumber, &c.OrderID, &c.TransactionRef,
 			&c.ExpectedPayoutVND, &c.ActualPayoutVND, &c.DiscrepancyVND,
 			&c.CauseCategory, &c.Status, &c.AssignedTo, &c.ResolvedBy, &c.ResolutionNotes,
-			&resolvedAt, &c.CreatedAt, &c.UpdatedAt,
+			&resolvedAt, &c.CreatedAt, &c.UpdatedAt, &c.Kind, &c.MovementID,
+			&c.ProposedBy, &c.ProposedAt, &c.EvidenceReference, &c.CompensatingAccount, &c.WriteOff, &c.RejectionNotes,
 		)
 		if err != nil {
 			return nil, dependency.Wrap(err)
@@ -184,7 +206,8 @@ func getCaseWith(ctx context.Context, db interface {
 			case_id, batch_id, line_number, order_id, transaction_ref,
 			expected_payout_vnd, actual_payout_vnd, discrepancy_vnd,
 			cause_category, status, assigned_to, resolved_by, resolution_notes,
-			resolved_at, created_at, updated_at
+			resolved_at, created_at, updated_at, kind, movement_id,
+			proposed_by, proposed_at, evidence_reference, compensating_account, write_off, rejection_notes
 		FROM ledger.reconciliation_cases
 		WHERE case_id = $1
 	`
@@ -195,7 +218,8 @@ func getCaseWith(ctx context.Context, db interface {
 		&c.CaseID, &c.BatchID, &c.LineNumber, &c.OrderID, &c.TransactionRef,
 		&c.ExpectedPayoutVND, &c.ActualPayoutVND, &c.DiscrepancyVND,
 		&c.CauseCategory, &c.Status, &c.AssignedTo, &c.ResolvedBy, &c.ResolutionNotes,
-		&resolvedAt, &c.CreatedAt, &c.UpdatedAt,
+		&resolvedAt, &c.CreatedAt, &c.UpdatedAt, &c.Kind, &c.MovementID,
+		&c.ProposedBy, &c.ProposedAt, &c.EvidenceReference, &c.CompensatingAccount, &c.WriteOff, &c.RejectionNotes,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -207,114 +231,169 @@ func getCaseWith(ctx context.Context, db interface {
 	return c, nil
 }
 
-// ResolveCase resolves a discrepancy case and posts a compensating double-entry journal entry
-func (r *CaseRepository) ResolveCase(
+func (r *CaseRepository) ProposeCase(ctx context.Context, caseID string, req domain.ProposeResolutionRequest, actor string) (domain.ReconciliationCase, error) {
+	return r.change(ctx, caseID, func(c domain.ReconciliationCase) (domain.ReconciliationCase, error) {
+		return domain.Propose(c, req, actor, time.Now().UTC())
+	})
+}
+
+func (r *CaseRepository) RejectCase(ctx context.Context, caseID, notes, actor string) (domain.ReconciliationCase, error) {
+	return r.change(ctx, caseID, func(c domain.ReconciliationCase) (domain.ReconciliationCase, error) {
+		return domain.Reject(c, notes, actor, time.Now().UTC())
+	})
+}
+
+func (r *CaseRepository) change(
 	ctx context.Context,
 	caseID string,
-	req domain.ResolveCaseRequest,
-	actor string,
-	ledgerRepo *LedgerRepository,
-	settleRepo *SettlementRepository,
-) (domain.ReconciliationCase, domain.JournalEntry, error) {
-	var c domain.ReconciliationCase
-	var tx pgx.Tx
-	var err error
+	apply func(domain.ReconciliationCase) (domain.ReconciliationCase, error),
+) (domain.ReconciliationCase, error) {
 	if r.pool == nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		current, found := r.cases[caseID]
 		if !found {
-			return domain.ReconciliationCase{}, domain.JournalEntry{}, ErrCaseNotFound
+			return domain.ReconciliationCase{}, ErrCaseNotFound
 		}
-		c = *current
-	} else {
-		tx, err = r.pool.Begin(ctx)
+		next, err := apply(*current)
 		if err != nil {
-			return domain.ReconciliationCase{}, domain.JournalEntry{}, dependency.Wrap(err)
+			return domain.ReconciliationCase{}, err
 		}
-		defer tx.Rollback(ctx)
-		c, err = getCaseWith(ctx, tx, caseID, true)
-		if err != nil {
-			return domain.ReconciliationCase{}, domain.JournalEntry{}, err
-		}
-	}
-	if c.Status == "RESOLVED" {
-		return domain.ReconciliationCase{}, domain.JournalEntry{}, ErrCaseAlreadyResolved
+		r.cases[caseID] = &next
+		return next, nil
 	}
 
-	compensatingAccount := req.CompensatingAccountCode
-	if compensatingAccount == "" {
-		compensatingAccount = "6410" // Default to payment gateway processing fee
-	}
-
-	entryID := fmt.Sprintf("je_resolve_%s", caseID)
-	entry, err := domain.NewCompensatingAdjustmentEntry(
-		entryID,
-		c.CaseID,
-		c.OrderID,
-		c.DiscrepancyVND,
-		compensatingAccount,
-		req.CauseCategory,
-		req.ResolutionNotes,
-		actor,
-	)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.ReconciliationCase{}, domain.JournalEntry{}, fmt.Errorf("failed to build compensating entry: %w", err)
+		return domain.ReconciliationCase{}, dependency.Wrap(err)
 	}
-
-	now := time.Now().UTC()
-	c.Status = "RESOLVED"
-	c.CauseCategory = req.CauseCategory
-	c.ResolutionNotes = req.ResolutionNotes
-	c.ResolvedBy = actor
-	c.ResolvedAt = &now
-	c.UpdatedAt = now
-
-	if tx == nil {
-		if ledgerRepo != nil {
-			if _, err := ledgerRepo.RecordJournalEntry(ctx, entry); err != nil {
-				return domain.ReconciliationCase{}, domain.JournalEntry{}, err
-			}
-		}
-		if settleRepo != nil {
-			if err := settleRepo.UpdateLineMatchStatus(ctx, c.BatchID, c.LineNumber, "RESOLVED"); err != nil {
-				return domain.ReconciliationCase{}, domain.JournalEntry{}, err
-			}
-		}
-		r.cases[caseID] = &c
-		return c, entry, nil
-	}
-
-	if ledgerRepo != nil {
-		if err := recordJournalEntryTx(ctx, tx, entry); err != nil {
-			return domain.ReconciliationCase{}, domain.JournalEntry{}, err
-		}
-	}
-
-	tag, err := tx.Exec(ctx, `
-		UPDATE ledger.reconciliation_cases
-		SET status = 'RESOLVED', cause_category = $1, resolution_notes = $2,
-			resolved_by = $3, resolved_at = $4, updated_at = $5
-		WHERE case_id = $6 AND status <> 'RESOLVED'
-	`, c.CauseCategory, c.ResolutionNotes, c.ResolvedBy, c.ResolvedAt, c.UpdatedAt, caseID)
+	defer func() { _ = tx.Rollback(ctx) }()
+	current, err := getCaseWith(ctx, tx, caseID, true)
 	if err != nil {
-		return domain.ReconciliationCase{}, domain.JournalEntry{}, dependency.Wrap(err)
+		return domain.ReconciliationCase{}, err
 	}
-	if tag.RowsAffected() != 1 {
-		return domain.ReconciliationCase{}, domain.JournalEntry{}, ErrCaseAlreadyResolved
+	next, err := apply(current)
+	if err != nil {
+		return domain.ReconciliationCase{}, err
 	}
-	if settleRepo != nil {
-		tag, err := tx.Exec(ctx, `UPDATE ledger.settlement_lines SET match_status = 'RESOLVED'
-			WHERE batch_id = $1 AND line_number = $2`, c.BatchID, c.LineNumber)
-		if err != nil {
-			return domain.ReconciliationCase{}, domain.JournalEntry{}, dependency.Wrap(err)
-		}
-		if tag.RowsAffected() != 1 {
-			return domain.ReconciliationCase{}, domain.JournalEntry{}, fmt.Errorf("settlement line %s/%d not found", c.BatchID, c.LineNumber)
-		}
+	if err := saveCase(ctx, tx, next); err != nil {
+		return domain.ReconciliationCase{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return domain.ReconciliationCase{}, domain.JournalEntry{}, dependency.Wrap(err)
+		return domain.ReconciliationCase{}, dependency.Wrap(err)
 	}
-	return c, entry, nil
+	return next, nil
+}
+
+func saveCase(ctx context.Context, tx pgx.Tx, c domain.ReconciliationCase) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE ledger.reconciliation_cases
+		SET status = $2, cause_category = $3, resolution_notes = $4, resolved_by = $5, resolved_at = $6, updated_at = $7,
+			proposed_by = $8, proposed_at = $9, evidence_reference = $10, compensating_account = $11, write_off = $12,
+			rejection_notes = $13
+		WHERE case_id = $1
+	`, c.CaseID, c.Status, c.CauseCategory, c.ResolutionNotes, c.ResolvedBy, c.ResolvedAt, c.UpdatedAt,
+		c.ProposedBy, c.ProposedAt, c.EvidenceReference, c.CompensatingAccount, c.WriteOff, c.RejectionNotes)
+	return dependency.Wrap(err)
+}
+
+func (r *CaseRepository) ApproveCase(
+	ctx context.Context,
+	caseID, actor string,
+	ledgerRepo *LedgerRepository,
+	settleRepo *SettlementRepository,
+) (domain.ReconciliationCase, domain.JournalEntry, error) {
+	if r.pool == nil {
+		return r.approveInMemory(ctx, caseID, actor, ledgerRepo, settleRepo)
+	}
+	fail := func(err error) (domain.ReconciliationCase, domain.JournalEntry, error) {
+		return domain.ReconciliationCase{}, domain.JournalEntry{}, err
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fail(dependency.Wrap(err))
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockMatching(ctx, tx); err != nil {
+		return fail(err)
+	}
+	current, err := getCaseWith(ctx, tx, caseID, true)
+	if err != nil {
+		return fail(err)
+	}
+	movement, err := lockMovement(ctx, tx, current.MovementID)
+	if err != nil {
+		return fail(err)
+	}
+	next, entry, err := domain.Approve(current, movement, actor, time.Now().UTC())
+	if err != nil {
+		return fail(err)
+	}
+	if err := recordJournalEntryTx(ctx, tx, *entry); err != nil {
+		return fail(err)
+	}
+	if next.WriteOff {
+		if _, err := tx.Exec(ctx, `UPDATE ledger.payment_movements SET written_off_case_id = $2 WHERE movement_id = $1`, next.MovementID, caseID); err != nil {
+			return fail(dependency.Wrap(err))
+		}
+	}
+	if next.LineNumber > 0 {
+		tag, err := tx.Exec(ctx, `UPDATE ledger.settlement_lines SET match_status = 'RESOLVED'
+			WHERE batch_id = $1 AND line_number = $2`, next.BatchID, next.LineNumber)
+		if err != nil {
+			return fail(dependency.Wrap(err))
+		}
+		if tag.RowsAffected() != 1 {
+			return fail(fmt.Errorf("settlement line %s/%d not found", next.BatchID, next.LineNumber))
+		}
+	}
+	if err := saveCase(ctx, tx, next); err != nil {
+		return fail(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fail(dependency.Wrap(err))
+	}
+	return next, *entry, nil
+}
+
+func (r *CaseRepository) approveInMemory(
+	ctx context.Context,
+	caseID, actor string,
+	ledgerRepo *LedgerRepository,
+	settleRepo *SettlementRepository,
+) (domain.ReconciliationCase, domain.JournalEntry, error) {
+	fail := func(err error) (domain.ReconciliationCase, domain.JournalEntry, error) {
+		return domain.ReconciliationCase{}, domain.JournalEntry{}, err
+	}
+	ledgerRepo.matchMu.Lock()
+	defer ledgerRepo.matchMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	current, found := r.cases[caseID]
+	if !found {
+		return fail(ErrCaseNotFound)
+	}
+	var movement *domain.Movement
+	if m, ok := ledgerRepo.Movement(current.MovementID); ok {
+		movement = &m
+	}
+	next, entry, err := domain.Approve(*current, movement, actor, time.Now().UTC())
+	if err != nil {
+		return fail(err)
+	}
+	if _, err := ledgerRepo.RecordJournalEntry(ctx, *entry); err != nil {
+		return fail(err)
+	}
+	if next.WriteOff {
+		ledgerRepo.writeOff(next.MovementID, caseID)
+	}
+	if next.LineNumber > 0 {
+		if err := settleRepo.UpdateLineMatchStatus(ctx, next.BatchID, next.LineNumber, domain.CaseStatusResolved); err != nil {
+			return fail(err)
+		}
+	}
+	r.cases[caseID] = &next
+	return next, *entry, nil
 }

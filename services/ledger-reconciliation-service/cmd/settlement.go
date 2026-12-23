@@ -34,6 +34,7 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 		var reader io.Reader
 		filename := "settlement.csv"
 		s3Key := ""
+		source := ""
 
 		contentType := r.Header.Get("Content-Type")
 		if strings.HasPrefix(contentType, "multipart/form-data") {
@@ -50,11 +51,13 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 			reader = file
 			filename = handler.Filename
 			s3Key = r.FormValue("s3Key")
+			source = r.FormValue("source")
 		} else if strings.HasPrefix(contentType, "application/json") {
 			var body struct {
 				Filename string `json:"filename"`
 				S3Key    string `json:"s3Key"`
 				Content  string `json:"content"`
+				Source   string `json:"source"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				response.Error(w, r, http.StatusBadRequest, "INVALID_PAYLOAD", "Invalid JSON body", nil)
@@ -64,6 +67,7 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 				filename = body.Filename
 			}
 			s3Key = body.S3Key
+			source = body.Source
 			reader = strings.NewReader(body.Content)
 		} else {
 			// Raw CSV stream in body
@@ -72,9 +76,13 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 				filename = fn
 			}
 			s3Key = r.URL.Query().Get("s3Key")
+			source = r.URL.Query().Get("source")
+		}
+		if source == "" {
+			source = string(domain.ChannelGateway)
 		}
 
-		batch, lines, err := domain.ParseSettlementCSV(reader, filename, s3Key, actor)
+		batch, lines, err := domain.ParseSettlementCSV(reader, filename, s3Key, actor, domain.Channel(source))
 		if err != nil {
 			response.Error(w, r, http.StatusBadRequest, "INVALID_CSV", err.Error(), nil)
 			return
@@ -174,6 +182,10 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 				response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Settlement batch not found", nil)
 				return
 			}
+			if errors.Is(err, repository.ErrBatchAlreadyMatched) {
+				response.Error(w, r, http.StatusConflict, "ALREADY_MATCHED", "Settlement batch was already matched", nil)
+				return
+			}
 			if errors.Is(err, domain.ErrInvalidCSVLine) {
 				response.Error(w, r, http.StatusBadRequest, "INVALID_CSV", err.Error(), nil)
 				return
@@ -191,6 +203,17 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 		if err != nil {
 			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
 			return
+		}
+		cases, err := caseRepo.ListCases(r.Context(), repository.CaseFilter{})
+		if err != nil {
+			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list discrepancy cases", nil)
+			return
+		}
+		for _, c := range cases {
+			if c.Status != "RESOLVED" {
+				overview.OpenDiscrepancies++
+				overview.TotalDiscrepancyVND += c.DiscrepancyVND
+			}
 		}
 		response.JSON(w, http.StatusOK, "Reconciliation overview retrieved", overview, nil)
 	}))

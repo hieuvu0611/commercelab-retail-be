@@ -31,6 +31,8 @@ type SettlementBatch struct {
 	ImportedBy    string    `json:"importedBy"`
 	ImportedAt    time.Time `json:"importedAt"`
 	CreatedAt     time.Time `json:"createdAt"`
+
+	Source Channel `json:"source"`
 }
 
 type SettlementLine struct {
@@ -49,7 +51,7 @@ type SettlementLine struct {
 }
 
 // ParseSettlementCSV reads CSV data, calculates SHA-256 hash, and extracts structured batch & line models
-func ParseSettlementCSV(r io.Reader, filename, s3Key, importedBy string) (SettlementBatch, []SettlementLine, error) {
+func ParseSettlementCSV(r io.Reader, filename, s3Key, importedBy string, source Channel) (SettlementBatch, []SettlementLine, error) {
 	hasher := sha256.New()
 	tee := io.TeeReader(r, hasher)
 	reader := csv.NewReader(tee)
@@ -134,13 +136,17 @@ func ParseSettlementCSV(r io.Reader, filename, s3Key, importedBy string) (Settle
 			CreatedAt:      now,
 		}
 
-		if err := ValidateSettlementLine(line); err != nil {
+		if err := ValidateSettlementLine(line, source); err != nil {
 			return SettlementBatch{}, nil, err
 		}
 		lines = append(lines, line)
-		totalGross += gross
+		sign := int64(1)
+		if line.Type == string(KindRefund) {
+			sign = -1
+		}
+		totalGross += sign * gross
 		totalFee += fee
-		totalNet += net
+		totalNet += sign * net
 	}
 
 	batch := SettlementBatch{
@@ -156,15 +162,27 @@ func ParseSettlementCSV(r io.Reader, filename, s3Key, importedBy string) (Settle
 		ImportedBy:    importedBy,
 		ImportedAt:    now,
 		CreatedAt:     now,
+		Source:        source,
 	}
 
 	return batch, lines, nil
 }
 
-// ValidateSettlementLine accepts positive payouts only. Refunds use a separate reconciliation flow.
-func ValidateSettlementLine(line SettlementLine) error {
-	if line.Type == "REFUND" || line.GrossAmountVND <= 0 || line.NetAmountVND <= 0 || line.FeeAmountVND < 0 {
-		return fmt.Errorf("%w at line %d: refund and non-positive payouts require a separate reconciliation flow", ErrInvalidCSVLine, line.LineNumber)
+func ValidateSettlementLine(line SettlementLine, source Channel) error {
+	refuse := func(reason string) error {
+		return fmt.Errorf("%w at line %d: %s", ErrInvalidCSVLine, line.LineNumber, reason)
+	}
+	switch {
+	case source != ChannelGateway && source != ChannelCarrier:
+		return refuse("the statement source must be GATEWAY or CARRIER")
+	case line.Type != string(KindCollection) && line.Type != string(KindRefund):
+		return refuse("the type must be COLLECTION or REFUND")
+	case line.GrossAmountVND <= 0 || line.NetAmountVND <= 0 || line.FeeAmountVND < 0:
+		return refuse("gross and net amounts must be positive and the fee cannot be negative")
+	case line.Type == string(KindRefund) && line.FeeAmountVND != 0:
+		return refuse("a refund line cannot carry a fee")
+	case line.Type == string(KindRefund) && source == ChannelCarrier:
+		return refuse("a carrier statement cannot contain refunds")
 	}
 	return nil
 }

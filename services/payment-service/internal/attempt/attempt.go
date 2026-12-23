@@ -59,6 +59,8 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency key was already used with different content")
 	// ErrCODAlreadyCollected: COD cash was already collected; cancellation cannot void payment and must use RMA/refund.
 	ErrCODAlreadyCollected = errors.New("COD payment was already collected")
+
+	ErrCODTotalDecreased = errors.New("the collected total for a parcel cannot be lower than the amount already recorded")
 )
 
 // Attempt is the single payment attempt of an order (all amounts whole VND).
@@ -74,6 +76,18 @@ type Attempt struct {
 	UnknownDeadline   *time.Time `json:"unknownDeadline,omitempty"`
 	OutcomeAt         *time.Time `json:"outcomeAt,omitempty"`
 	CreatedAt         time.Time  `json:"createdAt"`
+}
+
+const (
+	MethodPrepaid = "PREPAID"
+	MethodCOD     = "COD"
+)
+
+func (a Attempt) Method() string {
+	if a.PaymentMethod == MethodCOD {
+		return MethodCOD
+	}
+	return MethodPrepaid
 }
 
 // Change tells the store what to do besides saving the attempt.

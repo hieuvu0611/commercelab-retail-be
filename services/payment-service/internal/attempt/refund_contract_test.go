@@ -156,4 +156,36 @@ func TestMemoryStoreRefunds(t *testing.T) {
 		}
 		return out
 	})
+	refunded := 0
+	for _, e := range store.Outbox() {
+		if e.EventType != "payment.refunded.v1" {
+			continue
+		}
+		refunded++
+		if e.Payload["paymentMethod"] != MethodPrepaid {
+			t.Fatalf("refunded payload = %+v", e.Payload)
+		}
+	}
+	if refunded == 0 {
+		t.Fatal("no refunded event was written")
+	}
+
+	ctx := context.Background()
+	cod := Attempt{AttemptID: "PAY-O-cod", OrderID: "O-cod", UserID: "u-cod", IdempotencyKey: "pay-O-cod", PaymentMethod: MethodCOD, AmountVND: 660000}
+	if _, _, err := store.Create(ctx, cod); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Apply(ctx, cod.AttemptID, OutcomeCODCollected, 660000, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReserveRefund(ctx, cod.OrderID, "res-cod", 660000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CompleteRefundReservation(ctx, cod.OrderID, "res-cod", 660000, "SIM-RF-COD"); err != nil {
+		t.Fatal(err)
+	}
+	events := store.Outbox()
+	if last := events[len(events)-1]; last.EventType != "payment.refunded.v1" || last.Payload["paymentMethod"] != MethodCOD {
+		t.Fatalf("cash refund event = %+v", last)
+	}
 }

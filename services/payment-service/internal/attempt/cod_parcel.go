@@ -18,13 +18,18 @@ func applyCODParcel(a Attempt, parcel CODParcel, previous *CODParcel, recorded i
 	if !parcel.valid() || a.PaymentMethod != "COD" {
 		return a, Change{}, ErrInvalidOutcome
 	}
+	added := parcel.AmountVND
 	if previous != nil {
 		if *previous == parcel || (previous.Collected && !parcel.Collected) {
 			return a, Change{Replay: true}, nil
 		}
-		if previous.Collected || previous.TotalParcels != parcel.TotalParcels {
+		if previous.TotalParcels != parcel.TotalParcels {
 			return a, Change{}, ErrIdempotencyConflict
 		}
+		if parcel.AmountVND < previous.AmountVND {
+			return a, Change{}, ErrCODTotalDecreased
+		}
+		added -= previous.AmountVND
 	} else if a.Status != StatusCODPending {
 		if a.Status == StatusCOLLECTED && a.CapturedAmountVND == a.AmountVND {
 			return a, Change{Replay: true}, nil
@@ -32,15 +37,15 @@ func applyCODParcel(a Attempt, parcel CODParcel, previous *CODParcel, recorded i
 		return a, Change{}, ErrFinalOutcome
 	}
 
-	if recorded > parcel.TotalParcels || parcel.AmountVND > a.AmountVND-a.CapturedAmountVND {
+	if recorded > parcel.TotalParcels || added > a.AmountVND-a.CapturedAmountVND {
 		return a, Change{}, ErrInvalidOutcome
 	}
-	a.CapturedAmountVND += parcel.AmountVND
+	a.CapturedAmountVND += added
 	if recorded == parcel.TotalParcels || a.CapturedAmountVND == a.AmountVND {
 		a.Status, a.OutcomeAt = StatusCOLLECTED, &now
 		if a.CapturedAmountVND == 0 {
 			a.Status = StatusCODCancelled
 		}
 	}
-	return a, Change{CapturedVND: parcel.AmountVND}, nil
+	return a, Change{CapturedVND: added}, nil
 }
