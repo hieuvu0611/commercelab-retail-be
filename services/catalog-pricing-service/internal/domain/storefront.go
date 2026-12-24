@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,8 +16,7 @@ const (
 	defaultStorefrontLimit = 20
 	maxStorefrontLimit     = 100
 	maxSearchTextLen       = 100
-	// maxStorefrontCandidates bounds how many products one request evaluates before paginating.
-	maxStorefrontCandidates = 5000
+	CatalogueBatchSize     = 1000
 
 	SortNewest    = "newest"
 	SortPriceAsc  = "price_asc"
@@ -324,24 +325,13 @@ func (s *StorefrontService) List(ctx context.Context, q StorefrontQuery) (Storef
 			return StorefrontPage{}, err
 		}
 	}
-	if len(refs) > maxStorefrontCandidates {
-		refs = refs[:maxStorefrontCandidates]
-	}
 	byID := make(map[string]*candidate, len(refs))
 	productIDs := make([]string, len(refs))
 	for i, r := range refs {
 		productIDs[i] = r.ID
 		byID[r.ID] = &candidate{ref: r, options: map[string]map[string]string{}}
 	}
-	skus, err := s.store.ActiveSKUs(ctx, productIDs, q.Attrs)
-	if err != nil {
-		return StorefrontPage{}, err
-	}
-	skuIDs := make([]string, len(skus))
-	for i, k := range skus {
-		skuIDs[i] = k.SkuID
-	}
-	prices, err := s.prices.OrderablePrices(ctx, skuIDs)
+	skus, prices, err := s.pricedSKUs(ctx, productIDs, q.Attrs)
 	if err != nil {
 		return StorefrontPage{}, err
 	}
@@ -424,6 +414,28 @@ func (s *StorefrontService) List(ctx context.Context, q StorefrontQuery) (Storef
 		page.Items = append(page.Items, item)
 	}
 	return page, nil
+}
+
+func (s *StorefrontService) pricedSKUs(ctx context.Context, productIDs []string, attrs map[string][]string) ([]SKU, map[string]SKUPrice, error) {
+	var skus []SKU
+	prices := map[string]SKUPrice{}
+	for batch := range slices.Chunk(productIDs, CatalogueBatchSize) {
+		found, err := s.store.ActiveSKUs(ctx, batch, attrs)
+		if err != nil {
+			return nil, nil, err
+		}
+		ids := make([]string, len(found))
+		for i, k := range found {
+			ids[i] = k.SkuID
+		}
+		priced, err := s.prices.OrderablePrices(ctx, ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		maps.Copy(prices, priced)
+		skus = append(skus, found...)
+	}
+	return skus, prices, nil
 }
 
 // Detail returns the product page of a published product by slug.
