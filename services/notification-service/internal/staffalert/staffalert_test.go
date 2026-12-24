@@ -37,7 +37,7 @@ func TestHoldersHearOnceOfANewCaseAndOnceWhenItIsOverdue(t *testing.T) {
 	poll()
 	poll()
 	for _, holder := range []string{"ops", "lead", "both"} {
-		items := inbox.ListInbox(holder)
+		items := listed(inbox, holder)
 		if len(items) != 1 || items[0].Category != "CASE" || items[0].Message != "Case CASE-1 needs an owner." {
 			t.Fatalf("%s: %+v", holder, items)
 		}
@@ -45,12 +45,12 @@ func TestHoldersHearOnceOfANewCaseAndOnceWhenItIsOverdue(t *testing.T) {
 	cases.open[0].IsSLAOverdue = true
 	poll()
 	poll()
-	if items := inbox.ListInbox("ops"); len(items) != 2 || items[0].Message != "Case CASE-1 has had no owner for 30 minutes." {
+	if items := listed(inbox, "ops"); len(items) != 2 || items[0].Message != "Case CASE-1 has had no owner for 30 minutes." {
 		t.Fatalf("after the deadline: %+v", items)
 	}
 	cases.open = nil
 	poll()
-	if items := inbox.ListInbox("ops"); len(items) != 2 {
+	if items := listed(inbox, "ops"); len(items) != 2 {
 		t.Fatalf("resolved cases added %+v", items)
 	}
 }
@@ -88,7 +88,7 @@ func TestApproversHearOnceAndTheMakerHearsTheDecision(t *testing.T) {
 	count := func(want map[string]int) {
 		t.Helper()
 		for holder, n := range want {
-			if got := inbox.ListInbox(holder); len(got) != n {
+			if got := listed(inbox, holder); len(got) != n {
 				t.Fatalf("%s has %d, want %d: %+v", holder, len(got), n, got)
 			}
 		}
@@ -97,7 +97,7 @@ func TestApproversHearOnceAndTheMakerHearsTheDecision(t *testing.T) {
 	poll()
 	poll()
 	count(map[string]int{"keeper": 1, "maker": 0, "ops": 0, "cashier": 0})
-	if got := inbox.ListInbox("keeper")[0]; got.Category != "APPROVAL" || got.Message != "Stock adjustment ADJ-1 is waiting for your approval." {
+	if got := listed(inbox, "keeper")[0]; got.Category != "APPROVAL" || got.Message != "Stock adjustment ADJ-1 is waiting for your approval." {
 		t.Fatalf("%+v", got)
 	}
 
@@ -106,7 +106,7 @@ func TestApproversHearOnceAndTheMakerHearsTheDecision(t *testing.T) {
 	poll()
 	poll()
 	count(map[string]int{"keeper": 1, "maker": 1, "cashier": 1})
-	if got := inbox.ListInbox("maker")[0]; got.Message != "Stock adjustment ADJ-1 was approved." {
+	if got := listed(inbox, "maker")[0]; got.Message != "Stock adjustment ADJ-1 was approved." {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -122,7 +122,7 @@ func TestOneUnreachableSourceDoesNotSilenceTheOthers(t *testing.T) {
 	if err := alerter.Poll(context.Background()); err == nil {
 		t.Fatal("expected the failure to be reported")
 	}
-	if got := inbox.ListInbox("lead"); len(got) != 1 {
+	if got := listed(inbox, "lead"); len(got) != 1 {
 		t.Fatalf("%+v", got)
 	}
 }

@@ -28,8 +28,8 @@ func TestIdempotentNotificationDelivery(t *testing.T) {
 	if !duplicate {
 		t.Fatalf("expected second dispatch of same eventId to be deduplicated")
 	}
-	if len(d.ListInbox("user-lan")) != 1 {
-		t.Fatalf("expected exactly 1 notification in inbox, got %d", len(d.ListInbox("user-lan")))
+	if len(listed(d, "user-lan")) != 1 {
+		t.Fatalf("expected exactly 1 notification in inbox, got %d", len(listed(d, "user-lan")))
 	}
 }
 
@@ -82,25 +82,25 @@ func TestReadStateManagement(t *testing.T) {
 		Title:          "Task 2",
 	})
 
-	if count := d.UnreadCount("staff-minh"); count != 2 {
+	if count := unreadOf(d, "staff-minh"); count != 2 {
 		t.Fatalf("expected 2 unread notifications, got %d", count)
 	}
 
-	found := d.MarkAsRead("staff-minh", "NOTI-101")
+	found := markedRead(d, "staff-minh", "NOTI-101")
 	if !found {
 		t.Fatalf("expected NOTI-101 to be found and marked as read")
 	}
 
-	if count := d.UnreadCount("staff-minh"); count != 1 {
+	if count := unreadOf(d, "staff-minh"); count != 1 {
 		t.Fatalf("expected 1 unread notification, got %d", count)
 	}
 
-	markedAll := d.MarkAllAsRead("staff-minh")
+	markedAll := markedAll(d, "staff-minh")
 	if markedAll != 1 {
 		t.Fatalf("expected 1 remaining unread to be marked, got %d", markedAll)
 	}
 
-	if count := d.UnreadCount("staff-minh"); count != 0 {
+	if count := unreadOf(d, "staff-minh"); count != 0 {
 		t.Fatalf("expected 0 unread notifications, got %d", count)
 	}
 }

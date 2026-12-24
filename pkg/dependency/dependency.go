@@ -3,6 +3,7 @@
 package dependency
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -34,7 +35,7 @@ func Wrap(err error) error {
 
 // IsUnavailable reports whether err was caused by a store failure.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrUnavailable)
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // CheckStartup decides what a service does when a required store cannot be reached at start-up.
