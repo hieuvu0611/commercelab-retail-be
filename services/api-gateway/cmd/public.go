@@ -34,6 +34,8 @@ var publicAllowlist = []publicEndpoint{
 	{method: http.MethodPost, path: "/api/v1/auth/mfa/activate"},
 	{method: http.MethodPost, path: "/api/v1/auth/mfa/verify"},
 	{method: http.MethodPost, path: "/api/v1/auth/password/initial"},
+	{method: http.MethodPost, path: "/api/v1/auth/password/forgot"},
+	{method: http.MethodPost, path: "/api/v1/auth/password/reset"},
 	{method: http.MethodPost, path: "/api/v1/auth/refresh"},
 	{method: http.MethodPost, path: "/api/v1/auth/logout"},
 	{method: http.MethodPost, path: "/auth/refresh"}, // deprecated alias of /api/v1/auth/refresh
