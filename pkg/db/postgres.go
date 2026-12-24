@@ -10,14 +10,10 @@ import (
 // ConnectPostgres khởi tạo connection pool tối ưu cho trần 250MB RAM (MaxConns = 6)
 // để 9 Go Microservices * 6 = 54 connections < max_connections=60 của Postgres container.
 func ConnectPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := poolConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
-	cfg.MaxConns = 6
-	cfg.MinConns = 1
-	cfg.MaxConnLifetime = 30 * time.Minute
-	cfg.MaxConnIdleTime = 5 * time.Minute
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -33,4 +29,22 @@ func ConnectPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		return nil, pingErr
 	}
 	return pool, nil
+}
+
+func poolConfig(dsn string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = 6
+	cfg.MinConns = 1
+	cfg.MaxConnLifetime = 30 * time.Minute
+	cfg.MaxConnIdleTime = 5 * time.Minute
+
+	limit, err := acquireTimeout()
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.Tracer = acquireDeadline{limit: limit}
+	return cfg, nil
 }
