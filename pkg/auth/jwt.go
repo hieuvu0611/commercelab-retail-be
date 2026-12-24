@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +17,8 @@ const MinSecretBytes = 32
 const (
 	AccessSecretEnvVar  = "JWT_ACCESS_SECRET"
 	RefreshSecretEnvVar = "JWT_REFRESH_SECRET"
+
+	PreviousRefreshSecretEnvVar = "JWT_REFRESH_SECRET_PREVIOUS"
 )
 
 // ErrNotConfigured is returned when tokens are used before Configure was called.
@@ -25,6 +28,8 @@ var ErrNotConfigured = errors.New("auth: JWT secrets are not configured")
 type Secrets struct {
 	Access  string
 	Refresh string
+
+	PreviousRefresh string
 }
 
 var configured atomic.Pointer[Secrets]
@@ -45,6 +50,9 @@ func LoadSecrets(l *config.Loader) Secrets {
 	s := Secrets{
 		Access:  l.Secret(AccessSecretEnvVar, MinSecretBytes),
 		Refresh: l.Secret(RefreshSecretEnvVar, MinSecretBytes),
+	}
+	if os.Getenv(PreviousRefreshSecretEnvVar) != "" {
+		s.PreviousRefresh = l.Secret(PreviousRefreshSecretEnvVar, MinSecretBytes)
 	}
 	if l.Err() == nil {
 		_ = Configure(s)
@@ -155,7 +163,11 @@ func ParseRefreshToken(tokenStr string) (*Claims, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseWithSecret(tokenStr, secrets.Refresh, "REFRESH")
+	claims, err := parseWithSecret(tokenStr, secrets.Refresh, "REFRESH")
+	if errors.Is(err, jwt.ErrTokenSignatureInvalid) && secrets.PreviousRefresh != "" {
+		return parseWithSecret(tokenStr, secrets.PreviousRefresh, "REFRESH")
+	}
+	return claims, err
 }
 
 func parseWithSecret(tokenStr, secret, expectedType string) (*Claims, error) {

@@ -769,6 +769,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_REFRESH_SECRET
+            - name: JWT_REFRESH_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_REFRESH_SECRET_PREVIOUS
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
