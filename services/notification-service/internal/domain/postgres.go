@@ -198,6 +198,14 @@ func (s *PostgresStore) EraseUser(ctx context.Context, userID string, erasedAt, 
 		return err
 	}
 
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM notifications.email_deliveries
+		WHERE recipient_id = $1`,
+		userID,
+	); err != nil {
+		return err
+	}
+
 	return tx.Commit(ctx)
 }
 

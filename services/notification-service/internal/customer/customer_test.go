@@ -3,6 +3,7 @@ package customer
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,5 +111,38 @@ func TestLookupFailures(t *testing.T) {
 	}
 	if err := NewHandler(fakeOrders{err: errors.New("down")}, inbox).Handle(ctx, event(events.EventOrderConfirmed, nil)); err == nil {
 		t.Fatal("a failed lookup must be retried")
+	}
+}
+
+type mailbox struct{ subjects []string }
+
+func (m *mailbox) Enqueue(_ context.Context, _, _, subject, _ string) error {
+	m.subjects = append(m.subjects, subject)
+	return nil
+}
+
+func TestOnlyImportantMessagesAreAlsoSentByEmail(t *testing.T) {
+	box := &mailbox{}
+	h := NewHandler(fakeOrders{owner: prepaid}, domain.NewDispatcher()).WithMail(box)
+	for _, e := range []events.DomainEvent{
+		event(events.EventOrderCreated, nil),
+		event(events.EventPaymentUnknown30m, nil),
+		event(events.EventOrderConfirmed, nil),
+		event(events.EventOrderFailed, nil),
+		event(events.EventPaymentLateRefundNeed, map[string]any{"amountVnd": 1.0}),
+		event(events.EventPaymentRefunded, map[string]any{"amountVnd": 1.0}),
+		event(events.EventOrderCancelled, nil),
+		event(events.EventOrderCancelRejected, nil),
+		event(events.EventShipmentHandedOver, nil),
+		event(events.EventShipmentDelivered, nil),
+		event(events.EventExceptionCaseOpened, map[string]any{"caseType": "DELIVERY_FAILED"}),
+	} {
+		if err := h.Handle(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"Payment being checked", "Order confirmed", "Order not completed", "Refund due", "Refund paid", "Order cancelled", "Parcel delivered", "Delivery problem"}
+	if strings.Join(box.subjects, "|") != strings.Join(want, "|") {
+		t.Fatalf("mailed %q", box.subjects)
 	}
 }

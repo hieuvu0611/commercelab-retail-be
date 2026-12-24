@@ -544,6 +544,11 @@ services:
       args:
         SERVICE_NAME: notification-service
     environment:
+      SMTP_ADDR: ${SMTP_ADDR:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
       <<: [*go-env, *jwt-env, *internal-env]
       NOTIFICATION_PORT: 8089
       REDPANDA_BROKERS: redpanda:9092
