@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"slices"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
@@ -63,69 +64,82 @@ func registerSearchAdminRoutes(mux *http.ServeMux, store domain.StorefrontStore,
 		for i, ref := range refs {
 			ids[i] = ref.ID
 		}
-		products, err := store.PublishedByIDs(r.Context(), ids)
-		if err != nil {
-			writeStorefrontError(w, r, err)
-			return
-		}
-		skus, err := store.ActiveSKUs(r.Context(), ids, nil)
-		if err != nil {
-			writeStorefrontError(w, r, err)
-			return
-		}
-		skuIDs := make([]string, len(skus))
-		for i, sk := range skus {
-			skuIDs[i] = sk.SkuID
-		}
-		priceMap, err := prices.OrderablePrices(r.Context(), skuIDs)
-		if err != nil {
-			writeStorefrontError(w, r, err)
-			return
-		}
-		skusByProd := map[string][]string{}
-		minPriceByProd := map[string]int64{}
-		maxPriceByProd := map[string]int64{}
-		for _, sk := range skus {
-			skusByProd[sk.ProductID] = append(skusByProd[sk.ProductID], sk.SkuID)
-			if p, ok := priceMap[sk.SkuID]; ok {
-				if cur, exists := minPriceByProd[sk.ProductID]; !exists || p.UnitPriceVND < cur {
-					minPriceByProd[sk.ProductID] = p.UnitPriceVND
-				}
-				if p.UnitPriceVND > maxPriceByProd[sk.ProductID] {
-					maxPriceByProd[sk.ProductID] = p.UnitPriceVND
-				}
-			}
-		}
-
-		docs := make([]search.ProductDoc, 0, len(products))
-		for _, prod := range products {
-			pubAt := prod.UpdatedAt
-			if prod.PublishedAt != nil {
-				pubAt = *prod.PublishedAt
-			}
-			docs = append(docs, search.ProductDoc{
-				ID:                prod.ID,
-				Slug:              prod.Slug,
-				Name:              prod.Name,
-				Description:       prod.Description,
-				Brand:             prod.Brand,
-				PrimaryCategoryID: prod.PrimaryCategoryID,
-				CategoryIDs:       prod.CategoryIDs,
-				MinPriceVND:       minPriceByProd[prod.ID],
-				MaxPriceVND:       maxPriceByProd[prod.ID],
-				SkuIDs:            skusByProd[prod.ID],
-				PublishedAt:       pubAt,
-			})
-		}
-
-		indexed, err := client.BulkIndex(r.Context(), docs)
-		if err != nil {
+		if _, err := client.BulkIndex(r.Context(), nil); err != nil {
 			response.Error(w, r, http.StatusBadGateway, "OPENSEARCH_REINDEX_FAILED", err.Error(), nil)
 			return
+		}
+		indexed := 0
+		for batch := range slices.Chunk(ids, domain.CatalogueBatchSize) {
+			docs, err := searchDocs(r.Context(), store, prices, batch)
+			if err != nil {
+				writeStorefrontError(w, r, err)
+				return
+			}
+			added, err := client.BulkIndex(r.Context(), docs)
+			if err != nil {
+				response.Error(w, r, http.StatusBadGateway, "OPENSEARCH_REINDEX_FAILED", err.Error(), nil)
+				return
+			}
+			indexed += added
 		}
 		response.JSON(w, http.StatusOK, "OpenSearch catalog reindexed", map[string]any{
 			"indexedCount": indexed,
 			"indexName":    client.IndexName(),
 		}, nil)
 	}))
+}
+
+func searchDocs(ctx context.Context, store domain.StorefrontStore, prices domain.PriceLookup, ids []string) ([]search.ProductDoc, error) {
+	products, err := store.PublishedByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	skus, err := store.ActiveSKUs(ctx, ids, nil)
+	if err != nil {
+		return nil, err
+	}
+	skuIDs := make([]string, len(skus))
+	for i, sk := range skus {
+		skuIDs[i] = sk.SkuID
+	}
+	priceMap, err := prices.OrderablePrices(ctx, skuIDs)
+	if err != nil {
+		return nil, err
+	}
+	skusByProd := map[string][]string{}
+	minPriceByProd := map[string]int64{}
+	maxPriceByProd := map[string]int64{}
+	for _, sk := range skus {
+		skusByProd[sk.ProductID] = append(skusByProd[sk.ProductID], sk.SkuID)
+		if p, ok := priceMap[sk.SkuID]; ok {
+			if cur, exists := minPriceByProd[sk.ProductID]; !exists || p.UnitPriceVND < cur {
+				minPriceByProd[sk.ProductID] = p.UnitPriceVND
+			}
+			if p.UnitPriceVND > maxPriceByProd[sk.ProductID] {
+				maxPriceByProd[sk.ProductID] = p.UnitPriceVND
+			}
+		}
+	}
+
+	docs := make([]search.ProductDoc, 0, len(products))
+	for _, prod := range products {
+		pubAt := prod.UpdatedAt
+		if prod.PublishedAt != nil {
+			pubAt = *prod.PublishedAt
+		}
+		docs = append(docs, search.ProductDoc{
+			ID:                prod.ID,
+			Slug:              prod.Slug,
+			Name:              prod.Name,
+			Description:       prod.Description,
+			Brand:             prod.Brand,
+			PrimaryCategoryID: prod.PrimaryCategoryID,
+			CategoryIDs:       prod.CategoryIDs,
+			MinPriceVND:       minPriceByProd[prod.ID],
+			MaxPriceVND:       maxPriceByProd[prod.ID],
+			SkuIDs:            skusByProd[prod.ID],
+			PublishedAt:       pubAt,
+		})
+	}
+	return docs, nil
 }

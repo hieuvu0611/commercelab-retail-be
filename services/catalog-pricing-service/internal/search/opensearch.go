@@ -154,6 +154,40 @@ func (c *Client) BulkIndex(ctx context.Context, docs []ProductDoc) (int, error) 
 	return len(docs), nil
 }
 
+const searchPageSize = 1000
+
+type searchResponse struct {
+	Hits struct {
+		Hits []struct {
+			ID     string `json:"_id"`
+			Source struct {
+				ID string `json:"id"`
+			} `json:"_source"`
+			Sort []any `json:"sort"`
+		} `json:"hits"`
+	} `json:"hits"`
+	Aggregations struct {
+		Brands struct {
+			Buckets []struct {
+				Key   string `json:"key"`
+				Count int64  `json:"doc_count"`
+			} `json:"buckets"`
+		} `json:"brands"`
+		Categories struct {
+			Buckets []struct {
+				Key   string `json:"key"`
+				Count int64  `json:"doc_count"`
+			} `json:"buckets"`
+		} `json:"categories"`
+		MinPrice struct {
+			Value *float64 `json:"value"`
+		} `json:"min_price"`
+		MaxPrice struct {
+			Value *float64 `json:"value"`
+		} `json:"max_price"`
+	} `json:"aggregations"`
+}
+
 func (c *Client) Search(ctx context.Context, q Query) (Result, error) {
 	must := []any{}
 	filter := []any{}
@@ -182,86 +216,77 @@ func (c *Client) Search(ctx context.Context, q Query) (Result, error) {
 		filter = append(filter, map[string]any{"range": map[string]any{"minPriceVnd": rng}})
 	}
 
-	payload, _ := json.Marshal(map[string]any{
-		"size":    500,
+	request := map[string]any{
+		"size":    searchPageSize,
 		"_source": []string{"id"},
+		"sort":    []any{map[string]any{"id": "asc"}},
 		"query": map[string]any{
 			"bool": map[string]any{
 				"must":   must,
 				"filter": filter,
 			},
 		},
-		"aggs": map[string]any{
-			"brands": map[string]any{
-				"terms": map[string]any{"field": "brand.keyword", "size": 20},
-			},
-			"categories": map[string]any{
-				"terms": map[string]any{"field": "primaryCategoryId", "size": 20},
-			},
-			"min_price": map[string]any{"min": map[string]any{"field": "minPriceVnd"}},
-			"max_price": map[string]any{"max": map[string]any{"field": "maxPriceVnd"}},
+	}
+	request["aggs"] = map[string]any{
+		"brands": map[string]any{
+			"terms": map[string]any{"field": "brand.keyword", "size": 20},
 		},
-	})
+		"categories": map[string]any{
+			"terms": map[string]any{"field": "primaryCategoryId", "size": 20},
+		},
+		"min_price": map[string]any{"min": map[string]any{"field": "minPriceVnd"}},
+		"max_price": map[string]any{"max": map[string]any{"field": "maxPriceVnd"}},
+	}
 
+	out := Result{ProductIDs: []string{}}
+	for first := true; ; first = false {
+		raw, err := c.searchPage(ctx, request)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, h := range raw.Hits.Hits {
+			id := h.Source.ID
+			if id == "" {
+				id = h.ID
+			}
+			out.ProductIDs = append(out.ProductIDs, id)
+		}
+		if first {
+			out.addFacets(raw)
+			delete(request, "aggs")
+		}
+		if len(raw.Hits.Hits) < searchPageSize {
+			return out, nil
+		}
+		request["search_after"] = raw.Hits.Hits[len(raw.Hits.Hits)-1].Sort
+	}
+}
+
+func (c *Client) searchPage(ctx context.Context, request map[string]any) (searchResponse, error) {
+	var raw searchResponse
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return raw, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/"+c.index+"/_search", bytes.NewReader(payload))
 	if err != nil {
-		return Result{}, err
+		return raw, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return Result{}, err
+		return raw, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-		return Result{}, fmt.Errorf("opensearch search failed %d: %s", res.StatusCode, string(raw))
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return raw, fmt.Errorf("opensearch search failed %d: %s", res.StatusCode, string(body))
 	}
+	err = json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&raw)
+	return raw, err
+}
 
-	var raw struct {
-		Hits struct {
-			Hits []struct {
-				ID     string `json:"_id"`
-				Source struct {
-					ID string `json:"id"`
-				} `json:"_source"`
-			} `json:"hits"`
-		} `json:"hits"`
-		Aggregations struct {
-			Brands struct {
-				Buckets []struct {
-					Key   string `json:"key"`
-					Count int64  `json:"doc_count"`
-				} `json:"buckets"`
-			} `json:"brands"`
-			Categories struct {
-				Buckets []struct {
-					Key   string `json:"key"`
-					Count int64  `json:"doc_count"`
-				} `json:"buckets"`
-			} `json:"categories"`
-			MinPrice struct {
-				Value *float64 `json:"value"`
-			} `json:"min_price"`
-			MaxPrice struct {
-				Value *float64 `json:"value"`
-			} `json:"max_price"`
-		} `json:"aggregations"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&raw); err != nil {
-		return Result{}, err
-	}
-
-	out := Result{ProductIDs: make([]string, 0, len(raw.Hits.Hits))}
-	for _, h := range raw.Hits.Hits {
-		id := h.Source.ID
-		if id == "" {
-			id = h.ID
-		}
-		if id != "" {
-			out.ProductIDs = append(out.ProductIDs, id)
-		}
-	}
+func (out *Result) addFacets(raw searchResponse) {
 	for _, b := range raw.Aggregations.Brands.Buckets {
 		out.Facets.Brands = append(out.Facets.Brands, FacetBucket{Key: b.Key, Count: b.Count})
 	}
@@ -276,5 +301,4 @@ func (c *Client) Search(ctx context.Context, q Query) (Result, error) {
 		v := int64(*raw.Aggregations.MaxPrice.Value)
 		out.Facets.MaxPrice = &v
 	}
-	return out, nil
 }

@@ -215,8 +215,6 @@ func NewMongoStorefrontStore(store *db.MongoStore) *MongoProductStore {
 	return &MongoProductStore{products: d.Collection(productCollection), skus: d.Collection(skuCollection), drafts: d.Collection(draftCollection)}
 }
 
-const maxStorefrontScan = 5001
-
 // FindPublished implements domain.StorefrontStore. The search text goes to Mongo's text index as a word search,
 // never into a regular expression.
 func (s *MongoProductStore) FindPublished(ctx context.Context, text string, categoryIDs []string) ([]domain.PublishedRef, error) {
@@ -228,7 +226,7 @@ func (s *MongoProductStore) FindPublished(ctx context.Context, text string, cate
 		filter = append(filter, bson.E{Key: "$text", Value: bson.D{{Key: "$search", Value: text}}})
 	}
 	cur, err := s.products.Find(ctx, filter, options.Find().
-		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "publishedAt", Value: 1}}).SetLimit(maxStorefrontScan))
+		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "publishedAt", Value: 1}}))
 	if err != nil {
 		return nil, dependency.Wrap(err)
 	}
