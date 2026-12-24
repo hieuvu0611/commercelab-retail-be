@@ -117,7 +117,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '0.25'
+          cpus: '${CONTAINER_CPU_LIMIT:-0.25}'
           memory: 512M
         reservations:
           cpus: '0.05'
