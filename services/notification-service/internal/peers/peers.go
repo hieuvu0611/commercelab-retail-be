@@ -42,6 +42,14 @@ func (c *Client) Owner(ctx context.Context, orderID string) (Owner, error) {
 	return owner, err
 }
 
+func (c *Client) Email(ctx context.Context, userID string) (string, error) {
+	var contact struct {
+		Email string `json:"email"`
+	}
+	err := c.get(ctx, c.iamURL+"/api/v1/users/internal/email/"+url.PathEscape(userID), &contact)
+	return contact.Email, err
+}
+
 func (c *Client) StaffByRole(ctx context.Context, role string) ([]string, error) {
 	var ids []string
 	err := c.get(ctx, c.iamURL+"/api/v1/users/internal/by-role/"+url.PathEscape(role), &ids)

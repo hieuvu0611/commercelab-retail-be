@@ -8,9 +8,17 @@ import (
 	"testing"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
+	"github.com/hieuvu0611/commercelab-retail-be/services/iam-auth-service/internal/repository"
 )
 
 type staffByRole map[string][]string
+
+func (s staffByRole) ActiveEmail(_ context.Context, userID string) (string, error) {
+	if userID != "user-lan" {
+		return "", repository.ErrUserNotFound
+	}
+	return "lan@example.com", nil
+}
 
 func (s staffByRole) ActiveUserIDsByRole(_ context.Context, role string) ([]string, error) {
 	return s[role], nil

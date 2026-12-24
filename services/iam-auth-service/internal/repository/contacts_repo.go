@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/jackc/pgx/v5"
@@ -27,4 +28,13 @@ func (r *StaffDirectoryRepository) ActiveUserIDsByRole(ctx context.Context, role
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	return ids, dependency.Wrap(err)
+}
+
+func (r *StaffDirectoryRepository) ActiveEmail(ctx context.Context, userID string) (string, error) {
+	var email string
+	err := r.pool.QueryRow(ctx, `SELECT email FROM users WHERE id = $1 AND is_active AND deleted_at IS NULL`, userID).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrUserNotFound
+	}
+	return email, dependency.Wrap(err)
 }

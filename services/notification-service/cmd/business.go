@@ -4,22 +4,28 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/mail"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/approvalfeed"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/casefeed"
 	customernotice "github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/customer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/domain"
+	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/ordermail"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/peers"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/refundwatch"
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/staffalert"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const refundCheckInterval = time.Minute
+const (
+	refundCheckInterval = time.Minute
+	mailInterval        = 5 * time.Second
+)
 
 func positiveDuration(name, fallback string) (time.Duration, error) {
 	d, err := time.ParseDuration(config.EnvOrDefault(name, fallback))
@@ -68,6 +74,18 @@ func startBusinessNotifications(ctx context.Context, brokers string, pool *pgxpo
 	refunds := refundwatch.New(store, backoffice, refundLimit, time.Now)
 	cases := casefeed.NewHandler(backoffice)
 	messages := customernotice.NewHandler(lookups, dispatcher)
+	sender, err := mail.FromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	switch {
+	case sender == nil || pool == nil:
+		log.Print("[notification-service] order email is off: SMTP_ADDR is not set")
+	default:
+		queue := ordermail.New(pool, lookups, sender)
+		messages.WithMail(queue)
+		go queue.Run(ctx, mailInterval)
+	}
 
 	for _, consumer := range []struct {
 		group, aggregate string
