@@ -81,6 +81,10 @@ func placeOrder(svc *checkout.Service) http.HandlerFunc {
 			writeFailure(w, r, order.FailureCode)
 			return
 		}
+		if replayed && order.Status == string(saga.StatePending) {
+			response.Error(w, r, http.StatusConflict, "ORDER_STILL_PROCESSING", "Your order is still being processed. Try again in a moment.", nil)
+			return
+		}
 		status, message := http.StatusCreated, "Order placed. Complete the payment before the reservation expires."
 		if order.PaymentMethod == checkout.PaymentMethodCOD {
 			status, message = http.StatusCreated, "Order placed successfully with Cash on Delivery (COD)."

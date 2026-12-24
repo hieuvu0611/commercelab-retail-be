@@ -15,6 +15,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/ids"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/orders"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/promotion"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/saga"
@@ -341,12 +342,14 @@ func (s *Service) buildOrder(q Quote, expires time.Time) orders.Order {
 func (s *Service) run(ctx context.Context, p Principal, o orders.Order) orders.Order {
 	if o.VoucherCode != "" {
 		if err := s.Vouchers.Reserve(ctx, o.VoucherCode, p.UserID, o.OrderID, s.now()); err != nil {
+			logStepFailure(ctx, o, "voucher reservation", err)
 			return s.abandon(ctx, o, failureOf(err), false)
 		}
 	}
 	if s.Promotions != nil && len(o.AppliedPromotions) > 0 {
 		for _, ap := range o.AppliedPromotions {
 			if err := s.Promotions.Reserve(ctx, ap.CampaignID, p.UserID, o.OrderID, ap.DiscountVND, s.now()); err != nil {
+				logStepFailure(ctx, o, "promotion reservation", err)
 				return s.abandon(ctx, o, failureOf(err), false)
 			}
 		}
@@ -371,15 +374,17 @@ func (s *Service) run(ctx context.Context, p Principal, o orders.Order) orders.O
 		reserveErr = s.Stock.Reserve(ctx, o.OrderID, o.WarehouseID, lines)
 	}
 	if reserveErr != nil {
+		logStepFailure(ctx, o, "inventory stock reservation", reserveErr)
 		// A timeout does not say whether the stock was taken: release it to be safe (idempotent).
 		return s.abandon(ctx, o, failureOf(reserveErr), !errors.Is(reserveErr, ErrOutOfStock))
 	}
 	if o.PaymentMethod == PaymentMethodCOD {
 		if err := s.Stock.Commit(ctx, o.OrderID); err != nil {
+			logStepFailure(ctx, o, "inventory stock commit", err)
 			return s.abandon(ctx, o, FailureDependencyUnavailable, true)
 		}
 		if _, err := s.Payments.CreateCODAttempt(ctx, o.OrderID, p.UserID, o.TotalPayableVND); err != nil {
-			log.Printf("[order] COD payment attempt creation failed for order %s: %s", o.OrderID, redact(err))
+			logStepFailure(ctx, o, "payment COD attempt creation", err)
 			return s.abandon(ctx, o, FailureDependencyUnavailable, true)
 		}
 		confirmed, err := s.Orders.Transition(ctx, o.OrderID, string(saga.StatePending), string(saga.StateConfirmed), PayCODPending, "", s.orderConfirmed(o, 0))
@@ -397,6 +402,7 @@ func (s *Service) run(ctx context.Context, p Principal, o orders.Order) orders.O
 	}
 
 	if _, err := s.Payments.CreateAttempt(ctx, reserved.OrderID, p.UserID, reserved.TotalPayableVND); err != nil {
+		logStepFailure(ctx, reserved, "payment attempt creation", err)
 		return s.abandonReserved(ctx, reserved, failureOf(err))
 	}
 	return reserved
@@ -413,6 +419,13 @@ func (s *Service) consumeUses(ctx context.Context, o orders.Order) {
 			log.Printf("[order] promotion consume failed for order %s (the sweeper repeats it): %s", o.OrderID, redact(err))
 		}
 	}
+}
+
+func logStepFailure(ctx context.Context, o orders.Order, step string, err error) {
+	if failureOf(err) != FailureDependencyUnavailable {
+		return
+	}
+	log.Printf("[order] %s failed for order %s correlationId=%s: %s", step, o.OrderID, middleware.CorrelationIDFrom(ctx), redact(err))
 }
 
 // failureOf maps a step error to the failure code stored on the order.

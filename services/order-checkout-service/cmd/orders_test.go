@@ -38,6 +38,7 @@ func (f *fakeQuotes) Get(_ context.Context, bearer, quoteID string) (checkout.Qu
 type fakeStock struct {
 	reserves, releases, commits, holds, committedReleases atomic.Int32
 	err                                                   error
+	onReserve                                             func()
 }
 
 func (f *fakeStock) ReleaseCommitted(context.Context, string) error {
@@ -58,6 +59,9 @@ func (f *fakeFulfillment) StopShipment(context.Context, checkout.StopRequest) (c
 
 func (f *fakeStock) Reserve(context.Context, string, string, []checkout.StockLine) error {
 	f.reserves.Add(1)
+	if f.onReserve != nil {
+		f.onReserve()
+	}
 	return f.err
 }
 func (f *fakeStock) Release(context.Context, string) error { f.releases.Add(1); return nil }
@@ -214,6 +218,29 @@ func TestPlaceOrderCreatesOneOrderAndReplaysIt_SC01_SC04(t *testing.T) {
 	conflict := f.place(t, token, "key-1", `{"quoteId":"Q-2"}`)
 	if conflict.Code != http.StatusConflict || decodeJSON[orderError](t, conflict).Code != "IDEMPOTENCY_KEY_REUSED" {
 		t.Fatalf("different content = %d %s", conflict.Code, conflict.Body.String())
+	}
+}
+
+func TestRepeatingAKeyWhileTheOrderIsStillBeingPlacedDoesNotReportItAsPlaced(t *testing.T) {
+	f := newOrderFixture(t)
+	token := bearer(t, "user-lan", "CUSTOMER")
+	var during *httptest.ResponseRecorder
+	f.stock.onReserve = func() {
+		f.stock.onReserve = nil
+		during = f.place(t, token, "key-1", `{"quoteId":"Q-1"}`)
+	}
+
+	first := f.place(t, token, "key-1", `{"quoteId":"Q-1"}`)
+
+	if during == nil || during.Code != http.StatusConflict || decodeJSON[orderError](t, during).Code != "ORDER_STILL_PROCESSING" {
+		t.Fatalf("repeat during placement = %+v", during)
+	}
+	if first.Code != http.StatusCreated || f.stock.reserves.Load() != 1 {
+		t.Fatalf("first = %d %s, stock calls = %d", first.Code, first.Body.String(), f.stock.reserves.Load())
+	}
+	after := f.place(t, token, "key-1", `{"quoteId":"Q-1"}`)
+	if after.Code != http.StatusOK {
+		t.Fatalf("repeat after placement = %d %s", after.Code, after.Body.String())
 	}
 }
 

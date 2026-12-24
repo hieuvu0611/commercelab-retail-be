@@ -148,8 +148,8 @@ services:
     <<: *low-resource-limits
     image: redis:7.2-alpine
     restart: unless-stopped
-    # Giới hạn maxmemory 180MB để tổng RSS container không bao giờ vượt 250MB
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "180mb", "--maxmemory-policy", "allkeys-lru"]
+    # Giới hạn maxmemory 100MB để tổng RSS container không bao giờ vượt 250MB
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "100mb", "--maxmemory-policy", "noeviction"]
     ports:
       - "${REDIS_HOST_PORT:-6379}:6379"
     volumes:

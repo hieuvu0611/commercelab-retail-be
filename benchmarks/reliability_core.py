@@ -91,6 +91,15 @@ def drive(url: str, rps: int, seconds: float, workers: int = 64, until: Callable
     return traffic
 
 
+def wait_until(condition: Callable[[], bool], seconds: float = RECOVERY_LIMIT_SECONDS) -> float | None:
+    started = time.perf_counter()
+    while time.perf_counter() - started < seconds:
+        if condition():
+            return round(time.perf_counter() - started, 1)
+        time.sleep(1)
+    return None
+
+
 class Run:
     def __init__(self, options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> None:
         self.options = options
