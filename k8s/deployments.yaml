@@ -775,6 +775,18 @@ spec:
                   name: commercelab-secrets
                   key: JWT_REFRESH_SECRET_PREVIOUS
                   optional: true
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: SMTP_USERNAME
+                  optional: true
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: SMTP_PASSWORD
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
@@ -972,6 +984,18 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: SMTP_USERNAME
+                  optional: true
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: SMTP_PASSWORD
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
