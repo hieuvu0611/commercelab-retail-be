@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
@@ -18,7 +19,7 @@ func registerLedgerRoutes(mux *http.ServeMux, repo *repository.LedgerRepository)
 	mux.Handle("GET /api/v1/admin/ledger/accounts", financeAuth(func(w http.ResponseWriter, r *http.Request) {
 		accounts, err := repo.ListAccounts(r.Context())
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list accounts", nil)
+			dependency.WriteFailure(w, r, err, "Failed to list accounts")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Accounts retrieved", accounts, nil)
@@ -31,7 +32,7 @@ func registerLedgerRoutes(mux *http.ServeMux, repo *repository.LedgerRepository)
 
 		entries, total, err := repo.ListJournalEntries(r.Context(), refID, page.limit, page.offset)
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list journal entries", nil)
+			dependency.WriteFailure(w, r, err, "Failed to list journal entries")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Journal entries retrieved", map[string]any{
@@ -51,7 +52,7 @@ func registerLedgerRoutes(mux *http.ServeMux, repo *repository.LedgerRepository)
 				response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Journal entry not found", nil)
 				return
 			}
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get entry", nil)
+			dependency.WriteFailure(w, r, err, "Failed to get entry")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Journal entry retrieved", entry, nil)

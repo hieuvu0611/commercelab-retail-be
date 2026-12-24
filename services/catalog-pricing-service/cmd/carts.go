@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -183,7 +182,6 @@ func writeCartError(w http.ResponseWriter, r *http.Request, err error) {
 	case dependency.IsUnavailable(err):
 		dependency.WriteUnavailable(w, r, err)
 	default:
-		log.Printf("[catalog] cart request failed: %v", err)
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+		dependency.WriteFailure(w, r, err, "Internal server error")
 	}
 }

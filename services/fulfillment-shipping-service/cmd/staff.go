@@ -358,7 +358,7 @@ func writeStepError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, shipment.ErrPickIncomplete):
 		response.Error(w, r, http.StatusConflict, "PICK_INCOMPLETE", err.Error(), nil)
 	default:
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "The request could not be processed", nil)
+		dependency.WriteFailure(w, r, err, "The request could not be processed")
 	}
 }
 
@@ -371,7 +371,7 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, shipment.ErrNotFound):
 		response.Error(w, r, http.StatusNotFound, "SHIPMENT_NOT_FOUND", "Shipment not found", nil)
 	default:
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "The request could not be processed", nil)
+		dependency.WriteFailure(w, r, err, "The request could not be processed")
 	}
 }
 

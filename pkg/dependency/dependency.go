@@ -59,3 +59,12 @@ func WriteUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("dependency unavailable: %v", err)
 	response.Error(w, r, http.StatusServiceUnavailable, "DEPENDENCY_UNAVAILABLE", "A required dependency is unavailable", nil)
 }
+
+func WriteFailure(w http.ResponseWriter, r *http.Request, err error, message string) {
+	if IsUnavailable(err) {
+		WriteUnavailable(w, r, err)
+		return
+	}
+	log.Printf("%s: %v", message, err)
+	response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", message, nil)
+}

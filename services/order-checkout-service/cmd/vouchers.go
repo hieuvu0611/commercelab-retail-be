@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"net/http"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
@@ -27,6 +26,5 @@ func writeVoucherError(w http.ResponseWriter, r *http.Request, err error) {
 		dependency.WriteUnavailable(w, r, err)
 		return
 	}
-	log.Printf("[order] voucher request failed: %v", err)
-	response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+	dependency.WriteFailure(w, r, err, "Internal server error")
 }
