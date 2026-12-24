@@ -126,15 +126,16 @@ type Deps struct {
 	Tokens TokenStore
 	Admin  AdminStore
 	// Addresses serves the customer address book; without it the endpoints are absent.
-	Addresses     repository.AddressStore
-	Staff         StaffDirectory
-	MFA           *MFA
-	Limiter       ratelimit.Limiter
-	RegisterLimit ratelimit.Limiter
-	RefreshLimit  ratelimit.Limiter
-	AuditLog      AuditReader
-	Audit         audit.Recorder
-	DBConnected   bool
+	Addresses          repository.AddressStore
+	Staff              StaffDirectory
+	MFA                *MFA
+	Limiter            ratelimit.Limiter
+	RegisterLimit      ratelimit.Limiter
+	SignInAddressLimit ratelimit.Limiter
+	RefreshLimit       ratelimit.Limiter
+	AuditLog           AuditReader
+	Audit              audit.Recorder
+	DBConnected        bool
 }
 
 // NewServer builds the IAM handler without the administration API, rate limiting or auditing.
@@ -176,17 +177,16 @@ func NewServerFromDeps(d Deps) http.Handler {
 			Name: name, UserID: userID, IP: clientIP(r), UserAgent: r.UserAgent(), Outcome: outcome, Detail: detail,
 		})
 	}
-	// blockedByLimiter answers 429 (or 503 when the limiter store is down) and reports whether it did.
-	blockedByLimiter := func(w http.ResponseWriter, r *http.Request, key, event, userID string) bool {
-		if d.Limiter == nil {
+	blocked := func(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, key, event, userID string) bool {
+		if limiter == nil {
 			return false
 		}
-		blocked, retryAfter, err := d.Limiter.Blocked(r.Context(), key)
+		isBlocked, retryAfter, err := limiter.Blocked(r.Context(), key)
 		if err != nil {
 			dependency.WriteUnavailable(w, r, err)
 			return true
 		}
-		if !blocked {
+		if !isBlocked {
 			return false
 		}
 		record(r, event, audit.OutcomeBlocked, userID, nil)
@@ -194,6 +194,12 @@ func NewServerFromDeps(d Deps) http.Handler {
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 		response.Error(w, r, http.StatusTooManyRequests, "TOO_MANY_ATTEMPTS", "Too many failed attempts; try again later", nil)
 		return true
+	}
+	blockedByLimiter := func(w http.ResponseWriter, r *http.Request, key, event, userID string) bool {
+		return blocked(w, r, d.Limiter, key, event, userID)
+	}
+	blockedByAddressLimit := func(w http.ResponseWriter, r *http.Request, key string) bool {
+		return blocked(w, r, d.SignInAddressLimit, key, audit.LoginBlocked, "")
 	}
 	recordFailure := func(r *http.Request, key string) {
 		if d.Limiter != nil {
@@ -255,7 +261,8 @@ func NewServerFromDeps(d Deps) http.Handler {
 		}
 		email := normalizeEmail(req.Email)
 		limiterKey := ratelimit.KeyFor("login", email, clientIP(r))
-		if blockedByLimiter(w, r, limiterKey, audit.LoginBlocked, "") {
+		addressKey := ratelimit.KeyFor("login-address", "", clientIP(r))
+		if blockedByAddressLimit(w, r, addressKey) || blockedByLimiter(w, r, limiterKey, audit.LoginBlocked, "") {
 			return
 		}
 		u, err := repo.Authenticate(r.Context(), email, req.Password)
@@ -265,6 +272,9 @@ func NewServerFromDeps(d Deps) http.Handler {
 		}
 		if err != nil {
 			recordFailure(r, limiterKey)
+			if d.SignInAddressLimit != nil {
+				_ = d.SignInAddressLimit.RecordFailure(r.Context(), addressKey)
+			}
 			knownID := ""
 			if known, lookupErr := repo.FindByEmail(r.Context(), email); lookupErr == nil {
 				knownID = known.ID
@@ -702,13 +712,14 @@ func NewServerFromDeps(d Deps) http.Handler {
 
 // Config is the typed start-up configuration of the IAM service.
 type Config struct {
-	Port          string
-	DatabaseURL   string
-	RedisAddr     string
-	RedisPass     string
-	MFAKey        string
-	MFARequired   bool
-	RegisterLimit int
+	Port               string
+	DatabaseURL        string
+	RedisAddr          string
+	RedisPass          string
+	MFAKey             string
+	MFARequired        bool
+	RegisterLimit      int
+	SignInAddressLimit int
 }
 
 const minMFAKeyBytes = 32
@@ -739,13 +750,14 @@ func loadConfig() (Config, error) {
 	auth.LoadSecrets(l)
 	internalauth.LoadToken(l)
 	cfg := Config{
-		Port:          l.Optional("IAM_AUTH_PORT", "8087"),
-		DatabaseURL:   l.Optional("DATABASE_URL_IAM", "postgres://iam_svc_user:iam_secret@localhost:5432/commerce_lab?sslmode=disable&search_path=iam"),
-		RedisAddr:     l.Optional("REDIS_ADDR", "localhost:6379"),
-		RedisPass:     l.Optional("REDIS_PASSWORD", ""),
-		MFAKey:        l.Secret("MFA_ENCRYPTION_KEY", minMFAKeyBytes),
-		MFARequired:   mfaRequired(l.Optional("MFA_REQUIRED", ""), config.IsDev()),
-		RegisterLimit: l.Count("AUTH_REGISTER_LIMIT", defaultRegisterLimit),
+		Port:               l.Optional("IAM_AUTH_PORT", "8087"),
+		DatabaseURL:        l.Optional("DATABASE_URL_IAM", "postgres://iam_svc_user:iam_secret@localhost:5432/commerce_lab?sslmode=disable&search_path=iam"),
+		RedisAddr:          l.Optional("REDIS_ADDR", "localhost:6379"),
+		RedisPass:          l.Optional("REDIS_PASSWORD", ""),
+		MFAKey:             l.Secret("MFA_ENCRYPTION_KEY", minMFAKeyBytes),
+		MFARequired:        mfaRequired(l.Optional("MFA_REQUIRED", ""), config.IsDev()),
+		RegisterLimit:      l.Count("AUTH_REGISTER_LIMIT", defaultRegisterLimit),
+		SignInAddressLimit: l.Count("AUTH_LOGIN_ADDRESS_LIMIT", 0),
 	}
 	return cfg, l.Err()
 }
@@ -796,18 +808,19 @@ func main() {
 		log.Fatalf("[iam-auth-service] %v", err)
 	}
 	handler := NewServerFromDeps(Deps{
-		MFA:           &MFA{Store: repository.NewMFARepository(pool), Vault: vault, Required: cfg.MFARequired},
-		Users:         repo,
-		Tokens:        repository.NewRefreshRepository(repo),
-		Admin:         adminRepo,
-		Addresses:     repository.NewAddressRepository(pool),
-		Staff:         repository.NewStaffDirectory(pool),
-		Limiter:       ratelimit.NewRedis(redisClient, ratelimit.MaxFailures, ratelimit.Window),
-		RegisterLimit: newLimiter(redisClient, cfg.RegisterLimit, ratelimit.Window),
-		RefreshLimit:  newLimiter(redisClient, refreshLimit, ratelimit.Window),
-		Audit:         audit.NewPostgres(pool),
-		AuditLog:      repository.NewAuditRepository(pool),
-		DBConnected:   true,
+		MFA:                &MFA{Store: repository.NewMFARepository(pool), Vault: vault, Required: cfg.MFARequired},
+		Users:              repo,
+		Tokens:             repository.NewRefreshRepository(repo),
+		Admin:              adminRepo,
+		Addresses:          repository.NewAddressRepository(pool),
+		Staff:              repository.NewStaffDirectory(pool),
+		Limiter:            ratelimit.NewRedis(redisClient, ratelimit.MaxFailures, ratelimit.Window),
+		RegisterLimit:      newLimiter(redisClient, cfg.RegisterLimit, ratelimit.Window),
+		SignInAddressLimit: newLimiter(redisClient, cfg.SignInAddressLimit, ratelimit.Window),
+		RefreshLimit:       newLimiter(redisClient, refreshLimit, ratelimit.Window),
+		Audit:              audit.NewPostgres(pool),
+		AuditLog:           repository.NewAuditRepository(pool),
+		DBConnected:        true,
 	})
 	log.Printf("[iam-auth-service] listening on :%s (schema: iam)", port)
 	if err := httpserver.ListenAndServe(":"+port, handler); err != nil {
