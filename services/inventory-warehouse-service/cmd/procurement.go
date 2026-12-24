@@ -30,10 +30,10 @@ func extractRoles(claims *auth.Claims) []string {
 
 var (
 	whReceivingCrossRoles         = []string{"ADMIN"}
-	procurementCreatorCrossRoles  = []string{"PROCUREMENT_MGR", "OPS_MGR", "ADMIN"}
+	procurementCreatorCrossRoles  = []string{"PROCUREMENT", "PROCUREMENT_MGR", "OPS_MGR", "ADMIN"}
 	procurementApproverCrossRoles = []string{"PROCUREMENT_MGR", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN"}
 	adjustmentApproverCrossRoles  = []string{"SUPPLY_CHAIN_MGR", "OPS_MGR", "FINANCE_MGR", "ADMIN"}
-	procurementReadCrossRoles     = []string{"PROCUREMENT_MGR", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN"}
+	procurementReadCrossRoles     = []string{"PROCUREMENT", "PROCUREMENT_MGR", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN"}
 )
 
 func hasScopedWarehouseRole(claims *auth.Claims) bool {
@@ -163,15 +163,18 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 	staffOrMgr := func(h http.HandlerFunc) http.Handler {
 		return auth.RequireAuth(auth.RequireRole("PROCUREMENT_MGR", "WAREHOUSE_MGR", "WAREHOUSE_STAFF", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN")(h))
 	}
+	orderReader := func(h http.HandlerFunc) http.Handler {
+		return auth.RequireAuth(auth.RequireRole("PROCUREMENT", "PROCUREMENT_MGR", "WAREHOUSE_MGR", "WAREHOUSE_STAFF", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN")(h))
+	}
 	procurementCreator := func(h http.HandlerFunc) http.Handler {
-		return auth.RequireAuth(auth.RequireRole("PROCUREMENT_MGR", "WAREHOUSE_MGR", "OPS_MGR", "ADMIN")(h))
+		return auth.RequireAuth(auth.RequireRole("PROCUREMENT", "PROCUREMENT_MGR", "WAREHOUSE_MGR", "OPS_MGR", "ADMIN")(h))
 	}
 	approver := func(h http.HandlerFunc) http.Handler {
 		return auth.RequireAuth(auth.RequireRole("PROCUREMENT_MGR", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN")(h))
 	}
 
 	// GET /api/v1/admin/procurement/suppliers
-	mux.Handle("GET /api/v1/admin/procurement/suppliers", staffOrMgr(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/v1/admin/procurement/suppliers", orderReader(func(w http.ResponseWriter, r *http.Request) {
 		list, err := repo.ListSuppliers(r.Context())
 		if dependency.IsUnavailable(err) {
 			dependency.WriteUnavailable(w, r, err)
@@ -219,7 +222,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 	}))
 
 	// GET /api/v1/admin/procurement/orders
-	mux.Handle("GET /api/v1/admin/procurement/orders", staffOrMgr(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/v1/admin/procurement/orders", orderReader(func(w http.ResponseWriter, r *http.Request) {
 		warehouseID := strings.TrimSpace(r.URL.Query().Get("warehouseId"))
 		status := strings.TrimSpace(r.URL.Query().Get("status"))
 		claims, _ := auth.ClaimsFrom(r.Context())
@@ -240,7 +243,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 	}))
 
 	// GET /api/v1/admin/procurement/orders/{poId}
-	mux.Handle("GET /api/v1/admin/procurement/orders/{poId}", staffOrMgr(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/v1/admin/procurement/orders/{poId}", orderReader(func(w http.ResponseWriter, r *http.Request) {
 		poID := r.PathValue("poId")
 		po, ok, err := repo.GetPurchaseOrder(r.Context(), poID)
 		if dependency.IsUnavailable(err) {
