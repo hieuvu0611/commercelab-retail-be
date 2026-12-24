@@ -44,6 +44,7 @@ x-go-env: &go-env
 x-jwt-env: &jwt-env
   JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
   JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-}
+  JWT_REFRESH_SECRET_PREVIOUS: ${JWT_REFRESH_SECRET_PREVIOUS:-}
 
 # Shared secret for service-to-service calls (stock reservation, payment attempts). Mandatory like the JWT secrets.
 x-internal-env: &internal-env
