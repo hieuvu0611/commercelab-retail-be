@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -204,6 +205,10 @@ func (r *Registry) Render(ctx context.Context) string {
 	b.WriteString("# TYPE commercelab_process_start_time_seconds gauge\n")
 	startSeconds := float64(processStartTime.UnixMilli()) / 1000
 	fmt.Fprintf(&b, "commercelab_process_start_time_seconds{service=\"%s\"} %s\n", escapeLabelValue(svc), formatFloat(startSeconds))
+
+	b.WriteString("# HELP commercelab_goroutines Goroutines currently running in this process.\n")
+	b.WriteString("# TYPE commercelab_goroutines gauge\n")
+	fmt.Fprintf(&b, "commercelab_goroutines{service=\"%s\"} %d\n", escapeLabelValue(svc), runtime.NumGoroutine())
 
 	b.WriteString("# HELP commercelab_http_requests_total Total HTTP requests handled.\n")
 	b.WriteString("# TYPE commercelab_http_requests_total counter\n")
