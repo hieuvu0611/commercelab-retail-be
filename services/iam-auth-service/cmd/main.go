@@ -18,6 +18,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/mail"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
@@ -128,6 +129,7 @@ type Deps struct {
 	// Addresses serves the customer address book; without it the endpoints are absent.
 	Addresses          repository.AddressStore
 	Staff              StaffDirectory
+	Recovery           *Recovery
 	MFA                *MFA
 	Limiter            ratelimit.Limiter
 	RegisterLimit      ratelimit.Limiter
@@ -703,6 +705,9 @@ func NewServerFromDeps(d Deps) http.Handler {
 	if d.Addresses != nil {
 		registerAddressRoutes(mux, d.Addresses)
 	}
+	if d.Recovery != nil {
+		d.Recovery.register(mux, overLimit, record)
+	}
 	if d.Staff != nil {
 		registerContactRoutes(mux, d.Staff)
 	}
@@ -807,7 +812,24 @@ func main() {
 	if err != nil {
 		log.Fatalf("[iam-auth-service] %v", err)
 	}
+	mailer, err := mail.FromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("[iam-auth-service] %v", err)
+	}
+	recovery := &Recovery{
+		Store:        repo,
+		AddressLimit: newLimiter(redisClient, cfg.RegisterLimit, ratelimit.Window),
+		AccountLimit: newLimiter(redisClient, recoveryAccountLimit, ratelimit.Window),
+		Background:   func(task func()) { go task() },
+	}
+	if mailer != nil {
+		if recovery.WebURL, err = webURL(os.Getenv("PUBLIC_WEB_URL")); err != nil {
+			log.Fatalf("[iam-auth-service] %v", err)
+		}
+		recovery.Mailer = mailer
+	}
 	handler := NewServerFromDeps(Deps{
+		Recovery:           recovery,
 		MFA:                &MFA{Store: repository.NewMFARepository(pool), Vault: vault, Required: cfg.MFARequired},
 		Users:              repo,
 		Tokens:             repository.NewRefreshRepository(repo),

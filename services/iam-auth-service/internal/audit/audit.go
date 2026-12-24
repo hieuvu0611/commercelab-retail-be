@@ -14,16 +14,18 @@ import (
 
 // Event names.
 const (
-	LoginSuccess         = "LOGIN_SUCCESS"
-	LoginFailed          = "LOGIN_FAILED"
-	LoginBlocked         = "LOGIN_BLOCKED"
-	Registered           = "REGISTERED"
-	Logout               = "LOGOUT"
-	RefreshReuseDetected = "REFRESH_REUSE_DETECTED"
-	PasswordChanged      = "PASSWORD_CHANGED"
-	PasswordChangeFailed = "PASSWORD_CHANGE_FAILED"
-	AccountDeleted       = "ACCOUNT_DELETED"
-	AccountDeleteFailed  = "ACCOUNT_DELETE_FAILED"
+	LoginSuccess           = "LOGIN_SUCCESS"
+	LoginFailed            = "LOGIN_FAILED"
+	LoginBlocked           = "LOGIN_BLOCKED"
+	Registered             = "REGISTERED"
+	Logout                 = "LOGOUT"
+	RefreshReuseDetected   = "REFRESH_REUSE_DETECTED"
+	PasswordChanged        = "PASSWORD_CHANGED"
+	PasswordChangeFailed   = "PASSWORD_CHANGE_FAILED"
+	AccountDeleted         = "ACCOUNT_DELETED"
+	AccountDeleteFailed    = "ACCOUNT_DELETE_FAILED"
+	PasswordResetRequested = "PASSWORD_RESET_REQUESTED"
+	PasswordResetCompleted = "PASSWORD_RESET_COMPLETED"
 )
 
 // Outcomes.
