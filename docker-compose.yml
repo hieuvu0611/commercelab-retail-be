@@ -2,13 +2,13 @@
 # Mỗi container bị khóa cứng ở tầng Linux cgroup: Tối đa 250MB RAM (không cho phép swap) và 0.25 CPU core.
 x-low-resource-limits: &low-resource-limits
   restart: unless-stopped
-  cpus: 0.25
+  cpus: ${CONTAINER_CPU_LIMIT:-0.25}
   mem_limit: 250m
   memswap_limit: 250m
   deploy:
     resources:
       limits:
-        cpus: '0.25'
+        cpus: '${CONTAINER_CPU_LIMIT:-0.25}'
         memory: 250M
       reservations:
         cpus: '0.05'
