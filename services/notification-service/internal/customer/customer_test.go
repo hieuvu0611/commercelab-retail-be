@@ -41,7 +41,7 @@ func handled(t *testing.T, owner peers.Owner, e events.DomainEvent) []domain.Not
 			t.Fatal(err)
 		}
 	}
-	return inbox.ListInbox("user-lan")
+	return listed(inbox, "user-lan")
 }
 
 func TestEveryCustomerMessage(t *testing.T) {

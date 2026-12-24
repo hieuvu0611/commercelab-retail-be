@@ -47,10 +47,10 @@ func TestEraseUserPurgesInboxAndClosesSSEStream(t *testing.T) {
 		t.Fatalf("EraseUser: %v", err)
 	}
 
-	if items := d.ListInbox("user-lan"); len(items) != 0 {
+	if items := listed(d, "user-lan"); len(items) != 0 {
 		t.Fatalf("expected 0 inbox items for erased user, got %d", len(items))
 	}
-	if unread := d.UnreadCount("user-lan"); unread != 0 {
+	if unread := unreadOf(d, "user-lan"); unread != 0 {
 		t.Fatalf("expected 0 unread count for erased user, got %d", unread)
 	}
 
@@ -63,7 +63,7 @@ func TestEraseUserPurgesInboxAndClosesSSEStream(t *testing.T) {
 		t.Fatal("timed out waiting for SSE channel to close after EraseUser")
 	}
 
-	if items := d.ListInbox("user-other"); len(items) != 1 {
+	if items := listed(d, "user-other"); len(items) != 1 {
 		t.Fatalf("expected unrelated user to keep 1 inbox item, got %d", len(items))
 	}
 }
@@ -90,7 +90,7 @@ func TestDispatchAfterErasureSuppressesReplayInboxAndSSE(t *testing.T) {
 	if !dropped {
 		t.Fatal("expected Dispatch for erased user to be suppressed (dropped=true)")
 	}
-	if items := d.ListInbox("user-lan"); len(items) != 0 {
+	if items := listed(d, "user-lan"); len(items) != 0 {
 		t.Fatalf("expected 0 inbox rows after replay dispatch, got %d", len(items))
 	}
 
@@ -142,7 +142,7 @@ func TestHandlePrivacyEventIsIdempotent(t *testing.T) {
 	if err != nil || !erased {
 		t.Fatalf("IsUserErased = %v, err=%v; want true", erased, err)
 	}
-	if items := d.ListInbox("user-lan"); len(items) != 0 {
+	if items := listed(d, "user-lan"); len(items) != 0 {
 		t.Fatalf("expected 0 inbox items in store after erasure, got %d", len(items))
 	}
 
@@ -156,7 +156,7 @@ func TestHandlePrivacyEventIsIdempotent(t *testing.T) {
 	if !dropped {
 		t.Fatal("expected store-backed Dispatch for erased user to be suppressed")
 	}
-	if items := d.ListInbox("user-lan"); len(items) != 0 {
+	if items := listed(d, "user-lan"); len(items) != 0 {
 		t.Fatalf("expected 0 inbox rows in store after replay, got %d", len(items))
 	}
 }

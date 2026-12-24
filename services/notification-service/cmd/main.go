@@ -58,8 +58,16 @@ func NewServer(dispatcher *domain.Dispatcher, hub *stopalert.Hub, keepAlive time
 
 	mux.Handle("GET /api/v1/notifications/{recipientId}", requireRecipientOwner(func(w http.ResponseWriter, r *http.Request) {
 		recipientID := r.PathValue("recipientId")
-		items := dispatcher.ListInbox(recipientID)
-		unread := dispatcher.UnreadCount(recipientID)
+		items, err := dispatcher.ListInbox(r.Context(), recipientID)
+		if err != nil {
+			dependency.WriteUnavailable(w, r, err)
+			return
+		}
+		unread, err := dispatcher.UnreadCount(r.Context(), recipientID)
+		if err != nil {
+			dependency.WriteUnavailable(w, r, err)
+			return
+		}
 		response.JSON(w, http.StatusOK, "Notifications retrieved", map[string]any{
 			"items":       items,
 			"unreadCount": unread,
@@ -74,21 +82,34 @@ func NewServer(dispatcher *domain.Dispatcher, hub *stopalert.Hub, keepAlive time
 	mux.Handle("PATCH /api/v1/notifications/{recipientId}/{notificationId}/read", requireRecipientOwner(func(w http.ResponseWriter, r *http.Request) {
 		recipientID := r.PathValue("recipientId")
 		notificationID := r.PathValue("notificationId")
-		found := dispatcher.MarkAsRead(recipientID, notificationID)
+		found, err := dispatcher.MarkAsRead(r.Context(), recipientID, notificationID)
+		if err != nil {
+			dependency.WriteUnavailable(w, r, err)
+			return
+		}
 		if !found {
 			response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Notification not found", nil)
+			return
+		}
+		unread, err := dispatcher.UnreadCount(r.Context(), recipientID)
+		if err != nil {
+			dependency.WriteUnavailable(w, r, err)
 			return
 		}
 		response.JSON(w, http.StatusOK, "Notification marked as read", map[string]any{
 			"notificationId": notificationID,
 			"isRead":         true,
-			"unreadCount":    dispatcher.UnreadCount(recipientID),
+			"unreadCount":    unread,
 		}, nil)
 	}))
 
 	mux.Handle("PATCH /api/v1/notifications/{recipientId}/read-all", requireRecipientOwner(func(w http.ResponseWriter, r *http.Request) {
 		recipientID := r.PathValue("recipientId")
-		count := dispatcher.MarkAllAsRead(recipientID)
+		count, err := dispatcher.MarkAllAsRead(r.Context(), recipientID)
+		if err != nil {
+			dependency.WriteUnavailable(w, r, err)
+			return
+		}
 		response.JSON(w, http.StatusOK, "All notifications marked as read", map[string]any{
 			"updatedCount": count,
 			"unreadCount":  0,

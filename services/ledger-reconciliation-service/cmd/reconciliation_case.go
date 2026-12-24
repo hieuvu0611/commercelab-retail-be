@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
@@ -37,7 +38,7 @@ func registerCaseRoutes(
 			OrderID: orderID,
 		})
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list discrepancy cases", nil)
+			dependency.WriteFailure(w, r, err, "Failed to list discrepancy cases")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Discrepancy cases retrieved", cases, nil)
@@ -52,7 +53,7 @@ func registerCaseRoutes(
 				response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Discrepancy case not found", nil)
 				return
 			}
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get discrepancy case", nil)
+			dependency.WriteFailure(w, r, err, "Failed to get discrepancy case")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Discrepancy case retrieved", c, nil)
@@ -137,6 +138,6 @@ func writeCaseError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, domain.ErrInvalidResolution):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error(), nil)
 	default:
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update the discrepancy case", nil)
+		dependency.WriteFailure(w, r, err, "Failed to update the discrepancy case")
 	}
 }

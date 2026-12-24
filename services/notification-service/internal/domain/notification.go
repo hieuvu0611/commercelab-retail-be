@@ -222,31 +222,21 @@ func (d *Dispatcher) Subscribe(recipientID string) (<-chan NotificationItem, fun
 	return ch, unsub
 }
 
-func (d *Dispatcher) ListInbox(recipientID string) []NotificationItem {
+func (d *Dispatcher) ListInbox(ctx context.Context, recipientID string) ([]NotificationItem, error) {
 	if d.store != nil {
-		items, err := d.store.ListInbox(context.Background(), recipientID)
-		if err != nil {
-			log.Printf("[notification-service] list inbox failed: %v", err)
-			return []NotificationItem{}
-		}
-		return items
+		return d.store.ListInbox(ctx, recipientID)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	items := d.inboxes[recipientID]
 	out := make([]NotificationItem, len(items))
 	copy(out, items)
-	return out
+	return out, nil
 }
 
-func (d *Dispatcher) UnreadCount(recipientID string) int {
+func (d *Dispatcher) UnreadCount(ctx context.Context, recipientID string) (int, error) {
 	if d.store != nil {
-		cnt, err := d.store.UnreadCount(context.Background(), recipientID)
-		if err != nil {
-			log.Printf("[notification-service] unread count failed: %v", err)
-			return 0
-		}
-		return cnt
+		return d.store.UnreadCount(ctx, recipientID)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -256,17 +246,12 @@ func (d *Dispatcher) UnreadCount(recipientID string) int {
 			count++
 		}
 	}
-	return count
+	return count, nil
 }
 
-func (d *Dispatcher) MarkAsRead(recipientID, notificationID string) bool {
+func (d *Dispatcher) MarkAsRead(ctx context.Context, recipientID, notificationID string) (bool, error) {
 	if d.store != nil {
-		ok, err := d.store.MarkAsRead(context.Background(), recipientID, notificationID)
-		if err != nil {
-			log.Printf("[notification-service] mark read failed: %v", err)
-			return false
-		}
-		return ok
+		return d.store.MarkAsRead(ctx, recipientID, notificationID)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -274,20 +259,15 @@ func (d *Dispatcher) MarkAsRead(recipientID, notificationID string) bool {
 	for i := range items {
 		if items[i].NotificationID == notificationID {
 			items[i].IsRead = true
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
-func (d *Dispatcher) MarkAllAsRead(recipientID string) int {
+func (d *Dispatcher) MarkAllAsRead(ctx context.Context, recipientID string) (int, error) {
 	if d.store != nil {
-		cnt, err := d.store.MarkAllAsRead(context.Background(), recipientID)
-		if err != nil {
-			log.Printf("[notification-service] mark all read failed: %v", err)
-			return 0
-		}
-		return cnt
+		return d.store.MarkAllAsRead(ctx, recipientID)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -299,5 +279,5 @@ func (d *Dispatcher) MarkAllAsRead(recipientID string) int {
 			count++
 		}
 	}
-	return count
+	return count, nil
 }

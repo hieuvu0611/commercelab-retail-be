@@ -52,7 +52,7 @@ func availabilityHandler(repo *repository.InventoryRepository, lowThreshold int6
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Availability could not be read", nil)
+			dependency.WriteFailure(w, r, err, "Availability could not be read")
 			return
 		}
 		type item struct {
@@ -80,7 +80,7 @@ func availabilityBreakdownHandler(repo *repository.InventoryRepository) http.Han
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Availability breakdown could not be read", nil)
+			dependency.WriteFailure(w, r, err, "Availability breakdown could not be read")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Availability breakdown retrieved", map[string]any{

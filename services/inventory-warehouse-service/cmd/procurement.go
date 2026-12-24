@@ -102,7 +102,7 @@ func requireProcurementWarehouse(w http.ResponseWriter, r *http.Request, warehou
 		return false
 	}
 	if err != nil {
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve warehouse record", nil)
+		dependency.WriteFailure(w, r, err, "Failed to retrieve warehouse record")
 		return false
 	}
 	if !found {
@@ -136,7 +136,7 @@ func adjustmentFeed(repo *repository.InventoryRepository) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve adjustments", nil)
+			dependency.WriteFailure(w, r, err, "Failed to retrieve adjustments")
 			return
 		}
 		since := time.Now().Add(-adjustmentFeedWindow)
@@ -178,7 +178,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve suppliers", nil)
+			dependency.WriteFailure(w, r, err, "Failed to retrieve suppliers")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Suppliers retrieved", list, nil)
@@ -233,7 +233,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve purchase orders", nil)
+			dependency.WriteFailure(w, r, err, "Failed to retrieve purchase orders")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Purchase orders retrieved", list, nil)
@@ -248,7 +248,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		if !ok {
@@ -418,7 +418,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve receiving inspections", nil)
+			dependency.WriteFailure(w, r, err, "Failed to retrieve receiving inspections")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Receiving inspections retrieved", list, nil)
@@ -510,7 +510,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve supplier returns", nil)
+			dependency.WriteFailure(w, r, err, "Failed to retrieve supplier returns")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Supplier returns retrieved", list, nil)
@@ -525,7 +525,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		if !ok {
@@ -581,7 +581,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve stocktakes", nil)
+			dependency.WriteFailure(w, r, err, "Failed to retrieve stocktakes")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Stocktakes retrieved", list, nil)
@@ -596,7 +596,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		if !ok {
@@ -660,7 +660,7 @@ func registerProcurementRoutes(mux *http.ServeMux, repo *repository.InventoryRep
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve adjustments", nil)
+			dependency.WriteFailure(w, r, err, "Failed to retrieve adjustments")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Adjustments retrieved", list, nil)

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -132,8 +131,7 @@ func (a *quoteAPI) create(w http.ResponseWriter, r *http.Request) {
 
 	quote, err := domain.CalculateQuoteWithPromotions(newQuoteID(), claims.UserID, code, discountPct, promoDiscount, appliedCampaigns, lines, a.now())
 	if err != nil {
-		log.Printf("[catalog] quote calculation failed: %v", err)
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+		dependency.WriteFailure(w, r, err, "Internal server error")
 		return
 	}
 	quote.AddressID = addressID
@@ -289,6 +287,5 @@ func writeQuoteError(w http.ResponseWriter, r *http.Request, err error) {
 		dependency.WriteUnavailable(w, r, err)
 		return
 	}
-	log.Printf("[catalog] quote request failed: %v", err)
-	response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+	dependency.WriteFailure(w, r, err, "Internal server error")
 }

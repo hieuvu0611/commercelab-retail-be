@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"math"
 	"net/http"
 	"strconv"
@@ -48,8 +47,7 @@ func registerInternalSKUPriceRoute(mux *http.ServeMux, pricer cart.Pricer) {
 		case dependency.IsUnavailable(err):
 			dependency.WriteUnavailable(w, r, err)
 		case err != nil:
-			log.Printf("[catalog] internal sku price lookup failed: %v", err)
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+			dependency.WriteFailure(w, r, err, "Internal server error")
 		default:
 			response.JSON(w, http.StatusOK, "SKU price", sp, nil)
 		}
@@ -116,7 +114,6 @@ func writePriceError(w http.ResponseWriter, r *http.Request, err error) {
 	case dependency.IsUnavailable(err):
 		dependency.WriteUnavailable(w, r, err)
 	default:
-		log.Printf("[catalog] price request failed: %v", err)
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+		dependency.WriteFailure(w, r, err, "Internal server error")
 	}
 }

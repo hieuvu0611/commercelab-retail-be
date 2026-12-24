@@ -59,7 +59,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 		case errors.Is(err, domain.ErrTransferInvalidInput), errors.Is(err, domain.ErrInvalidLines):
 			validationError(w, r, err.Error())
 		case err != nil:
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 		default:
 			response.JSON(w, http.StatusCreated, "Warehouse transfer created", trf, nil)
 		}
@@ -83,7 +83,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		response.JSON(w, http.StatusOK, "Warehouse transfers retrieved", list, &response.Metadata{
@@ -102,7 +102,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		claims, _ := auth.ClaimsFrom(r.Context())
@@ -121,7 +121,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		claims, _ := auth.ClaimsFrom(r.Context())
@@ -138,7 +138,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 		case errors.Is(err, domain.ErrTransferInvalidState), errors.Is(err, domain.ErrTransferInsufficientInTransit):
 			response.Error(w, r, http.StatusConflict, "TRANSFER_INVALID_STATE", err.Error(), nil)
 		case err != nil:
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 		default:
 			response.JSON(w, http.StatusOK, "Warehouse transfer dispatched (in transit)", updated, nil)
 		}
@@ -158,7 +158,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		claims, _ := auth.ClaimsFrom(r.Context())
@@ -175,7 +175,7 @@ func registerTransferRoutes(mux *http.ServeMux, repo *repository.InventoryReposi
 		case errors.Is(err, domain.ErrTransferInvalidState), errors.Is(err, domain.ErrTransferInsufficientInTransit):
 			response.Error(w, r, http.StatusConflict, "TRANSFER_INVALID_STATE", err.Error(), nil)
 		case err != nil:
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 		default:
 			response.JSON(w, http.StatusOK, "Warehouse transfer received", updated, nil)
 		}

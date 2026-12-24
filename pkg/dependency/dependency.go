@@ -3,6 +3,7 @@
 package dependency
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -34,7 +35,7 @@ func Wrap(err error) error {
 
 // IsUnavailable reports whether err was caused by a store failure.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrUnavailable)
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // CheckStartup decides what a service does when a required store cannot be reached at start-up.
@@ -57,4 +58,13 @@ func CheckStartup(service, store string, connectErr error) error {
 func WriteUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("dependency unavailable: %v", err)
 	response.Error(w, r, http.StatusServiceUnavailable, "DEPENDENCY_UNAVAILABLE", "A required dependency is unavailable", nil)
+}
+
+func WriteFailure(w http.ResponseWriter, r *http.Request, err error, message string) {
+	if IsUnavailable(err) {
+		WriteUnavailable(w, r, err)
+		return
+	}
+	log.Printf("%s: %v", message, err)
+	response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", message, nil)
 }

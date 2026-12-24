@@ -125,7 +125,7 @@ func registerAdminRoutes(mux *http.ServeMux, repo *repository.InventoryRepositor
 		case errors.Is(err, domain.ErrInvalidLines):
 			validationError(w, r, "every line needs a skuId and a positive quantity")
 		case err != nil:
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Opening stock could not be recorded", nil)
+			dependency.WriteFailure(w, r, err, "Opening stock could not be recorded")
 		default:
 			response.JSON(w, http.StatusCreated, "Opening stock recorded", map[string]any{"warehouseId": req.WarehouseID, "lines": req.Lines}, nil)
 		}
@@ -183,7 +183,7 @@ func registerAdminRoutes(mux *http.ServeMux, repo *repository.InventoryRepositor
 			return
 		}
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Movements could not be read", nil)
+			dependency.WriteFailure(w, r, err, "Movements could not be read")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Movements retrieved", items, &response.Metadata{

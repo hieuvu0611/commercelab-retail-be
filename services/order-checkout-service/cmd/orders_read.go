@@ -212,6 +212,5 @@ func writeReadError(w http.ResponseWriter, r *http.Request, err error) {
 		dependency.WriteUnavailable(w, r, err)
 		return
 	}
-	log.Printf("[order] read failed: %v", err)
-	response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+	dependency.WriteFailure(w, r, err, "Internal server error")
 }

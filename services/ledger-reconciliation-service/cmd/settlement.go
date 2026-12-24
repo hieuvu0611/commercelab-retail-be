@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
@@ -113,7 +114,7 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 
 		batches, total, err := settleRepo.ListSettlementBatches(r.Context(), page.limit, page.offset)
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list batches", nil)
+			dependency.WriteFailure(w, r, err, "Failed to list batches")
 			return
 		}
 
@@ -134,7 +135,7 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 				response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Settlement batch not found", nil)
 				return
 			}
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		response.JSON(w, http.StatusOK, "Settlement batch retrieved", batch, nil)
@@ -145,7 +146,7 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 		batchID := r.PathValue("id")
 		lines, err := settleRepo.ListSettlementLines(r.Context(), batchID)
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list lines", nil)
+			dependency.WriteFailure(w, r, err, "Failed to list lines")
 			return
 		}
 		response.JSON(w, http.StatusOK, "Settlement lines retrieved", lines, nil)
@@ -189,12 +190,12 @@ func registerSettlementRoutes(mux *http.ServeMux, settleRepo *repository.Settlem
 	mux.Handle("GET /api/v1/admin/ledger/reconciliations/summary", financeAuth(func(w http.ResponseWriter, r *http.Request) {
 		overview, err := settleRepo.GetReconciliationOverview(r.Context())
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), nil)
+			dependency.WriteFailure(w, r, err, err.Error())
 			return
 		}
 		cases, err := caseRepo.ListCases(r.Context(), repository.CaseFilter{})
 		if err != nil {
-			response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list discrepancy cases", nil)
+			dependency.WriteFailure(w, r, err, "Failed to list discrepancy cases")
 			return
 		}
 		for _, c := range cases {
