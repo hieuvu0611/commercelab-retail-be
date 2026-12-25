@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config/configtest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,6 +61,7 @@ func TestGatewayRoutesAnAuthenticatedRequestToTheInventoryService(t *testing.T) 
 
 func TestLoadConfigFailsWithoutJWTSecrets(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv("JWT_ACCESS_SECRET", "")
 	t.Setenv("JWT_REFRESH_SECRET", "short")
 	auth.Reset()
@@ -81,6 +83,7 @@ func TestLoadConfigFailsWithoutJWTSecrets(t *testing.T) {
 
 func TestLoadConfigAcceptsStrongSecrets(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv("JWT_ACCESS_SECRET", "0123456789abcdef0123456789abcdef")
 	t.Setenv("JWT_REFRESH_SECRET", "fedcba9876543210fedcba9876543210")
 	auth.Reset()

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config/configtest"
 	"testing"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
@@ -27,6 +28,7 @@ func TestLoadSecretsRequiresStrongSecretsOutsideDev(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	t.Setenv(config.AppEnvVar, "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv(AccessSecretEnvVar, "short")
 	t.Setenv(RefreshSecretEnvVar, "")
 
@@ -44,6 +46,7 @@ func TestLoadSecretsConfiguresTokens(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	t.Setenv(config.AppEnvVar, "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv(AccessSecretEnvVar, "0123456789abcdef0123456789abcdef")
 	t.Setenv(RefreshSecretEnvVar, "fedcba9876543210fedcba9876543210")
 

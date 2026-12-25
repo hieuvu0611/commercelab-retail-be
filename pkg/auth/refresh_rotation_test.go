@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config/configtest"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ func TestRefreshTokensSurviveAKeyRotationWhileThePreviousKeyIsConfigured(t *test
 	Reset()
 	t.Cleanup(Reset)
 	t.Setenv(config.AppEnvVar, "production")
+	configtest.IsolateFromHostEnvironment(t)
 	oldKey, newKey := variedKey("old-"), variedKey("new-")
 	load := func(current, previous string) {
 		t.Setenv(AccessSecretEnvVar, variedKey("access-"))
@@ -55,6 +57,7 @@ func TestAWeakPreviousRefreshKeyIsRefused(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	t.Setenv(config.AppEnvVar, "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv(AccessSecretEnvVar, variedKey("access-"))
 	t.Setenv(RefreshSecretEnvVar, variedKey("new-"))
 	t.Setenv(PreviousRefreshSecretEnvVar, "short")
