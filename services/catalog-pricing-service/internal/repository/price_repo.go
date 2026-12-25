@@ -193,5 +193,48 @@ func (r *CatalogPricingRepository) OrderablePrices(ctx context.Context, skuIDs [
 	return out, nil
 }
 
+func (r *CatalogPricingRepository) PriceRanges(ctx context.Context, refs []domain.SKURef, minVND, maxVND *int64) (map[string]domain.PriceRange, error) {
+	if len(refs) == 0 {
+		return map[string]domain.PriceRange{}, nil
+	}
+	skuIDs := make([]string, len(refs))
+	productIDs := make([]string, len(refs))
+	for i, ref := range refs {
+		skuIDs[i], productIDs[i] = ref.SkuID, ref.ProductID
+	}
+	if r.pgPool == nil {
+		prices, err := r.OrderablePrices(ctx, skuIDs)
+		if err != nil {
+			return nil, err
+		}
+		return domain.PriceRangesFrom(refs, prices, minVND, maxVND), nil
+	}
+	rows, err := r.pgPool.Query(ctx, `
+		SELECT c.product_id, MIN(h.unit_price_vnd), MAX(h.unit_price_vnd), array_agg(c.sku_id)
+		FROM unnest($1::text[], $2::text[]) AS c(sku_id, product_id)
+		JOIN sku_prices p ON p.sku_id = c.sku_id AND p.is_published
+		JOIN LATERAL (
+			SELECT unit_price_vnd FROM sku_price_history
+			WHERE sku_id = p.sku_id AND effective_from <= $3 AND (effective_to IS NULL OR effective_to > $3)
+			ORDER BY effective_from DESC LIMIT 1
+		) h ON TRUE
+		WHERE ($4::bigint IS NULL OR h.unit_price_vnd >= $4) AND ($5::bigint IS NULL OR h.unit_price_vnd <= $5)
+		GROUP BY c.product_id`, skuIDs, productIDs, r.now(), minVND, maxVND)
+	if err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	defer rows.Close()
+	out := map[string]domain.PriceRange{}
+	for rows.Next() {
+		var productID string
+		var found domain.PriceRange
+		if err := rows.Scan(&productID, &found.MinVND, &found.MaxVND, &found.SkuIDs); err != nil {
+			return nil, dependency.Wrap(err)
+		}
+		out[productID] = found
+	}
+	return out, dependency.Wrap(rows.Err())
+}
+
 // MongoStore reports whether the repository is backed by MongoDB (false in the in-memory development mode).
 func (r *CatalogPricingRepository) MongoStore() *db.MongoStore { return r.mongoStore }

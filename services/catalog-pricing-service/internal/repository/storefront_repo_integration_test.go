@@ -23,6 +23,15 @@ func (f flatPrices) OrderablePrices(_ context.Context, ids []string) (map[string
 	return out, nil
 }
 
+func (f flatPrices) PriceRanges(ctx context.Context, refs []domain.SKURef, minVND, maxVND *int64) (map[string]domain.PriceRange, error) {
+	ids := make([]string, len(refs))
+	for i, ref := range refs {
+		ids[i] = ref.SkuID
+	}
+	prices, err := f.OrderablePrices(ctx, ids)
+	return domain.PriceRangesFrom(refs, prices, minVND, maxVND), err
+}
+
 func TestMongoStorefrontQueries(t *testing.T) {
 	catSvc, cats, store, ctx := newMongoCategoryFixture(t)
 	products, err := NewMongoProductStore(ctx, store)
