@@ -10,11 +10,12 @@ import {
   Query,
   Req,
   UseGuards,
+  BadRequestException,
 } from '@nestjs/common';
 import { MakerCheckerPolicyService } from './common/guards/maker-checker.guard';
 import { returnIdFor } from './modules/returns-rma/return-id';
 import { ReturnsRmaService } from './modules/returns-rma/returns.service';
-import { ExceptionCasesService, CaseCategory } from './modules/exception-cases/exception-cases.service';
+import { ExceptionCasesService, CaseCategory, CaseFollowUp } from './modules/exception-cases/exception-cases.service';
 import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-case.client';
 import { AuditLogsService } from './modules/audit-logs/audit-logs.service';
 import { ManagementMetricsService } from './modules/metrics/management-metrics.service';
@@ -437,8 +438,11 @@ export class AppController {
       summary: string;
       evidenceUrl?: string;
       caseId?: string;
-    },
+    } & CaseFollowUp,
   ) {
+    if (!req.user?.isInternal && !body.unknowns?.trim()) {
+      throw new BadRequestException('unknowns is required when staff open a case');
+    }
     const actor = req.user?.userId || 'system-staff';
     const item = await this.exceptionCases.createCase({
       ...body,
@@ -486,9 +490,11 @@ export class AppController {
     @Req() req: any,
     @Param('caseId') caseId: string,
     @Body('ownerId') ownerId: string,
+    @Body('nextAction') nextAction?: string,
+    @Body('nextActionDueAt') nextActionDueAt?: string,
   ) {
     const actor = req.user?.userId || 'ops-lead';
-    const item = await this.exceptionCases.assignCase(caseId, ownerId, actor);
+    const item = await this.exceptionCases.assignCase(caseId, ownerId, actor, { nextAction, nextActionDueAt });
     return new ApiResult(item, `Exception case assigned to ${ownerId} successfully`);
   }
 
@@ -498,7 +504,7 @@ export class AppController {
   async appendCaseTimeline(
     @Req() req: any,
     @Param('caseId') caseId: string,
-    @Body() body: { action: string; evidenceUrl?: string; note?: string },
+    @Body() body: { action: string; evidenceUrl?: string; note?: string } & CaseFollowUp,
   ) {
     const actor = req.user?.userId || 'staff';
     const item = await this.exceptionCases.appendTimeline(caseId, {

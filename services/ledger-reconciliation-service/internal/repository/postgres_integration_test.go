@@ -245,6 +245,10 @@ func TestPostgresASecondPersonApproves(t *testing.T) {
 		t.Fatal(err)
 	}
 	caseID := "case_" + batchID + "_1"
+	due := time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := b.cases.AssignCase(b.ctx, caseID, "fin-owner", due); err != nil {
+		t.Fatal(err)
+	}
 	b.propose(t, caseID, false)
 	before := balanceOf(t, b.ctx, b.ledger, "1388")
 	if _, _, err := b.cases.ApproveCase(b.ctx, caseID, "maker", b.ledger, b.batches); !errors.Is(err, domain.ErrSelfApproval) {
@@ -259,7 +263,8 @@ func TestPostgresASecondPersonApproves(t *testing.T) {
 		t.Fatalf("approve = %+v, %v", approved, err)
 	}
 	stored, err := b.cases.GetCase(b.ctx, caseID)
-	if err != nil || stored.ProposedBy != "maker" || stored.ResolvedBy != "checker" || stored.EvidenceReference != "TICKET-1" || stored.ProposedAt == nil || stored.CompensatingAccount != "6410" {
+	if err != nil || stored.ProposedBy != "maker" || stored.ResolvedBy != "checker" || stored.EvidenceReference != "TICKET-1" || stored.ProposedAt == nil || stored.CompensatingAccount != "6410" ||
+		stored.AssignedTo != "fin-owner" || stored.ActionDueAt == nil || !stored.ActionDueAt.Equal(due) {
 		t.Fatalf("stored = %+v, %v", stored, err)
 	}
 	if before-balanceOf(t, b.ctx, b.ledger, "1388") != 3400 || entry.EventType != "DISCREPANCY_RESOLVED" {

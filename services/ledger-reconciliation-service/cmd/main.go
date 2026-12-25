@@ -12,6 +12,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/httpserver"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
@@ -55,6 +56,7 @@ func NewServer(
 	registerLedgerRoutes(mux, repo)
 	registerSettlementRoutes(mux, settleRepo, repo, caseRepo)
 	registerCaseRoutes(mux, caseRepo, repo, settleRepo)
+	registerInternalCaseRoutes(mux, caseRepo)
 
 	return middleware.Chain(mux)
 }
@@ -67,6 +69,7 @@ func main() {
 	pgURL := config.EnvOrDefault("DATABASE_URL_LEDGER", config.EnvOrDefault("DATABASE_URL", "postgres://ledger_svc_user:ledger_secret@localhost:5432/commerce_lab?sslmode=disable&search_path=ledger"))
 	secrets := config.NewLoader()
 	auth.LoadSecrets(secrets)
+	internalauth.LoadToken(secrets)
 	if err := secrets.Err(); err != nil {
 		log.Fatalf("[ledger-reconciliation-service] %v", err)
 	}

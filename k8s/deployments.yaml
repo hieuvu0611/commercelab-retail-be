@@ -650,6 +650,11 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_REFRESH_SECRET
+            - name: INTERNAL_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN
           livenessProbe:
             httpGet:
               path: /health

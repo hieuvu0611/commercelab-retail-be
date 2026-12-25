@@ -48,7 +48,7 @@ describe('case queue', () => {
   it('ignores a caseId chosen by a signed-in person and keeps one from an internal service', async () => {
     const staff = await controller.createExceptionCase(
       { user: { userId: 'staff', isInternal: false } },
-      { ...intake, caseId: 'CASE-CHOSEN' },
+      { ...intake, unknowns: 'Cause', caseId: 'CASE-CHOSEN' },
     );
     const internal = await controller.createExceptionCase(
       { user: { userId: 'system:internal', isInternal: true } },

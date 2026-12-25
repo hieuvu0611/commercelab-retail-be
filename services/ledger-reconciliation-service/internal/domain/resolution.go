@@ -12,6 +12,7 @@ var (
 	ErrSelfApproval      = errors.New("the proposer cannot approve this resolution")
 	ErrCaseState         = errors.New("the case is not in a state that allows this action")
 	ErrInvalidResolution = errors.New("cause, notes, evidence reference and an allowed account are required")
+	ErrInvalidAssignment = errors.New("a due time and an owner of at most 64 characters are required")
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 	CaseStatusResolved        = "RESOLVED"
 
 	defaultCompensatingAccount = "6410"
+	maxOwnerLength             = 64
 )
 
 var compensatingAccounts = []string{"6410", "6420", "1110"}
@@ -80,5 +82,18 @@ func Reject(c ReconciliationCase, notes, actor string, now time.Time) (Reconcili
 		return c, ErrInvalidResolution
 	}
 	c.Status, c.RejectionNotes, c.UpdatedAt = CaseStatusOpen, notes, now
+	return c, nil
+}
+
+func Assign(c ReconciliationCase, owner string, dueAt, now time.Time) (ReconciliationCase, error) {
+	if c.Status == CaseStatusResolved {
+		return c, ErrCaseState
+	}
+	owner = strings.TrimSpace(owner)
+	if dueAt.IsZero() || len(owner) > maxOwnerLength {
+		return c, ErrInvalidAssignment
+	}
+	due := dueAt.UTC()
+	c.AssignedTo, c.ActionDueAt, c.UpdatedAt = owner, &due, now
 	return c, nil
 }
