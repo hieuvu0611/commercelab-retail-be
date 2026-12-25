@@ -34,6 +34,13 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Check the reverse proxy configuration
+        run: >-
+          docker run --rm -e ACME_EMAIL=ops@example.com -e SHOP_DOMAIN=shop.example.com -e API_DOMAIN=api.example.com
+          -e BACKOFFICE_DOMAIN=admin.example.com -e NOTIFY_DOMAIN=notify.example.com -e FILES_DOMAIN=files.example.com
+          -v "${PWD}/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.10-alpine
+          caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
       - name: Check alert rules
         run: |
           yq 'select(.metadata.name == "prometheus-config") | .data."rules.yml"' k8s-local-kind/prometheus.yaml > "${RUNNER_TEMP}/rules.yml"
