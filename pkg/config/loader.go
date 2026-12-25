@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -73,10 +74,14 @@ func (l *Loader) Secret(name string, minBytes int) string {
 
 // Err returns nil when everything was valid, otherwise one error listing every problem.
 func (l *Loader) Err() error {
-	if len(l.problems) == 0 {
+	problems := l.problems
+	if os.Getenv(AppEnvVar) == ProductionEnv {
+		problems = append(slices.Clone(problems), ProductionProblems(environment())...)
+	}
+	if len(problems) == 0 {
 		return nil
 	}
-	return errors.New("invalid configuration: " + strings.Join(l.problems, "; "))
+	return errors.New("invalid configuration: " + strings.Join(problems, "; "))
 }
 
 // devSecret builds a development-only secret that is obviously not for production.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config/configtest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,6 +73,7 @@ func TestReservationRoutesAreInternalOnly(t *testing.T) {
 
 func TestInventoryLoadConfigRequiresTheInternalToken(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv("JWT_ACCESS_SECRET", "0123456789abcdef0123456789abcdef")
 	t.Setenv("JWT_REFRESH_SECRET", "0123456789abcdef0123456789abcdee")
 	t.Setenv(internalauth.EnvVar, "")

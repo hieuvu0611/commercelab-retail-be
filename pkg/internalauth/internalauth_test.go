@@ -1,6 +1,7 @@
 package internalauth
 
 import (
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config/configtest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,6 +60,7 @@ func TestConfigureRejectsAnEmptyToken(t *testing.T) {
 func TestLoadTokenIsMandatoryOutsideDev(t *testing.T) {
 	t.Cleanup(Reset)
 	t.Setenv(config.AppEnvVar, "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv(EnvVar, "")
 	l := config.NewLoader()
 	LoadToken(l)
