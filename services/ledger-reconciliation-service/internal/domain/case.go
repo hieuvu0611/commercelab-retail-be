@@ -24,6 +24,7 @@ type ReconciliationCase struct {
 	CauseCategory     string     `json:"causeCategory"` // UNCLASSIFIED, FEE_ADJUSTMENT, BANK_CHARGE, GATEWAY_DISPUTE, OTHER
 	Status            string     `json:"status"`        // OPEN, RESOLVED, ESCALATED, CLOSED
 	AssignedTo        string     `json:"assignedTo"`
+	ActionDueAt       *time.Time `json:"actionDueAt,omitempty"`
 	ResolvedBy        string     `json:"resolvedBy"`
 	ResolutionNotes   string     `json:"resolutionNotes"`
 	ResolvedAt        *time.Time `json:"resolvedAt,omitempty"`

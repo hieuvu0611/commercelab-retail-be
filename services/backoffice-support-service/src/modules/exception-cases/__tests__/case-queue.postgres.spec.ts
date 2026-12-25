@@ -48,4 +48,23 @@ onPostgres('case queue against Postgres', () => {
     const opened = (await cases.listCases({ category: 'REFUND_STUCK' })).filter((c) => c.referenceId.startsWith(run));
     expect(opened.map((c) => c.caseId)).toEqual([`CASE-REFUND-${rmaId}`]);
   });
+
+  it('keeps the follow-up, unknowns and closure conditions across updates', async () => {
+    const { caseId } = await cases.createCase({
+      referenceId: `${run}-FOLLOW`,
+      category: 'DELIVERY_FAILED',
+      summary: 'not delivered',
+      unknowns: 'Where the parcel is',
+    });
+    const due = '2099-01-02T03:00:00.000Z';
+    await cases.assignCase(caseId, 'an', 'lead', { nextAction: 'Call', nextActionDueAt: due });
+    await cases.appendTimeline(caseId, { actor: 'an', action: 'Called', closureConditions: 'Carrier confirms' });
+
+    expect(await cases.getCase(caseId)).toMatchObject({
+      nextAction: 'Call',
+      nextActionDeadline: due,
+      unknowns: 'Where the parcel is',
+      closureConditions: 'Carrier confirms',
+    });
+  });
 });

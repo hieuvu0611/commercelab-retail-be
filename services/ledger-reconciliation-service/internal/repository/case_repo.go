@@ -131,7 +131,7 @@ func (r *CaseRepository) ListCases(ctx context.Context, filter CaseFilter) ([]do
 			expected_payout_vnd, actual_payout_vnd, discrepancy_vnd,
 			cause_category, status, assigned_to, resolved_by, resolution_notes,
 			resolved_at, created_at, updated_at, kind, movement_id,
-			proposed_by, proposed_at, evidence_reference, compensating_account, write_off, rejection_notes
+			proposed_by, proposed_at, evidence_reference, compensating_account, write_off, rejection_notes, action_due_at
 		FROM ledger.reconciliation_cases
 		WHERE 1=1
 	`
@@ -169,7 +169,7 @@ func (r *CaseRepository) ListCases(ctx context.Context, filter CaseFilter) ([]do
 			&c.ExpectedPayoutVND, &c.ActualPayoutVND, &c.DiscrepancyVND,
 			&c.CauseCategory, &c.Status, &c.AssignedTo, &c.ResolvedBy, &c.ResolutionNotes,
 			&resolvedAt, &c.CreatedAt, &c.UpdatedAt, &c.Kind, &c.MovementID,
-			&c.ProposedBy, &c.ProposedAt, &c.EvidenceReference, &c.CompensatingAccount, &c.WriteOff, &c.RejectionNotes,
+			&c.ProposedBy, &c.ProposedAt, &c.EvidenceReference, &c.CompensatingAccount, &c.WriteOff, &c.RejectionNotes, &c.ActionDueAt,
 		)
 		if err != nil {
 			return nil, dependency.Wrap(err)
@@ -207,7 +207,7 @@ func getCaseWith(ctx context.Context, db interface {
 			expected_payout_vnd, actual_payout_vnd, discrepancy_vnd,
 			cause_category, status, assigned_to, resolved_by, resolution_notes,
 			resolved_at, created_at, updated_at, kind, movement_id,
-			proposed_by, proposed_at, evidence_reference, compensating_account, write_off, rejection_notes
+			proposed_by, proposed_at, evidence_reference, compensating_account, write_off, rejection_notes, action_due_at
 		FROM ledger.reconciliation_cases
 		WHERE case_id = $1
 	`
@@ -219,7 +219,7 @@ func getCaseWith(ctx context.Context, db interface {
 		&c.ExpectedPayoutVND, &c.ActualPayoutVND, &c.DiscrepancyVND,
 		&c.CauseCategory, &c.Status, &c.AssignedTo, &c.ResolvedBy, &c.ResolutionNotes,
 		&resolvedAt, &c.CreatedAt, &c.UpdatedAt, &c.Kind, &c.MovementID,
-		&c.ProposedBy, &c.ProposedAt, &c.EvidenceReference, &c.CompensatingAccount, &c.WriteOff, &c.RejectionNotes,
+		&c.ProposedBy, &c.ProposedAt, &c.EvidenceReference, &c.CompensatingAccount, &c.WriteOff, &c.RejectionNotes, &c.ActionDueAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -240,6 +240,12 @@ func (r *CaseRepository) ProposeCase(ctx context.Context, caseID string, req dom
 func (r *CaseRepository) RejectCase(ctx context.Context, caseID, notes, actor string) (domain.ReconciliationCase, error) {
 	return r.change(ctx, caseID, func(c domain.ReconciliationCase) (domain.ReconciliationCase, error) {
 		return domain.Reject(c, notes, actor, time.Now().UTC())
+	})
+}
+
+func (r *CaseRepository) AssignCase(ctx context.Context, caseID, owner string, dueAt time.Time) (domain.ReconciliationCase, error) {
+	return r.change(ctx, caseID, func(c domain.ReconciliationCase) (domain.ReconciliationCase, error) {
+		return domain.Assign(c, owner, dueAt, time.Now().UTC())
 	})
 }
 
@@ -290,10 +296,11 @@ func saveCase(ctx context.Context, tx pgx.Tx, c domain.ReconciliationCase) error
 		UPDATE ledger.reconciliation_cases
 		SET status = $2, cause_category = $3, resolution_notes = $4, resolved_by = $5, resolved_at = $6, updated_at = $7,
 			proposed_by = $8, proposed_at = $9, evidence_reference = $10, compensating_account = $11, write_off = $12,
-			rejection_notes = $13
+			rejection_notes = $13, assigned_to = $14, action_due_at = $15
 		WHERE case_id = $1
 	`, c.CaseID, c.Status, c.CauseCategory, c.ResolutionNotes, c.ResolvedBy, c.ResolvedAt, c.UpdatedAt,
-		c.ProposedBy, c.ProposedAt, c.EvidenceReference, c.CompensatingAccount, c.WriteOff, c.RejectionNotes)
+		c.ProposedBy, c.ProposedAt, c.EvidenceReference, c.CompensatingAccount, c.WriteOff, c.RejectionNotes,
+		c.AssignedTo, c.ActionDueAt)
 	return dependency.Wrap(err)
 }
 

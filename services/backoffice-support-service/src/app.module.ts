@@ -8,6 +8,8 @@ import { ReturnsRmaService } from './modules/returns-rma/returns.service';
 import { ExceptionCasesService } from './modules/exception-cases/exception-cases.service';
 import { FulfillmentCaseClient } from './modules/exception-cases/fulfillment-case.client';
 import { StuckRefundSweeper } from './modules/exception-cases/stuck-refund.sweeper';
+import { LedgerCaseClient } from './modules/exception-cases/ledger-case.client';
+import { LedgerCaseSweeper } from './modules/exception-cases/ledger-case.sweeper';
 import { DatabaseModule } from './database/database.module';
 import { PaymentClient } from './modules/returns-rma/payment.client';
 import { OrderClient } from './modules/returns-rma/order.client';
@@ -33,6 +35,8 @@ import { ExceptionalRefundsService } from './modules/exceptional-refunds/excepti
     ExceptionCasesService,
     FulfillmentCaseClient,
     StuckRefundSweeper,
+    LedgerCaseClient,
+    LedgerCaseSweeper,
     PaymentClient,
     OrderClient,
     ExceptionalRefundsService,
