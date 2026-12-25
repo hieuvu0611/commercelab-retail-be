@@ -11,11 +11,11 @@ COPY services ./services
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/migrate ./cmd/preflight
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/migrate ./cmd/preflight ./cmd/dlq
 
 FROM alpine:3.24
 RUN apk --no-cache add ca-certificates tzdata
 WORKDIR /app
-COPY --from=builder /out/migrate /out/preflight /app/
+COPY --from=builder /out/migrate /out/preflight /out/dlq /app/
 USER 10001
 ENTRYPOINT ["/app/migrate"]

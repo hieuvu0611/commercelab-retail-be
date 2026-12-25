@@ -2,12 +2,13 @@ package domain
 
 import (
 	"context"
-	"log"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 )
 
 // NotificationItem represents a notification message stored in the user's inbox.
@@ -128,8 +129,7 @@ func (d *Dispatcher) HandlePrivacyEvent(ctx context.Context, e events.DomainEven
 		userID = strings.TrimSpace(e.AggregateID)
 	}
 	if userID == "" {
-		log.Printf("[notification-service] skipping %s (%s): missing userId", e.EventType, e.EventID)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("%s has no userId", e.EventType))
 	}
 
 	erasedAt := payloadTime(e.Payload, "erasedAt")

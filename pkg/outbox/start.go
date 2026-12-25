@@ -28,6 +28,7 @@ func Start(ctx context.Context, service string, pool *pgxpool.Pool, table string
 	if err != nil {
 		return fmt.Errorf("outbox publisher: %w", err)
 	}
+	registerTableMetrics(pool, table)
 	go func() {
 		NewRelay(pool, table, pub).Run(ctx, interval)
 		pub.Close()

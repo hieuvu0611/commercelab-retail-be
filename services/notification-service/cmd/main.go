@@ -224,6 +224,7 @@ func main() {
 	dispatcher := domain.NewDispatcher()
 	if pool != nil {
 		defer pool.Close()
+		httpserver.RequireReady("postgres", pool.Ping)
 		dispatcher = domain.NewDispatcherWithStore(domain.NewPostgresStore(pool))
 	}
 

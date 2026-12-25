@@ -40,7 +40,8 @@ func ListenAndServe(addr string, handler http.Handler) error {
 }
 
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler, drain time.Duration) error {
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
+	probe := newReadiness()
+	server := &http.Server{Handler: probe.wrap(handler), ReadHeaderTimeout: readHeaderTimeout}
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
 
@@ -49,6 +50,7 @@ func Serve(ctx context.Context, listener net.Listener, handler http.Handler, dra
 		return err
 	case <-ctx.Done():
 	}
+	probe.draining.Store(true)
 	log.Printf("shutting down: draining for %s", drain)
 	time.Sleep(drain)
 

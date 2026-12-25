@@ -10,12 +10,14 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
 	// batchSize is the most SKU ids the inventory availability endpoint accepts per call.
 	batchSize        = 100
 	maxResponseBytes = 1 << 20
+	callTimeout      = 3 * time.Second
 )
 
 // Client calls GET /api/v1/inventory/availability. It is safe for concurrent use.
@@ -24,11 +26,9 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient returns a client for the inventory service at baseURL. A nil httpClient uses http.DefaultClient;
-// the caller's context carries the deadline.
 func NewClient(baseURL string, httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = &http.Client{Timeout: callTimeout}
 	}
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: httpClient}
 }

@@ -208,6 +208,7 @@ func main() {
 	var store attempt.Store = attempt.NewMemoryStore()
 	if pool != nil {
 		defer pool.Close()
+		httpserver.RequireReady("postgres", pool.Ping)
 		store = attempt.NewPostgresStore(pool)
 	}
 

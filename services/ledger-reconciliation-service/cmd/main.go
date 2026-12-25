@@ -85,10 +85,11 @@ func main() {
 
 	pgPool, err := db.ConnectPostgres(ctx, pgURL)
 	if err := dependency.CheckStartup("ledger-reconciliation-service", "postgres", err); err != nil {
-		log.Printf("[ledger-reconciliation-service] postgres not available (%v); operating in-memory", err)
+		log.Fatal(err)
 	}
 	if pgPool != nil {
 		defer pgPool.Close()
+		httpserver.RequireReady("postgres", pgPool.Ping)
 	}
 
 	repo := repository.NewLedgerRepository(pgPool)

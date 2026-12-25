@@ -34,3 +34,21 @@ func TestUpRejectsEmptyMigrationSet(t *testing.T) {
 		t.Fatal("expected an error when no migrations exist")
 	}
 }
+
+func TestEachSchemaHasItsOwnMigrationLock(t *testing.T) {
+	if lockID("iam") == lockID("orders") || lockID("iam") != lockID("iam") {
+		t.Fatal("lock ids must be stable per schema and differ between schemas")
+	}
+}
+
+func TestUpRejectsInvalidLockSettings(t *testing.T) {
+	for _, name := range []string{LockTimeoutEnvVar, LockWaitEnvVar} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "soon")
+			fsys := fstest.MapFS{"00001_init.sql": {Data: []byte("-- +goose Up\nSELECT 1;\n")}}
+			if _, err := Up(context.Background(), "postgres://x:x@127.0.0.1:1/x", fsys); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}

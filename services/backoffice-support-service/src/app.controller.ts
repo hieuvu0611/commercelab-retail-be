@@ -32,6 +32,7 @@ import {
   WAREHOUSE_MUTATION_CROSS_ROLES,
   WarehouseScopeGuard,
 } from './common/guards/warehouse.guard';
+import { readiness, READINESS_TIMEOUT_MS } from './common/http/readiness';
 
 const BACKOFFICE_STAFF_ROLES = new Set([
   'CSKH',
@@ -72,17 +73,23 @@ export class AppController {
   ) {}
 
   @Get('/health')
-  async health() {
-    const dbOk = await this.databaseService.ping();
+  health() {
+    this.databaseService.refreshConnectionState();
     return new ApiResult(
       {
         service: 'backoffice-support-service',
         runtime: 'NestJS',
         postgresSchema: 'support',
-        postgresConnected: dbOk,
+        postgresConnected: this.databaseService.lastKnownConnected(),
       },
       'backoffice-support-service healthy',
     );
+  }
+
+  @Get('/ready')
+  async ready() {
+    const states = await readiness.check(() => this.databaseService.ping(), READINESS_TIMEOUT_MS);
+    return new ApiResult(states, 'ready');
   }
 
   // ==========================================

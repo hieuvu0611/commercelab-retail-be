@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/netip"
 	"os"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
@@ -65,6 +67,20 @@ type Config struct {
 	TrustedProxies  []netip.Prefix
 	SearchPerMinute int
 	OrdersPerMinute int
+	UpstreamTimeout time.Duration
+}
+
+const upstreamTimeoutEnv = "GATEWAY_UPSTREAM_TIMEOUT"
+
+func parseUpstreamTimeout(raw string) (time.Duration, error) {
+	if raw == "" {
+		return proxy.DefaultUpstreamTimeout, nil
+	}
+	timeout, err := time.ParseDuration(raw)
+	if err != nil || timeout < time.Second {
+		return 0, fmt.Errorf("%s must be a duration of at least 1s", upstreamTimeoutEnv)
+	}
+	return timeout, nil
 }
 
 // loadConfig reads and validates the environment, including the mandatory JWT secrets.
@@ -81,7 +97,9 @@ func loadConfig() (Config, error) {
 	}
 	trusted, trustedErr := parseTrustedProxies(l.Optional("TRUSTED_PROXY_CIDRS", ""))
 	cfg.TrustedProxies = trusted
-	return cfg, errors.Join(l.Err(), trustedErr)
+	upstream, upstreamErr := parseUpstreamTimeout(l.Optional(upstreamTimeoutEnv, ""))
+	cfg.UpstreamTimeout = upstream
+	return cfg, errors.Join(l.Err(), trustedErr, upstreamErr)
 }
 
 func main() {
@@ -103,6 +121,7 @@ func main() {
 	}
 
 	proxyRouter := proxy.NewRouter(proxy.DefaultTargetsFromEnv())
+	proxyRouter.Transport = proxy.NewTransport(cfg.UpstreamTimeout)
 
 	log.Printf("[api-gateway] listening on :%s (redisConnected: %v)", port, redisClient != nil)
 	if err := httpserver.ListenAndServe(":"+port, withClientAddress(cfg.TrustedProxies, NewServer(proxyRouter, redisClient != nil,

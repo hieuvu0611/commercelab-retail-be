@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
@@ -32,15 +32,13 @@ func (h *POSHandler) Handle(ctx context.Context, e events.DomainEvent) error {
 	cashierID := stringField(e.Payload, "cashierId")
 	totalVND, ok := int64Field(e.Payload, "totalVnd")
 	if orderID == "" || !ok || totalVND <= 0 {
-		log.Printf("[ledger] skipping invalid pos.sale.completed event %s: orderId=%q totalVnd=%d", e.EventID, orderID, totalVND)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("invalid pos.sale.completed: orderId=%q totalVnd=%d", orderID, totalVND))
 	}
 
 	entryID := "JE-POS-" + orderID
 	entry, err := domain.NewPOSSaleCompletedEntry(entryID, orderID, warehouseID, paymentMethod, totalVND, cashierID)
 	if err != nil {
-		log.Printf("[ledger] skipping unsupported pos.sale.completed event %s: %v", e.EventID, err)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("unsupported pos.sale.completed: %w", err))
 	}
 	if err := h.record(ctx, e, paymentMethod, orderID, totalVND, entry); err != nil {
 		return fmt.Errorf("record POS ledger entry for %s: %w", orderID, err)

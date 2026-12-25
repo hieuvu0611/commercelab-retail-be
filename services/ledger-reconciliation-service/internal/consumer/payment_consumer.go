@@ -6,6 +6,7 @@ import (
 	"log"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
@@ -35,8 +36,7 @@ func (h *PaymentHandler) Handle(ctx context.Context, e events.DomainEvent) error
 		AmountVND: amount, OccurredAt: e.OccurredAt,
 	}, "payment-consumer")
 	if err != nil {
-		log.Printf("[ledger] skipping invalid money event %s: %v", e.EventID, err)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("invalid money event: %w", err))
 	}
 	if err := h.Repo.RecordMovement(ctx, movement, entry); err != nil {
 		return fmt.Errorf("record money event %s: %w", e.EventID, err)

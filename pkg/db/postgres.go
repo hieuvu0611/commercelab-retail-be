@@ -7,8 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ConnectPostgres khởi tạo connection pool tối ưu cho trần 250MB RAM (MaxConns = 6)
-// để 9 Go Microservices * 6 = 54 connections < max_connections=60 của Postgres container.
 func ConnectPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	cfg, err := poolConfig(dsn)
 	if err != nil {
@@ -28,6 +26,7 @@ func ConnectPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		pool.Close()
 		return nil, pingErr
 	}
+	registerPoolMetrics(pool, cfg.ConnConfig.RuntimeParams["search_path"])
 	return pool, nil
 }
 
@@ -36,8 +35,9 @@ func poolConfig(dsn string) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.MaxConns = 6
-	cfg.MinConns = 1
+	if cfg.MaxConns, cfg.MinConns, err = poolSize(); err != nil {
+		return nil, err
+	}
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 5 * time.Minute
 

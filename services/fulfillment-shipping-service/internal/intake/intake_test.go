@@ -8,6 +8,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/fulfillment-shipping-service/internal/shipment"
 	"github.com/hieuvu0611/commercelab-retail-be/services/fulfillment-shipping-service/internal/timeline"
 )
@@ -85,14 +86,14 @@ func TestOtherEventTypesAreIgnored(t *testing.T) {
 	}
 }
 
-func TestInvalidPayloadsAreSkippedNotRetried(t *testing.T) {
+func TestInvalidPayloadsAreParkedNotRetried(t *testing.T) {
 	for name, p := range map[string]map[string]any{
 		"no warehouse": {"warehouseId": nil}, "no items": {"items": []any{}}, "no user": {"userId": nil},
 		"zero quantity": {"items": []any{map[string]any{"skuId": "A", "quantity": float64(0)}}},
 	} {
 		in, store := newIntake()
-		if err := in.Handle(context.Background(), confirmed("evt-1", "O-1", p)); err != nil {
-			t.Errorf("%s: err = %v, want nil (permanent problem)", name, err)
+		if err := in.Handle(context.Background(), confirmed("evt-1", "O-1", p)); !eventconsumer.IsPermanent(err) {
+			t.Errorf("%s: err = %v, want a permanent failure", name, err)
 		}
 		if _, err := store.GetByOrder(context.Background(), "O-1"); !errors.Is(err, shipment.ErrNotFound) {
 			t.Errorf("%s: shipment created", name)

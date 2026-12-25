@@ -348,7 +348,7 @@ func (s *PostgresStore) Transition(ctx context.Context, orderID, from, to, payme
 		return Order{}, dependency.Wrap(err)
 	}
 	if tag.RowsAffected() == 0 {
-		if _, err := loadOrder(ctx, s.pool, orderID); err != nil {
+		if _, err := loadOrder(ctx, tx, orderID); err != nil {
 			return Order{}, err
 		}
 		return Order{}, ErrStaleState

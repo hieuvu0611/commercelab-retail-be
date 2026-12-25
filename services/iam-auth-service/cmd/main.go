@@ -791,6 +791,7 @@ func main() {
 		log.Fatalf("[iam-auth-service] postgres is required and unavailable: %v", err)
 	}
 	defer pool.Close()
+	httpserver.RequireReady("postgres", pool.Ping)
 
 	if err := outbox.Start(ctx, "iam-auth-service", pool, outbox.IAMTable); err != nil {
 		log.Fatalf("[iam-auth-service] %v", err)
@@ -802,6 +803,7 @@ func main() {
 		log.Fatalf("[iam-auth-service] redis is required and unavailable: %v", err)
 	}
 	defer func() { _ = redisClient.Close() }()
+	httpserver.RequireReady("redis", func(ctx context.Context) error { return redisClient.Ping(ctx).Err() })
 
 	repo := repository.NewUserRepository(pool)
 	adminRepo := repository.NewAdminRepository(repo)

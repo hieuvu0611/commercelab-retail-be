@@ -2,6 +2,7 @@ package checkout
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/saga"
@@ -49,11 +50,11 @@ func TestAPartialPayoutIsPartiallyRefunded(t *testing.T) {
 	}
 }
 
-func TestARefundAboveTheCapturedAmountIsNeverStoredAndUnknownOrdersAreSkipped(t *testing.T) {
+func TestARefundThatCannotBeStoredIsReported(t *testing.T) {
 	f := newFixture()
 	cancelled, _ := f.cancel(t, f.paid(t))
 	for _, r := range []RefundReport{{RefundedVND: 700000, CapturedVND: 660000}, {RefundedVND: 400000, PendingVND: 400000, CapturedVND: 660000}, {RefundedVND: -1, CapturedVND: 660000}} {
-		if err := f.svc.ApplyRefund(context.Background(), cancelled.OrderID, r); err != nil {
+		if err := f.svc.ApplyRefund(context.Background(), cancelled.OrderID, r); !errors.Is(err, ErrRefundOutOfRange) {
 			t.Fatalf("%+v: %v", r, err)
 		}
 	}
@@ -61,7 +62,7 @@ func TestARefundAboveTheCapturedAmountIsNeverStoredAndUnknownOrdersAreSkipped(t 
 	if got.RefundedVND != 0 || got.PaymentStatus != "REFUND_PENDING" || got.RefundPendingVND != 660000 {
 		t.Fatalf("order = %+v, want the invalid reports ignored", got)
 	}
-	if err := f.svc.ApplyRefund(context.Background(), "O-nope", RefundReport{RefundedVND: 1, CapturedVND: 1}); err != nil {
+	if err := f.svc.ApplyRefund(context.Background(), "O-nope", RefundReport{RefundedVND: 1, CapturedVND: 1}); !errors.Is(err, ErrRefundUnknownOrder) {
 		t.Fatalf("unknown order = %v", err)
 	}
 }

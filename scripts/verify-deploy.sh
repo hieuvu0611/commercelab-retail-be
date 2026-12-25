@@ -80,14 +80,14 @@ else
 fi
 
 if [[ -n "${WEB}" ]]; then
-  if headers -H "Origin: ${WEB}" "${API}/health" | grep -q -i -x "access-control-allow-origin: ${WEB}"; then
+  if grep -q -i -x "access-control-allow-origin: ${WEB}" <<<"$(headers -H "Origin: ${WEB}" "${API}/health")"; then
     row PASS "CORS allows the shop origin" "${WEB}"
   else
     row FAIL "CORS allows the shop origin" "${WEB} is not allowed"
   fi
   expect_status "storefront page" "200" "${WEB}/"
   expect_status "storefront sign-in service" "200" "${WEB}/api/auth/providers"
-  if headers "${WEB}/" | grep -q -i '^x-content-type-options: nosniff'; then
+  if grep -q -i '^x-content-type-options: nosniff' <<<"$(headers "${WEB}/")"; then
     row PASS "storefront security headers" "nosniff"
   else
     row FAIL "storefront security headers" "X-Content-Type-Options missing"
@@ -118,7 +118,7 @@ host="${host%%/*}"
 name="${host%%:*}"
 if [[ "${API}" == https://* ]]; then
   expect_status "plain HTTP redirects to HTTPS" "301 302 308" "http://${name}/health"
-  if headers "${API}/health" | grep -q -i '^strict-transport-security:'; then
+  if grep -q -i '^strict-transport-security:' <<<"$(headers "${API}/health")"; then
     row PASS "HSTS header" "present"
   else
     row FAIL "HSTS header" "missing"
@@ -145,7 +145,7 @@ case "${name}" in
   *)
     open=""
     for port in 3000 5432 6379 8080 8088 8089 8123 9000 9092 9200 19092 27017 9644; do
-      if curl -v -s --connect-timeout 3 --max-time 3 "telnet://${name}:${port}" </dev/null 2>&1 | grep -q 'Connected to'; then
+      if grep -q 'Connected to' <<<"$(curl -v -s --connect-timeout 3 --max-time 3 "telnet://${name}:${port}" </dev/null 2>&1)"; then
         open="${open}${port} "
       fi
     done

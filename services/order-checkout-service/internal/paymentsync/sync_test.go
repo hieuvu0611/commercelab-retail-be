@@ -7,6 +7,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/checkout"
 )
 
@@ -38,7 +39,7 @@ func TestRefundedEventsAreAppliedWithTheirAbsoluteTotals(t *testing.T) {
 	}
 }
 
-func TestOtherEventsAndBrokenPayloadsAreSkippedAndOutagesRetried(t *testing.T) {
+func TestOtherEventsAreSkippedBrokenOnesParkedAndFailuresReturned(t *testing.T) {
 	f := &fakeRefunds{}
 	h := &Handler{Refunds: f}
 	other := refunded(map[string]any{"orderId": "O-1"})
@@ -46,10 +47,10 @@ func TestOtherEventsAndBrokenPayloadsAreSkippedAndOutagesRetried(t *testing.T) {
 	if err := h.Handle(context.Background(), other); err != nil || len(f.got) != 0 {
 		t.Fatalf("other event: %v %v", err, f.got)
 	}
-	if err := h.Handle(context.Background(), refunded(map[string]any{"refundedTotalVnd": float64(1)})); err != nil || len(f.got) != 0 {
+	if err := h.Handle(context.Background(), refunded(map[string]any{"refundedTotalVnd": float64(1)})); !eventconsumer.IsPermanent(err) || len(f.got) != 0 {
 		t.Fatalf("no order id: %v %v", err, f.got)
 	}
-	if err := h.Handle(context.Background(), refunded(map[string]any{"orderId": "O-1", "refundedTotalVnd": "lots"})); err != nil || len(f.got) != 0 {
+	if err := h.Handle(context.Background(), refunded(map[string]any{"orderId": "O-1", "refundedTotalVnd": "lots"})); !eventconsumer.IsPermanent(err) || len(f.got) != 0 {
 		t.Fatalf("bad amount: %v %v", err, f.got)
 	}
 	f.err = dependency.Wrap(errors.New("db down"))
@@ -57,7 +58,17 @@ func TestOtherEventsAndBrokenPayloadsAreSkippedAndOutagesRetried(t *testing.T) {
 		t.Fatalf("outage = %v, want it returned so the event is retried", err)
 	}
 	f.err = errors.New("something permanent")
-	if err := h.Handle(context.Background(), refunded(map[string]any{"orderId": "O-1", "refundedTotalVnd": float64(1), "refundPendingVnd": float64(0), "capturedVnd": float64(1)})); err != nil {
-		t.Fatalf("a permanent error must not block the stream: %v", err)
+	if err := h.Handle(context.Background(), refunded(map[string]any{"orderId": "O-1", "refundedTotalVnd": float64(1), "refundPendingVnd": float64(0), "capturedVnd": float64(1)})); !errors.Is(err, f.err) {
+		t.Fatalf("err = %v, want the failure returned so the event is never dropped", err)
+	}
+}
+
+func TestARefundTheOrderCannotTakeIsParked(t *testing.T) {
+	for _, refusal := range []error{checkout.ErrRefundUnknownOrder, checkout.ErrRefundOutOfRange} {
+		h := &Handler{Refunds: &fakeRefunds{err: refusal}}
+		e := refunded(map[string]any{"orderId": "O-1", "refundedTotalVnd": float64(1), "refundPendingVnd": float64(0), "capturedVnd": float64(1)})
+		if err := h.Handle(context.Background(), e); !eventconsumer.IsPermanent(err) || !errors.Is(err, refusal) {
+			t.Fatalf("err = %v, want %v parked", err, refusal)
+		}
 	}
 }

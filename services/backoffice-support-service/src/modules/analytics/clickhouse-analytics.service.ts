@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { DatabaseService } from '../../database/database.service';
+import { outboundSignal } from '../../common/http/outbound-timeout';
 
 export interface OlapKpis {
   totalOrders: number;
@@ -81,6 +82,7 @@ export class ClickhouseAnalyticsService {
         ...(body ? { 'Content-Type': 'application/x-ndjson' } : {}),
       },
       body: body ?? '',
+      signal: outboundSignal(),
     });
     if (!res.ok) {
       const txt = await res.text();
@@ -101,6 +103,7 @@ export class ClickhouseAnalyticsService {
         'X-ClickHouse-User': cfg.user,
         'X-ClickHouse-Key': cfg.password,
       },
+      signal: outboundSignal(),
     });
     if (!dbRes.ok) {
       throw new Error(`ClickHouse CREATE DATABASE failed: ${dbRes.status}`);
@@ -163,7 +166,7 @@ export class ClickhouseAnalyticsService {
     };
 
     if (!paginated) {
-      const res = await fetch(url, { headers });
+      const res = await fetch(url, { headers, signal: outboundSignal() });
       if (!res.ok) {
         throw new Error(`Upstream analytics fetch ${url} failed with ${res.status}`);
       }
@@ -177,7 +180,7 @@ export class ClickhouseAnalyticsService {
     do {
       const sep = url.includes('?') ? '&' : '?';
       const pagedUrl = `${url}${sep}limit=100&page=${page}`;
-      const res = await fetch(pagedUrl, { headers });
+      const res = await fetch(pagedUrl, { headers, signal: outboundSignal() });
       if (!res.ok) {
         throw new Error(`Upstream analytics fetch ${pagedUrl} failed with ${res.status}`);
       }

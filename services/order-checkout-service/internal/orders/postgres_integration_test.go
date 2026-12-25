@@ -4,8 +4,10 @@ package orders
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,4 +63,31 @@ func TestPostgresStoreContract(t *testing.T) {
 		}
 	})
 	runPOSChannelContract(t, func(*testing.T) Store { return NewPostgresStore(pool) }, uniq)
+}
+
+func TestLostTransitionNeedsOnlyItsOwnConnection(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL_ORDERS")
+	if dsn == "" {
+		t.Skip("DATABASE_URL_ORDERS is not set; run `make test-integration`")
+	}
+	t.Setenv(db.MaxConnsEnvVar, "2")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	pool, err := db.ConnectPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	store := NewPostgresStore(pool)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := store.Transition(ctx, "O-missing", "PENDING", "RESERVED", "UNPAID", ""); !errors.Is(err, ErrNotFound) {
+				t.Errorf("err = %v", err)
+			}
+		}()
+	}
+	wg.Wait()
 }
