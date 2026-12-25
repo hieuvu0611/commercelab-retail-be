@@ -249,6 +249,40 @@ func (s *MongoProductStore) FindPublished(ctx context.Context, text string, cate
 
 // ActiveSKUs implements domain.StorefrontStore; attribute values are matched as escaped, anchored text.
 func (s *MongoProductStore) ActiveSKUs(ctx context.Context, productIDs []string, attrs map[string][]string) ([]domain.SKU, error) {
+	cur, err := s.skus.Find(ctx, activeSKUFilter(productIDs, attrs))
+	if err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	out := []domain.SKU{}
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	return out, nil
+}
+
+func (s *MongoProductStore) ActiveSKURefs(ctx context.Context, productIDs []string, attrs map[string][]string) ([]domain.SKURef, error) {
+	cur, err := s.skus.Find(ctx, activeSKUFilter(productIDs, attrs), options.Find().
+		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "productId", Value: 1}}))
+	if err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	out := make([]domain.SKURef, 0, len(productIDs))
+	for cur.Next(ctx) {
+		skuID, hasSKU := cur.Current.Lookup("_id").StringValueOK()
+		productID, hasProduct := cur.Current.Lookup("productId").StringValueOK()
+		if !hasSKU || !hasProduct {
+			return nil, fmt.Errorf("SKU document without string _id and productId: %s", cur.Current)
+		}
+		out = append(out, domain.SKURef{SkuID: skuID, ProductID: productID})
+	}
+	if err := cur.Err(); err != nil {
+		return nil, dependency.Wrap(err)
+	}
+	return out, nil
+}
+
+func activeSKUFilter(productIDs []string, attrs map[string][]string) bson.D {
 	filter := bson.D{{Key: "productId", Value: bson.D{{Key: "$in", Value: productIDs}}}, {Key: "isActive", Value: true}}
 	for axis, values := range attrs {
 		quoted := make([]string, len(values))
@@ -259,15 +293,7 @@ func (s *MongoProductStore) ActiveSKUs(ctx context.Context, productIDs []string,
 			{Key: "$regex", Value: "^(" + strings.Join(quoted, "|") + ")$"}, {Key: "$options", Value: "i"},
 		}})
 	}
-	cur, err := s.skus.Find(ctx, filter)
-	if err != nil {
-		return nil, dependency.Wrap(err)
-	}
-	out := []domain.SKU{}
-	if err := cur.All(ctx, &out); err != nil {
-		return nil, dependency.Wrap(err)
-	}
-	return out, nil
+	return filter
 }
 
 // PublishedByIDs implements domain.StorefrontStore.

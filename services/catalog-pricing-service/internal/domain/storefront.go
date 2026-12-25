@@ -2,10 +2,9 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
-	"maps"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -76,6 +75,40 @@ type PriceLookup interface {
 	OrderablePrices(ctx context.Context, skuIDs []string) (map[string]SKUPrice, error)
 }
 
+type SKURef struct {
+	SkuID     string
+	ProductID string
+}
+
+type PriceRange struct {
+	MinVND int64
+	MaxVND int64
+	SkuIDs []string
+}
+
+type PriceRangeLookup interface {
+	PriceLookup
+	PriceRanges(ctx context.Context, refs []SKURef, minVND, maxVND *int64) (map[string]PriceRange, error)
+}
+
+func PriceRangesFrom(refs []SKURef, prices map[string]SKUPrice, minVND, maxVND *int64) map[string]PriceRange {
+	ranges := map[string]PriceRange{}
+	for _, ref := range refs {
+		price, ok := prices[ref.SkuID]
+		if !ok || (minVND != nil && price.UnitPriceVND < *minVND) || (maxVND != nil && price.UnitPriceVND > *maxVND) {
+			continue
+		}
+		found, seen := ranges[ref.ProductID]
+		if !seen {
+			found.MinVND, found.MaxVND = price.UnitPriceVND, price.UnitPriceVND
+		}
+		found.MinVND, found.MaxVND = min(found.MinVND, price.UnitPriceVND), max(found.MaxVND, price.UnitPriceVND)
+		found.SkuIDs = append(found.SkuIDs, ref.SkuID)
+		ranges[ref.ProductID] = found
+	}
+	return ranges
+}
+
 // PublishedRef identifies a published product found by a search.
 type PublishedRef struct {
 	ID          string
@@ -89,6 +122,7 @@ type StorefrontStore interface {
 	FindPublished(ctx context.Context, text string, categoryIDs []string) ([]PublishedRef, error)
 	// ActiveSKUs returns the active SKUs of the products whose attributes equal attrs (case-insensitive).
 	ActiveSKUs(ctx context.Context, productIDs []string, attrs map[string][]string) ([]SKU, error)
+	ActiveSKURefs(ctx context.Context, productIDs []string, attrs map[string][]string) ([]SKURef, error)
 	// PublishedByIDs returns the published products with the given ids, in that order.
 	PublishedByIDs(ctx context.Context, ids []string) ([]Product, error)
 	// PublishedBySlug returns ErrProductNotFound for unknown or unpublished products.
@@ -173,7 +207,7 @@ type StorefrontDetail struct {
 type StorefrontService struct {
 	store      StorefrontStore
 	categories CategoryLister
-	prices     PriceLookup
+	prices     PriceRangeLookup
 	stock      AvailabilityLookup
 	search     SearchEngine
 }
@@ -213,7 +247,7 @@ func stateOrUnknown(states map[string]string, skuID string) string {
 	return AvailabilityUnknown
 }
 
-func NewStorefrontService(store StorefrontStore, categories CategoryLister, prices PriceLookup) *StorefrontService {
+func NewStorefrontService(store StorefrontStore, categories CategoryLister, prices PriceRangeLookup) *StorefrontService {
 	return &StorefrontService{store: store, categories: categories, prices: prices}
 }
 
@@ -293,10 +327,8 @@ func (s *StorefrontService) categoryIDs(ctx context.Context, path string) ([]str
 }
 
 type candidate struct {
-	ref      PublishedRef
-	min, max int64
-	options  map[string]map[string]string // axis -> lower-cased value -> display value
-	skuIDs   []string                     // matching SKUs, for availability
+	ref PublishedRef
+	PriceRange
 }
 
 // List returns one page of published products. A product matches when at least one of its active, orderable
@@ -325,47 +357,17 @@ func (s *StorefrontService) List(ctx context.Context, q StorefrontQuery) (Storef
 			return StorefrontPage{}, err
 		}
 	}
-	byID := make(map[string]*candidate, len(refs))
-	productIDs := make([]string, len(refs))
-	for i, r := range refs {
-		productIDs[i] = r.ID
-		byID[r.ID] = &candidate{ref: r, options: map[string]map[string]string{}}
-	}
-	skus, prices, err := s.pricedSKUs(ctx, productIDs, q.Attrs)
+	ordered, err := s.matching(ctx, refs, q)
 	if err != nil {
 		return StorefrontPage{}, err
-	}
-	matched := map[string]*candidate{}
-	for _, k := range skus {
-		price, ok := prices[k.SkuID]
-		c := byID[k.ProductID]
-		if !ok || c == nil || (q.MinPrice != nil && price.UnitPriceVND < *q.MinPrice) || (q.MaxPrice != nil && price.UnitPriceVND > *q.MaxPrice) {
-			continue
-		}
-		if matched[c.ref.ID] == nil {
-			c.min, c.max = math.MaxInt64, 0
-			matched[c.ref.ID] = c
-		}
-		c.min, c.max = min(c.min, price.UnitPriceVND), max(c.max, price.UnitPriceVND)
-		c.skuIDs = append(c.skuIDs, k.SkuID)
-		for axis, value := range k.Attributes {
-			if c.options[axis] == nil {
-				c.options[axis] = map[string]string{}
-			}
-			c.options[axis][strings.ToLower(strings.TrimSpace(value))] = strings.TrimSpace(value)
-		}
-	}
-	ordered := make([]*candidate, 0, len(matched))
-	for _, c := range matched {
-		ordered = append(ordered, c)
 	}
 	sort.Slice(ordered, func(i, j int) bool {
 		a, b := ordered[i], ordered[j]
 		switch {
-		case q.Sort == SortPriceAsc && a.min != b.min:
-			return a.min < b.min
-		case q.Sort == SortPriceDesc && a.min != b.min:
-			return a.min > b.min
+		case q.Sort == SortPriceAsc && a.MinVND != b.MinVND:
+			return a.MinVND < b.MinVND
+		case q.Sort == SortPriceDesc && a.MinVND != b.MinVND:
+			return a.MinVND > b.MinVND
 		case !a.ref.PublishedAt.Equal(b.ref.PublishedAt):
 			return a.ref.PublishedAt.After(b.ref.PublishedAt)
 		}
@@ -383,29 +385,41 @@ func (s *StorefrontService) List(ctx context.Context, q StorefrontQuery) (Storef
 	for i, c := range window {
 		ids[i] = c.ref.ID
 	}
+	type optionsResult struct {
+		byProduct map[string]map[string]map[string]string
+		err       error
+	}
+	optionsReady := make(chan optionsResult, 1)
+	go func() {
+		byProduct, err := s.variantOptions(ctx, window, q.Attrs)
+		optionsReady <- optionsResult{byProduct, err}
+	}()
 	products, err := s.store.PublishedByIDs(ctx, ids)
-	if err != nil {
+	options := <-optionsReady
+	if err := errors.Join(err, options.err); err != nil {
 		return StorefrontPage{}, err
 	}
+	matched := make(map[string]*candidate, len(window))
 	var pageSkus []string
 	for _, c := range window {
-		pageSkus = append(pageSkus, matched[c.ref.ID].skuIDs...)
+		matched[c.ref.ID] = c
+		pageSkus = append(pageSkus, c.SkuIDs...)
 	}
 	states := s.availability(ctx, pageSkus)
 	for _, p := range products {
 		c := matched[p.ID]
-		productStates := make([]string, len(c.skuIDs))
-		for i, id := range c.skuIDs {
+		productStates := make([]string, len(c.SkuIDs))
+		for i, id := range c.SkuIDs {
 			productStates[i] = stateOrUnknown(states, id)
 		}
 		item := StorefrontItem{
 			ID: p.ID, Slug: p.Slug, Name: p.Name, Brand: p.Brand, PrimaryCategoryID: p.PrimaryCategoryID,
-			MinPriceVND: c.min, MaxPriceVND: c.max, Options: map[string][]string{}, Availability: ProductAvailability(productStates),
+			MinPriceVND: c.MinVND, MaxPriceVND: c.MaxVND, Options: map[string][]string{}, Availability: ProductAvailability(productStates),
 		}
 		if len(p.Images) > 0 {
 			item.ImageKey = p.Images[0].Key
 		}
-		for axis, values := range c.options {
+		for axis, values := range options.byProduct[p.ID] {
 			for _, v := range values {
 				item.Options[axis] = append(item.Options[axis], v)
 			}
@@ -416,26 +430,61 @@ func (s *StorefrontService) List(ctx context.Context, q StorefrontQuery) (Storef
 	return page, nil
 }
 
-func (s *StorefrontService) pricedSKUs(ctx context.Context, productIDs []string, attrs map[string][]string) ([]SKU, map[string]SKUPrice, error) {
-	var skus []SKU
-	prices := map[string]SKUPrice{}
-	for batch := range slices.Chunk(productIDs, CatalogueBatchSize) {
-		found, err := s.store.ActiveSKUs(ctx, batch, attrs)
-		if err != nil {
-			return nil, nil, err
-		}
-		ids := make([]string, len(found))
-		for i, k := range found {
-			ids[i] = k.SkuID
-		}
-		priced, err := s.prices.OrderablePrices(ctx, ids)
-		if err != nil {
-			return nil, nil, err
-		}
-		maps.Copy(prices, priced)
-		skus = append(skus, found...)
+func (s *StorefrontService) matching(ctx context.Context, refs []PublishedRef, q StorefrontQuery) ([]*candidate, error) {
+	byID := make(map[string]PublishedRef, len(refs))
+	productIDs := make([]string, len(refs))
+	for i, r := range refs {
+		productIDs[i] = r.ID
+		byID[r.ID] = r
 	}
-	return skus, prices, nil
+	matched := make([]*candidate, 0, len(refs))
+	for batch := range slices.Chunk(productIDs, CatalogueBatchSize) {
+		skuRefs, err := s.store.ActiveSKURefs(ctx, batch, q.Attrs)
+		if err != nil {
+			return nil, err
+		}
+		ranges, err := s.prices.PriceRanges(ctx, skuRefs, q.MinPrice, q.MaxPrice)
+		if err != nil {
+			return nil, err
+		}
+		for productID, priced := range ranges {
+			if ref, ok := byID[productID]; ok {
+				matched = append(matched, &candidate{ref: ref, PriceRange: priced})
+			}
+		}
+	}
+	return matched, nil
+}
+
+func (s *StorefrontService) variantOptions(ctx context.Context, window []*candidate, attrs map[string][]string) (map[string]map[string]map[string]string, error) {
+	productIDs := make([]string, len(window))
+	priced := map[string]bool{}
+	for i, c := range window {
+		productIDs[i] = c.ref.ID
+		for _, id := range c.SkuIDs {
+			priced[id] = true
+		}
+	}
+	skus, err := s.store.ActiveSKUs(ctx, productIDs, attrs)
+	if err != nil {
+		return nil, err
+	}
+	options := map[string]map[string]map[string]string{}
+	for _, k := range skus {
+		if !priced[k.SkuID] {
+			continue
+		}
+		for axis, value := range k.Attributes {
+			if options[k.ProductID] == nil {
+				options[k.ProductID] = map[string]map[string]string{}
+			}
+			if options[k.ProductID][axis] == nil {
+				options[k.ProductID][axis] = map[string]string{}
+			}
+			options[k.ProductID][axis][strings.ToLower(strings.TrimSpace(value))] = strings.TrimSpace(value)
+		}
+	}
+	return options, nil
 }
 
 // Detail returns the product page of a published product by slug.

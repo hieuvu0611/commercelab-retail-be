@@ -22,8 +22,16 @@ func (l *largeCatalogue) FindPublished(context.Context, string, []string) ([]dom
 	return refs, nil
 }
 
-func (l *largeCatalogue) ActiveSKUs(_ context.Context, ids []string, _ map[string][]string) ([]domain.SKU, error) {
+func (l *largeCatalogue) ActiveSKURefs(_ context.Context, ids []string, _ map[string][]string) ([]domain.SKURef, error) {
 	l.largestBatch = max(l.largestBatch, len(ids))
+	refs := make([]domain.SKURef, len(ids))
+	for i, id := range ids {
+		refs[i] = domain.SKURef{SkuID: "SKU-" + id, ProductID: id}
+	}
+	return refs, nil
+}
+
+func (l *largeCatalogue) ActiveSKUs(_ context.Context, ids []string, _ map[string][]string) ([]domain.SKU, error) {
 	skus := make([]domain.SKU, len(ids))
 	for i, id := range ids {
 		skus[i] = domain.SKU{SkuID: "SKU-" + id, ProductID: id, IsActive: true}
@@ -51,6 +59,15 @@ func (pricedByNumber) OrderablePrices(_ context.Context, ids []string) (map[stri
 		prices[id] = domain.SKUPrice{UnitPriceVND: n + 1}
 	}
 	return prices, nil
+}
+
+func (p pricedByNumber) PriceRanges(ctx context.Context, refs []domain.SKURef, minVND, maxVND *int64) (map[string]domain.PriceRange, error) {
+	ids := make([]string, len(refs))
+	for i, ref := range refs {
+		ids[i] = ref.SkuID
+	}
+	prices, err := p.OrderablePrices(ctx, ids)
+	return domain.PriceRangesFrom(refs, prices, minVND, maxVND), err
 }
 
 func TestEveryProductOfALargeCatalogueIsListedSortedAndCounted(t *testing.T) {

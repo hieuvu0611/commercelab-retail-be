@@ -20,6 +20,15 @@ func (f fakePrices) OrderablePrices(_ context.Context, ids []string) (map[string
 	return out, nil
 }
 
+func (f fakePrices) PriceRanges(ctx context.Context, refs []SKURef, minVND, maxVND *int64) (map[string]PriceRange, error) {
+	ids := make([]string, len(refs))
+	for i, ref := range refs {
+		ids[i] = ref.SkuID
+	}
+	prices, err := f.OrderablePrices(ctx, ids)
+	return PriceRangesFrom(refs, prices, minVND, maxVND), err
+}
+
 type storefrontEnv struct {
 	*productEnv
 	front  *StorefrontService
@@ -377,5 +386,26 @@ func TestInventoryFailureOrTimeoutNeverFailsThePage(t *testing.T) {
 		if time.Since(start) > 3*AvailabilityTimeout {
 			t.Errorf("%s: took %v, the inventory call must be bounded by %v", name, time.Since(start), AvailabilityTimeout)
 		}
+	}
+}
+
+type stubSearch struct {
+	refs   []PublishedRef
+	facets any
+}
+
+func (s stubSearch) SearchProducts(context.Context, StorefrontQuery, []string) ([]PublishedRef, any, bool) {
+	return s.refs, s.facets, true
+}
+
+func TestListKeepsSearchFacetsAndPricesOnlyTheSearchHits(t *testing.T) {
+	s := newStorefrontEnv(t)
+	hit := s.publish(t, "hit", "Hit", "city", skuSpec{"A", "Black", "20 L", 300000})
+	s.publish(t, "miss", "Miss", "city", skuSpec{"B", "Black", "20 L", 100000})
+	s.front.WithSearchEngine(stubSearch{refs: []PublishedRef{{ID: hit.ID, PublishedAt: *hit.PublishedAt}}, facets: "facets"})
+
+	page := s.list(t, StorefrontQuery{})
+	if page.Facets != "facets" || page.SearchEngine != "opensearch" || page.Total != 1 || !eq(slugs(page.Items), []string{"hit"}) || page.Items[0].MinPriceVND != 300000 {
+		t.Fatalf("page = %+v", page)
 	}
 }

@@ -227,6 +227,18 @@ func (m *MemoryProductStore) ActiveSKUs(_ context.Context, productIDs []string, 
 	return out, nil
 }
 
+func (m *MemoryProductStore) ActiveSKURefs(ctx context.Context, productIDs []string, attrs map[string][]string) ([]SKURef, error) {
+	skus, err := m.ActiveSKUs(ctx, productIDs, attrs)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]SKURef, len(skus))
+	for i, s := range skus {
+		refs[i] = SKURef{SkuID: s.SkuID, ProductID: s.ProductID}
+	}
+	return refs, nil
+}
+
 // PublishedByIDs implements StorefrontStore.
 func (m *MemoryProductStore) PublishedByIDs(_ context.Context, ids []string) ([]Product, error) {
 	m.mu.Lock()
