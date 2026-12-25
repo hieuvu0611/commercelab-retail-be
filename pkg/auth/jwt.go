@@ -18,6 +18,7 @@ const (
 	AccessSecretEnvVar  = "JWT_ACCESS_SECRET"
 	RefreshSecretEnvVar = "JWT_REFRESH_SECRET"
 
+	PreviousAccessSecretEnvVar  = "JWT_ACCESS_SECRET_PREVIOUS"
 	PreviousRefreshSecretEnvVar = "JWT_REFRESH_SECRET_PREVIOUS"
 )
 
@@ -29,6 +30,7 @@ type Secrets struct {
 	Access  string
 	Refresh string
 
+	PreviousAccess  string
 	PreviousRefresh string
 }
 
@@ -50,6 +52,9 @@ func LoadSecrets(l *config.Loader) Secrets {
 	s := Secrets{
 		Access:  l.Secret(AccessSecretEnvVar, MinSecretBytes),
 		Refresh: l.Secret(RefreshSecretEnvVar, MinSecretBytes),
+	}
+	if os.Getenv(PreviousAccessSecretEnvVar) != "" {
+		s.PreviousAccess = l.Secret(PreviousAccessSecretEnvVar, MinSecretBytes)
 	}
 	if os.Getenv(PreviousRefreshSecretEnvVar) != "" {
 		s.PreviousRefresh = l.Secret(PreviousRefreshSecretEnvVar, MinSecretBytes)
@@ -155,7 +160,7 @@ func ParseAccessToken(tokenStr string) (*Claims, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseWithSecret(tokenStr, secrets.Access, "ACCESS")
+	return parseWithRotation(tokenStr, secrets.Access, secrets.PreviousAccess, "ACCESS")
 }
 
 func ParseRefreshToken(tokenStr string) (*Claims, error) {
@@ -163,9 +168,13 @@ func ParseRefreshToken(tokenStr string) (*Claims, error) {
 	if err != nil {
 		return nil, err
 	}
-	claims, err := parseWithSecret(tokenStr, secrets.Refresh, "REFRESH")
-	if errors.Is(err, jwt.ErrTokenSignatureInvalid) && secrets.PreviousRefresh != "" {
-		return parseWithSecret(tokenStr, secrets.PreviousRefresh, "REFRESH")
+	return parseWithRotation(tokenStr, secrets.Refresh, secrets.PreviousRefresh, "REFRESH")
+}
+
+func parseWithRotation(tokenStr, secret, previous, expectedType string) (*Claims, error) {
+	claims, err := parseWithSecret(tokenStr, secret, expectedType)
+	if errors.Is(err, jwt.ErrTokenSignatureInvalid) && previous != "" {
+		return parseWithSecret(tokenStr, previous, expectedType)
 	}
 	return claims, err
 }

@@ -44,5 +44,9 @@ func ParseChallengeToken(token string) (*Claims, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseWithSecret(token, challengeSecret(secrets.Access), challengeTokenType)
+	previous := ""
+	if secrets.PreviousAccess != "" {
+		previous = challengeSecret(secrets.PreviousAccess)
+	}
+	return parseWithRotation(token, challengeSecret(secrets.Access), previous, challengeTokenType)
 }

@@ -65,8 +65,9 @@ type Deps struct {
 	// Timeline records and reads shipment histories (optional: nil means no history).
 	Timeline timeline.Recorder
 	// WebhookSecret signs carrier webhook bodies (HMAC-SHA256, hex, X-Signature); empty rejects every notice.
-	WebhookSecret   string
-	DeliveryPromise time.Duration
+	WebhookSecret         string
+	PreviousWebhookSecret string
+	DeliveryPromise       time.Duration
 	// Now is the clock (default: UTC wall clock).
 	Now func() time.Time
 }
@@ -107,6 +108,10 @@ func main() {
 	auth.LoadSecrets(secrets)
 	internalauth.LoadToken(secrets)
 	webhookSecret := secrets.Secret("CARRIER_WEBHOOK_SECRET", minWebhookSecretBytes)
+	previousWebhookSecret := ""
+	if os.Getenv("CARRIER_WEBHOOK_SECRET_PREVIOUS") != "" {
+		previousWebhookSecret = secrets.Secret("CARRIER_WEBHOOK_SECRET_PREVIOUS", minWebhookSecretBytes)
+	}
 	deliveryPromise, promiseErr := parseDeliveryPromise(secrets.Optional("DELIVERY_PROMISE_DAYS", ""))
 	if err := errors.Join(secrets.Err(), promiseErr); err != nil {
 		log.Fatalf("[fulfillment-shipping-service] %v", err)
@@ -160,7 +165,7 @@ func main() {
 
 	log.Printf("[fulfillment-shipping-service] listening on :%s (schema: fulfillment, brokers: %s)", port, brokers)
 	if err := httpserver.ListenAndServe(":"+port, NewServer(Deps{
-		Shipments: store, Stock: stock, Timeline: timelines, WebhookSecret: webhookSecret, DeliveryPromise: deliveryPromise,
+		Shipments: store, Stock: stock, Timeline: timelines, WebhookSecret: webhookSecret, PreviousWebhookSecret: previousWebhookSecret, DeliveryPromise: deliveryPromise,
 	})); err != nil {
 		log.Fatal(err)
 	}

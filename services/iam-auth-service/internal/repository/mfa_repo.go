@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,45 @@ func (r *MFARepository) Get(ctx context.Context, userID string) (MFARecord, erro
 		return MFARecord{}, dependency.Wrap(err)
 	}
 	return rec, nil
+}
+
+func (r *MFARepository) Reseal(ctx context.Context, reseal func(sealed, userID string) (string, bool, error)) (int, error) {
+	rows, err := r.pool.Query(ctx, `SELECT user_id, sealed_secret FROM user_mfa ORDER BY user_id`)
+	if err != nil {
+		return 0, dependency.Wrap(err)
+	}
+	type record struct{ userID, sealed string }
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record, error) {
+		var rec record
+		err := row.Scan(&rec.userID, &rec.sealed)
+		return rec, err
+	})
+	if err != nil {
+		return 0, dependency.Wrap(err)
+	}
+	updated, unreadable := 0, 0
+	for _, rec := range records {
+		resealed, changed, err := reseal(rec.sealed, rec.userID)
+		if err != nil {
+			unreadable++
+			continue
+		}
+		if !changed {
+			continue
+		}
+		done, err := r.changed(ctx, `UPDATE user_mfa SET sealed_secret = $3 WHERE user_id = $1 AND sealed_secret = $2`, rec.userID, rec.sealed, resealed)
+		if err != nil {
+			return updated, err
+		}
+		if !done {
+			return updated, fmt.Errorf("MFA secret of user %s changed while resealing; run the command again", rec.userID)
+		}
+		updated++
+	}
+	if unreadable > 0 {
+		return updated, fmt.Errorf("%d MFA secret(s) cannot be opened with the current or previous key", unreadable)
+	}
+	return updated, nil
 }
 
 func (r *MFARepository) SavePending(ctx context.Context, userID, sealedSecret string) (bool, error) {

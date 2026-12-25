@@ -722,6 +722,7 @@ type Config struct {
 	RedisAddr          string
 	RedisPass          string
 	MFAKey             string
+	PreviousMFAKey     string
 	MFARequired        bool
 	RegisterLimit      int
 	SignInAddressLimit int
@@ -764,6 +765,9 @@ func loadConfig() (Config, error) {
 		RegisterLimit:      l.Count("AUTH_REGISTER_LIMIT", defaultRegisterLimit),
 		SignInAddressLimit: l.Count("AUTH_LOGIN_ADDRESS_LIMIT", 0),
 	}
+	if os.Getenv("MFA_ENCRYPTION_KEY_PREVIOUS") != "" {
+		cfg.PreviousMFAKey = l.Secret("MFA_ENCRYPTION_KEY_PREVIOUS", minMFAKeyBytes)
+	}
 	return cfg, l.Err()
 }
 
@@ -777,6 +781,13 @@ func main() {
 	}
 	port, dbURL := cfg.Port, cfg.DatabaseURL
 	ctx := context.Background()
+
+	if len(os.Args) > 1 {
+		if err := runCommand(ctx, cfg, os.Args[1:], os.Stdout); err != nil {
+			log.Fatalf("[iam-auth-service] %v", err)
+		}
+		return
+	}
 
 	if migrate.EnabledOnStart() {
 		if _, err := migrate.Up(ctx, dbURL, migrations.FS); err != nil {
@@ -810,7 +821,7 @@ func main() {
 	if err := runAdminBootstrap(ctx, adminRepo); err != nil {
 		log.Fatalf("[iam-auth-service] %v", err)
 	}
-	vault, err := mfa.NewVault(cfg.MFAKey)
+	vault, err := mfa.NewVault(cfg.MFAKey, cfg.PreviousMFAKey)
 	if err != nil {
 		log.Fatalf("[iam-auth-service] %v", err)
 	}

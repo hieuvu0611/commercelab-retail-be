@@ -194,10 +194,120 @@ scripts/verify-deploy.sh https://api.your-domain.com --env-file .env.production
 
 On a new server: follow sections 1 and 2 with the saved `.env.production`, deploy once, then run the restore.
 
-## Changing secrets
+## 9. Alerts
 
-- JWT refresh secret: move the old value to `JWT_REFRESH_SECRET_PREVIOUS`, set a new one, deploy.
-- Database role and root passwords are applied only when a data volume is first created. Editing the env file later does not change them. Change the password inside the database first (`ALTER ROLE ... PASSWORD`, `db.changeUserPassword`), then edit the file and deploy.
+`scripts/alert-watch.sh` checks every container (missing, stopped, unhealthy, restarted by itself), `/ready` of every service, parked outbox rows and dead letters, outbox age and consumer lag from `/metrics`, disk, memory, the served certificates and the age of the newest backup. It queries the services from inside their containers, so nothing needs a published port.
+
+Set `ALERT_WEBHOOK_URL` in `.env.production`, send a test, then schedule it:
+
+```bash
+scripts/alert-watch.sh --test
+```
+
+```cron
+*/2 * * * * /opt/commercelab/be/scripts/alert-watch.sh >> /var/backups/commercelab/alerts.log 2>&1
+```
+
+The webhook receives a JSON `POST` with `status` (`firing`, `resolved`, `test`), `alert`, `summary`, `host`, `time`, and the same sentence in `text` (Slack) and `content` (Discord). For Telegram use `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>` as the URL.
+
+A firing alert is sent once, repeated every `ALERT_REPEAT_HOURS` (6, `0` for never) and followed by one `resolved` message. A notification that cannot be delivered is retried on the next run. Readiness, container, metrics and certificate failures must be seen `ALERT_CONSECUTIVE_FAILURES` (2) times in a row. When a value cannot be read, its alert stays open.
+
+| Variable | Default |
+|---|---|
+| `ALERT_OUTBOX_AGE_SECONDS` | 300 |
+| `ALERT_CONSUMER_LAG` | 1000 |
+| `ALERT_DISK_PERCENT` | 85 |
+| `ALERT_MEMORY_PERCENT` | 90 |
+| `ALERT_CERT_DAYS` | 14 |
+| `ALERT_BACKUP_HOURS` | 26 |
+| `ALERT_RESTART_HOLD_MINUTES` | 30 |
+| `ALERT_CERT_ADDRESS` | `127.0.0.1:443` |
+| `ALERT_HOST_NAME` | the server's host name |
+| `ALERT_STUCK_MINUTES` | 10 |
+
+The watcher runs on the server it watches, so it cannot report that the server or cron is down. Also point an external uptime check at `https://<API_DOMAIN>/health`.
+
+## 10. When an alert fires
+
+Run the commands in `/opt/commercelab/be`. `scripts/prod-compose.sh` is written `pc` below (`alias pc=scripts/prod-compose.sh`).
+
+| Alert | Meaning | What to do |
+|---|---|---|
+| `watcher-stuck` | an earlier watcher run hangs, usually on a Docker daemon that stopped answering | `ps aux \| grep alert-watch`, `systemctl status docker`; kill the old run, then restart Docker if `docker ps` hangs |
+| `docker` | the Docker daemon does not answer | `systemctl status docker`, `journalctl -u docker -n 100`, `df -h`; `sudo systemctl restart docker` |
+| `container:<service>` | the container is missing, stopped or unhealthy | `pc ps -a`, `pc logs --tail 200 <service>`, `pc up -d --no-build --no-deps <service>` |
+| `restart:<service>` | the process died and Docker started it again | `pc logs --tail 300 <service>` for the panic or fatal line; `docker inspect -f '{{.State.OOMKilled}}' $(pc ps -q <service>)` shows whether the memory limit killed it |
+| `ready:<service>` | a dependency of the service is unavailable | `pc exec <service> wget -qO- http://127.0.0.1:<port>/ready` names it (ports 8080 to 8089 are listed in `docker-compose.yml`); then check that data store with `pc ps` and `pc logs` |
+| `metrics:<service>` | queue values cannot be read, often because PostgreSQL is slow or down | `pc exec <service> wget -qO- http://127.0.0.1:<port>/metrics`, `pc logs --tail 100 <service> postgres` |
+| `outbox-parked:<schema>.outbox_events` | events can never be published; later events of the same order or user wait behind them | read the reason, fix it, replay (below) |
+| `outbox-backlog:<schema>.outbox_events` | events are not leaving the database | `pc ps redpanda`, `pc logs --tail 100 redpanda`, and the owning service's log for `publish failed` |
+| `consumer-lag:<group>` | a consumer is slower than the producer or stuck | `pc exec redpanda rpk group describe <group>`, then the consuming service's log; restart it if offsets do not move |
+| `dead-letter:<group>` | messages failed every retry | list them, fix the cause, replay (below) |
+| `disk:<mount>` | little space is left; databases stop when it is full | `df -h`, `docker system df`, `du -sh /var/backups/commercelab`; remove old images except those in `.deploy/current` and `.deploy/previous`, lower `BACKUP_KEEP`, run retention (section 11) |
+| `memory` | the server is close to swapping or killing processes | `docker stats --no-stream`, `free -h`; restart the growing service, then raise the server size or lower limits |
+| `certificate:<domain>` | the certificate is missing or expires soon, so renewal is failing | `pc logs --tail 200 caddy`; check DNS, that ports 80 and 443 are open, and Let's Encrypt rate limits |
+| `backup` | no recent backup | `tail -50 /var/backups/commercelab/backup.log`, `crontab -l`, run `scripts/backup.sh` by hand |
+
+Outbox rows that are parked:
+
+```bash
+pc exec postgres psql -U postgres -d commerce_lab -c "SELECT event_id, event_type, last_error FROM orders.outbox_events WHERE status = 'PARKED'"
+pc run --rm --no-deps --entrypoint sh migrate -c 'DLQ_DATABASE_URL="$DATABASE_URL_ORDERS" /app/dlq outbox-replay -table orders.outbox_events'
+```
+
+Use the variable of the schema in the alert: `DATABASE_URL_IAM`, `DATABASE_URL_INVENTORY`, `DATABASE_URL_ORDERS`, `DATABASE_URL_PAYMENTS` or `DATABASE_URL_FULFILLMENT`.
+
+Dead letters:
+
+```bash
+pc run --rm --no-deps --entrypoint /app/dlq -e REDPANDA_BROKERS=redpanda:9092 migrate list -group <group>
+pc run --rm --no-deps --entrypoint /app/dlq -e REDPANDA_BROKERS=redpanda:9092 migrate replay -group <group>
+```
+
+## 11. Retention
+
+```bash
+scripts/retention.sh
+scripts/retention.sh --apply
+```
+
+Without `--apply` it only counts. It deletes in batches:
+
+| Data | Deleted when | Variable (default days) |
+|---|---|---|
+| published outbox rows | published longer ago | `RETENTION_OUTBOX_DAYS` (14) |
+| refresh and password reset tokens | expired longer ago | `RETENTION_TOKEN_DAYS` (30) |
+| price quotes that no order refers to | expired longer ago | `RETENTION_QUOTE_DAYS` (30) |
+| checkout idempotency keys | created longer ago | `RETENTION_IDEMPOTENCY_DAYS` (90) |
+| processed events, delivery dedup, sent or skipped mail | older | `RETENTION_DEDUP_DAYS` (90) |
+| notifications the user has read | older | `RETENTION_INBOX_DAYS` (365) |
+
+Never deleted: the ledger, orders, payments and refunds, stock movements, audit logs, erasure records, unpublished or parked outbox rows, failed mail, and the payment and carrier webhook event ids (a signed notice carries no timestamp, so these ids are what stops it from being replayed). `RETENTION_BATCH_SIZE` (1000) sets the batch.
+
+```cron
+45 3 * * 0 /opt/commercelab/be/scripts/retention.sh --apply >> /var/backups/commercelab/retention.log 2>&1
+```
+
+## 12. Changing secrets
+
+`scripts/rotate-secret.sh` changes these without signing anyone out or rejecting calls: `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `INTERNAL_SERVICE_TOKEN`, `PAYMENT_WEBHOOK_SECRET`, `CARRIER_WEBHOOK_SECRET`, `MFA_ENCRYPTION_KEY`. Each service also accepts the value in `<NAME>_PREVIOUS`, so during a rotation that variable holds the other accepted value.
+
+```bash
+scripts/rotate-secret.sh JWT_ACCESS_SECRET prepare
+scripts/rotate-secret.sh JWT_ACCESS_SECRET activate
+scripts/rotate-secret.sh JWT_ACCESS_SECRET finish
+```
+
+- `prepare` makes every service accept a new value that none uses yet. `activate` starts using it. `finish` drops the old one. Skipping the first step would let a restarted service sign with a value the others do not know.
+- Services restart one at a time, so each is away for a few seconds, as in a release.
+- `finish` waits 15 minutes after `activate` for the access secret and 7 days for the refresh secret.
+- Webhook secrets: after `prepare`, change the value at the sender to the one in `<NAME>_PREVIOUS`, then `activate` and `finish`.
+- `MFA_ENCRYPTION_KEY`: `finish` first re-encrypts every stored second factor and keeps the old key if one cannot be read. Keep the old key as long as you keep backups made before `finish`.
+- `abort` undoes the last step. Aborting after an `activate` takes two calls, and the second waits as long as `finish` would, because the new value has been in use; for the MFA key it re-encrypts with the old key first. If a restart fails, fix the cause and run `apply`. The phase is recorded in `.deploy/rotation`.
+- Use it only when the running release and the one `rollback.sh` would restore both know the `_PREVIOUS` variables.
+- Store the new `.env.production` off the server afterwards.
+
+Database role and root passwords are applied only when a data volume is first created. Editing the env file later does not change them. Change the password inside the database first (`ALTER ROLE ... PASSWORD`, `db.changeUserPassword`), then edit the file and deploy.
 
 ## Known limits
 

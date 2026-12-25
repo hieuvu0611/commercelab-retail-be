@@ -59,3 +59,4 @@ CLAUDE.md
 # Python benchmark bytecode
 __pycache__/
 *.py[cod]
+.deploy/

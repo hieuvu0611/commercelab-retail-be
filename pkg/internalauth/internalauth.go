@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"os"
 	"sync/atomic"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
@@ -17,12 +18,16 @@ const (
 	// Header carries the shared secret on internal calls.
 	Header = "X-Internal-Token"
 	// EnvVar is the environment variable that holds the secret.
-	EnvVar = "INTERNAL_SERVICE_TOKEN"
+	EnvVar         = "INTERNAL_SERVICE_TOKEN"
+	PreviousEnvVar = "INTERNAL_SERVICE_TOKEN_PREVIOUS"
 	// MinBytes is the minimum secret length outside APP_ENV=dev.
 	MinBytes = 32
 )
 
-var token atomic.Pointer[string]
+var (
+	token    atomic.Pointer[string]
+	previous atomic.Pointer[string]
+)
 
 // Configure installs the secret. An empty secret is rejected.
 func Configure(secret string) error {
@@ -30,15 +35,25 @@ func Configure(secret string) error {
 		return errors.New("internalauth: empty token")
 	}
 	token.Store(&secret)
+	previous.Store(nil)
 	return nil
+}
+
+func AcceptPrevious(secret string) {
+	previous.Store(&secret)
 }
 
 // LoadToken reads the secret into l (mandatory and at least MinBytes outside dev) and configures the package
 // when it is valid.
 func LoadToken(l *config.Loader) {
 	secret := l.Secret(EnvVar, MinBytes)
+	older := ""
+	if os.Getenv(PreviousEnvVar) != "" {
+		older = l.Secret(PreviousEnvVar, MinBytes)
+	}
 	if l.Err() == nil {
 		_ = Configure(secret)
+		AcceptPrevious(older)
 	}
 }
 
@@ -51,12 +66,25 @@ func Token() string {
 }
 
 // Reset removes the secret (tests).
-func Reset() { token.Store(nil) }
+func Reset() {
+	token.Store(nil)
+	previous.Store(nil)
+}
 
 // IsValid reports whether r carries the configured internal service secret.
 func IsValid(r *http.Request) bool {
-	want := Token()
+	if Token() == "" {
+		return false
+	}
 	got := r.Header.Get(Header)
+	if matches(got, Token()) {
+		return true
+	}
+	older := previous.Load()
+	return older != nil && matches(got, *older)
+}
+
+func matches(got, want string) bool {
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
