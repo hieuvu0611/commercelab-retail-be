@@ -7,6 +7,7 @@ type Channel string
 const (
 	ChannelGateway Channel = "GATEWAY"
 	ChannelCarrier Channel = "CARRIER"
+	ChannelTill    Channel = "TILL"
 )
 
 type MovementKind string
@@ -16,7 +17,10 @@ const (
 	KindRefund     MovementKind = "REFUND"
 )
 
-const MethodCOD = "COD"
+const (
+	MethodCOD     = "COD"
+	MethodPOSCash = "POS_CASH"
+)
 
 type Movement struct {
 	MovementID        string
@@ -49,6 +53,9 @@ func PostMoneyEvent(e MoneyEvent, actor string) (Movement, JournalEntry, error) 
 	var entry JournalEntry
 	var err error
 	switch {
+	case e.Kind == KindRefund && e.Method == MethodPOSCash:
+		channel = ChannelTill
+		entry, err = NewCashRefundIssuedEntry(entryID, e.OrderID, e.OrderID, e.AmountVND, actor)
 	case e.Kind == KindRefund:
 		entry, err = NewRefundIssuedEntry(entryID, e.OrderID, e.OrderID, e.AmountVND, actor)
 	case e.Method == MethodCOD:

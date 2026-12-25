@@ -24,6 +24,8 @@ const (
 	roleOpsMgr       = "OPS_MGR"
 	roleFinanceMgr   = "FINANCE_MGR"
 	roleWarehouseMgr = "WAREHOUSE_MGR"
+
+	typeStockAdjustment = "STOCK_ADJUSTMENT"
 )
 
 var refundSubjects = map[string]string{
@@ -34,6 +36,8 @@ var refundSubjects = map[string]string{
 type Request struct {
 	ID         string
 	Subject    string
+	Type       string
+	AmountVND  int64
 	Status     string
 	MakerID    string
 	Approvers  []string
@@ -85,6 +89,8 @@ func (r *Refunds) Requests(ctx context.Context) ([]Request, error) {
 			Subject:   fmt.Sprintf("%s %s of %d VND", subject, item.ApprovalID, item.AmountVND),
 			MakerID:   item.MakerUserID,
 			Approvers: []string{roleOpsMgr, roleFinanceMgr},
+			Type:      item.RequestType,
+			AmountVND: item.AmountVND,
 			ChangedAt: item.ChangedAt,
 		}
 		if item.AmountVND <= supportLeadLimitVND {
@@ -132,6 +138,7 @@ func (a *Adjustments) Requests(ctx context.Context) ([]Request, error) {
 			Subject:   "Stock adjustment " + item.AdjustmentID,
 			MakerID:   item.MakerID,
 			Approvers: []string{roleWarehouseMgr},
+			Type:      typeStockAdjustment,
 			ChangedAt: item.ChangedAt,
 		}
 		if item.RequiresJointApproval {

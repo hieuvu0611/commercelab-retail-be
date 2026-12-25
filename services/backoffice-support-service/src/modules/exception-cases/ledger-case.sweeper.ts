@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { ExceptionCasesService, LEDGER_CASE_PREFIX, ledgerCaseIdOf } from './exception-cases.service';
+import { ExceptionCasesService, LEDGER_CASE_PREFIX, ledgerCaseIdOf, UNCLASSIFIED_DIFFERENCE } from './exception-cases.service';
 import { LedgerCaseClient, LedgerDiscrepancy } from './ledger-case.client';
 
 const DEFAULT_SWEEP_MS = 60_000;
@@ -49,7 +49,7 @@ export class LedgerCaseSweeper implements OnModuleInit, OnModuleDestroy {
       referenceId: item.orderId || item.transactionRef || item.caseId,
       category: 'SETTLEMENT_MISMATCH',
       summary: `Settlement discrepancy of ${item.discrepancyVnd} VND (${item.kind}) in batch ${item.batchId || 'none'}`,
-      unknowns: 'The cause of the difference has not been classified',
+      unknowns: UNCLASSIFIED_DIFFERENCE,
       actor: ACTOR,
     });
   }

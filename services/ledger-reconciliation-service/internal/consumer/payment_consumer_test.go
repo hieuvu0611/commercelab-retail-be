@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
 
@@ -34,6 +35,14 @@ func TestPaymentHandlerPostsEveryMoneyEventOnce(t *testing.T) {
 		"refund delivered twice": {
 			events:  []events.DomainEvent{moneyEvent("e3", events.EventPaymentRefunded, "PREPAID", 100000), moneyEvent("e3", events.EventPaymentRefunded, "PREPAID", 100000)},
 			entries: 1, balances: map[string]int64{"1120": -100000, "5210": -100000},
+		},
+		"counter cash refund leaves the till": {
+			events:  []events.DomainEvent{moneyEvent("e9", events.EventPaymentRefunded, "POS_CASH", 90000)},
+			entries: 1, balances: map[string]int64{"1111": -90000, "1120": 0, "5210": -90000},
+		},
+		"counter card refund goes through the gateway": {
+			events:  []events.DomainEvent{moneyEvent("e10", events.EventPaymentRefunded, "POS_CARD", 90000)},
+			entries: 1, balances: map[string]int64{"1111": 0, "1120": -90000, "5210": -90000},
 		},
 		"two parcels of one order": {
 			events:  []events.DomainEvent{moneyEvent("e4", events.EventPaymentCaptured, "COD", 500000), moneyEvent("e5", events.EventPaymentCaptured, "COD", 160000)},
@@ -72,5 +81,19 @@ func TestPaymentHandlerPostsEveryMoneyEventOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPaymentHandlerKeepsCashRefundsOffTheGateway(t *testing.T) {
+	repo := repository.NewLedgerRepository(nil)
+	handler := &PaymentHandler{Repo: repo}
+
+	if err := handler.Handle(context.Background(), moneyEvent("e11", events.EventPaymentRefunded, "POS_CASH", 90000)); err != nil {
+		t.Fatal(err)
+	}
+
+	movement, stored := repo.Movement("e11")
+	if !stored || movement.Channel != domain.ChannelTill || movement.Kind != domain.KindRefund {
+		t.Fatalf("movement = %+v stored=%v", movement, stored)
 	}
 }

@@ -163,6 +163,10 @@ func TestPOSHandler_IdempotentDuplicateDeliveryAndIgnoresOtherEvents(t *testing.
 	if err != nil || total != 1 || len(entries) != 1 {
 		t.Fatalf("expected exactly 1 entry after duplicate delivery, got total=%d len=%d err=%v", total, len(entries), err)
 	}
+	movement, stored := repo.Movement("JE-POS-ord-pos-dup01")
+	if !stored || movement.Channel != domain.ChannelTill || movement.Kind != domain.KindCollection || movement.AmountVND != 300_000 {
+		t.Fatalf("unexpected cash movement: %+v (stored=%v)", movement, stored)
+	}
 	acc1111, _ := repo.GetAccount(ctx, "1111")
 	acc5110, _ := repo.GetAccount(ctx, "5110")
 	if acc1111.BalanceVND != 300_000 || acc5110.BalanceVND != 300_000 {

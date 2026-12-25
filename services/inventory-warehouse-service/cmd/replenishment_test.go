@@ -202,3 +202,94 @@ func TestReplenishmentRejectionAndScope(t *testing.T) {
 	expectStatus(t, srv, http.MethodPost, byID+"/purchase-order", convertBody, buyer, http.StatusConflict)
 	expectStatus(t, srv, http.MethodPost, byID+"/approve", `{}`, finManager, http.StatusConflict)
 }
+
+func approvedRequest(t *testing.T, srv http.Handler) domain.ReplenishmentRequest {
+	t.Helper()
+	request := raiseRequest(t, srv, raiseBottleBody, buyer)
+	expectStatus(t, srv, http.MethodPost, replenishmentBase+"/"+request.RequestID+"/approve", `{}`, opsManager, http.StatusOK)
+	return request
+}
+
+func storedRequest(t *testing.T, repo *repository.InventoryRepository, requestID string) domain.ReplenishmentRequest {
+	t.Helper()
+	request, found, err := repo.GetReplenishmentRequest(t.Context(), requestID)
+	if err != nil || !found {
+		t.Fatalf("request %s: found=%v err=%v", requestID, found, err)
+	}
+	return request
+}
+
+func orderRequest(t *testing.T, srv http.Handler, requestID string) string {
+	t.Helper()
+	rec := call(t, srv, http.MethodPost, replenishmentBase+"/"+requestID+"/purchase-order", convertBody, &buyer)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("order: %d %s", rec.Code, rec.Body)
+	}
+	return decodeData[domain.ReplenishmentRequest](t, rec.Body.Bytes()).POID
+}
+
+func TestCancellingAnApprovedRequestFreesTheSKU(t *testing.T) {
+	srv, repo := replenishmentServer(t)
+	request := approvedRequest(t, srv)
+	cancelPath := replenishmentBase + "/" + request.RequestID + "/cancel"
+
+	expectStatus(t, srv, http.MethodPost, cancelPath, `{"reason":""}`, opsManager, http.StatusBadRequest)
+	expectStatus(t, srv, http.MethodPost, cancelPath, `{"reason":"No longer needed"}`, hanoiBoss, http.StatusForbidden)
+	expectStatus(t, srv, http.MethodPost, cancelPath, `{"reason":"No longer needed"}`, buyer, http.StatusOK)
+
+	got := storedRequest(t, repo, request.RequestID)
+	if got.Status != domain.ReplenishmentCancelled || got.CancelledBy != buyer.UserID || got.CancelledAt == nil ||
+		got.CancellationReason != "No longer needed" || got.DecidedBy != opsManager.UserID {
+		t.Fatalf("cancelled request = %+v", got)
+	}
+	expectStatus(t, srv, http.MethodPost, cancelPath, `{"reason":"again"}`, opsManager, http.StatusConflict)
+	raiseRequest(t, srv, raiseBottleBody, buyer)
+}
+
+func TestOnlyTheRequesterOrAnApproverCancels(t *testing.T) {
+	srv, _ := replenishmentServer(t)
+	request := approvedRequest(t, srv)
+	otherBuyer := auth.Identity{UserID: "buyer-02", Roles: []string{"PROCUREMENT"}, WarehouseScopes: []string{"ALL"}}
+	cancelPath := replenishmentBase + "/" + request.RequestID + "/cancel"
+
+	expectStatus(t, srv, http.MethodPost, cancelPath, `{"reason":"not mine"}`, otherBuyer, http.StatusForbidden)
+	expectStatus(t, srv, http.MethodPost, cancelPath, `{"reason":"budget"}`, finManager, http.StatusOK)
+}
+
+func TestRejectingThePurchaseOrderReopensTheRequest(t *testing.T) {
+	srv, repo := replenishmentServer(t)
+	request := approvedRequest(t, srv)
+	poID := orderRequest(t, srv, request.RequestID)
+
+	expectStatus(t, srv, http.MethodPost, "/api/v1/admin/procurement/orders/"+poID+"/reject", `{"reason":"price"}`, opsManager, http.StatusOK)
+
+	got := storedRequest(t, repo, request.RequestID)
+	if got.Status != domain.ReplenishmentApproved || got.POID != "" {
+		t.Fatalf("reopened request = %+v", got)
+	}
+	po, found, err := repo.GetPurchaseOrder(t.Context(), poID)
+	if err != nil || !found || po.ReplenishmentRequestID != request.RequestID {
+		t.Fatalf("purchase order = %+v found=%v err=%v", po, found, err)
+	}
+	if second := orderRequest(t, srv, request.RequestID); second == poID {
+		t.Fatalf("expected a new purchase order, got %s", second)
+	}
+}
+
+func TestRejectingThePurchaseOrderClosesARequestAlreadyReplaced(t *testing.T) {
+	srv, repo := replenishmentServer(t)
+	request := approvedRequest(t, srv)
+	poID := orderRequest(t, srv, request.RequestID)
+	newer := raiseRequest(t, srv, raiseBottleBody, buyer)
+
+	expectStatus(t, srv, http.MethodPost, "/api/v1/admin/procurement/orders/"+poID+"/reject", `{"reason":"price"}`, opsManager, http.StatusOK)
+
+	got := storedRequest(t, repo, request.RequestID)
+	if got.Status != domain.ReplenishmentCancelled || got.POID != "" || got.CancellationCode != domain.CancellationSuperseded ||
+		got.CancelledBy != opsManager.UserID {
+		t.Fatalf("superseded request = %+v", got)
+	}
+	if status := storedRequest(t, repo, newer.RequestID).Status; status != domain.ReplenishmentPending {
+		t.Fatalf("newer request status = %s", status)
+	}
+}

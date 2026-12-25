@@ -45,6 +45,8 @@ export interface OlapDashboardResponse {
   };
 }
 
+const BUSINESS_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+
 @Injectable()
 export class ClickhouseAnalyticsService {
   private schemaReady = false;
@@ -318,11 +320,12 @@ export class ClickhouseAnalyticsService {
     await this.ensureSchema();
     const cfg = this.config();
 
+    const businessDayStart = `toStartOfDay(now('${BUSINESS_TIME_ZONE}'))`;
     const periodStart = {
-      TODAY: "toStartOfDay(now('UTC'))",
-      '7D': "now('UTC') - INTERVAL 7 DAY",
-      '30D': "now('UTC') - INTERVAL 30 DAY",
-      '90D': "now('UTC') - INTERVAL 90 DAY",
+      TODAY: businessDayStart,
+      '7D': `${businessDayStart} - INTERVAL 6 DAY`,
+      '30D': `${businessDayStart} - INTERVAL 29 DAY`,
+      '90D': `${businessDayStart} - INTERVAL 89 DAY`,
     };
     const normalized = period.toUpperCase();
     const selected =

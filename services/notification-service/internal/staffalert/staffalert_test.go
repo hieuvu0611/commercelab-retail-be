@@ -3,6 +3,8 @@ package staffalert
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,6 +50,15 @@ func TestHoldersHearOnceOfANewCaseAndOnceWhenItIsOverdue(t *testing.T) {
 	if items := listed(inbox, "ops"); len(items) != 2 || items[0].Message != "Case CASE-1 has had no owner for 30 minutes." {
 		t.Fatalf("after the deadline: %+v", items)
 	}
+	wantCase := []map[string]any{
+		{"caseId": "CASE-1", "code": "CASE_NEEDS_OWNER"},
+		{"caseId": "CASE-1", "code": "CASE_SLA_OVERDUE"},
+	}
+	for _, want := range wantCase {
+		if !slices.ContainsFunc(listed(inbox, "ops"), func(item domain.NotificationItem) bool { return maps.Equal(item.Metadata, want) }) {
+			t.Fatalf("no alert with metadata %v: %+v", want, listed(inbox, "ops"))
+		}
+	}
 	cases.open = nil
 	poll()
 	if items := listed(inbox, "ops"); len(items) != 2 {
@@ -75,7 +86,7 @@ func TestApproversHearOnceAndTheMakerHearsTheDecision(t *testing.T) {
 	ctx := context.Background()
 	since := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
 	source := &fakeRequests{list: []approvalfeed.Request{
-		{ID: "ADJ-1", Subject: "Stock adjustment ADJ-1", Status: approvalfeed.StatusPending, MakerID: "maker", Approvers: []string{"WAREHOUSE_MGR"}, ChangedAt: since.Add(time.Hour)},
+		{ID: "ADJ-1", Type: "STOCK_ADJUSTMENT", Subject: "Stock adjustment ADJ-1", Status: approvalfeed.StatusPending, MakerID: "maker", Approvers: []string{"WAREHOUSE_MGR"}, ChangedAt: since.Add(time.Hour)},
 		{ID: "OLD", Subject: "Stock adjustment OLD", Status: approvalfeed.StatusPending, MakerID: "maker", Approvers: []string{"OPS_MGR"}, ChangedAt: since.Add(-time.Hour)},
 	}}
 	inbox := domain.NewDispatcher()
@@ -99,6 +110,11 @@ func TestApproversHearOnceAndTheMakerHearsTheDecision(t *testing.T) {
 	count(map[string]int{"keeper": 1, "maker": 0, "ops": 0, "cashier": 0})
 	if got := listed(inbox, "keeper")[0]; got.Category != "APPROVAL" || got.Message != "Stock adjustment ADJ-1 is waiting for your approval." {
 		t.Fatalf("%+v", got)
+	}
+
+	want := map[string]any{"requestId": "ADJ-1", "code": "APPROVAL_PENDING", "subject": "STOCK_ADJUSTMENT"}
+	if got := listed(inbox, "keeper")[0].Metadata; !maps.Equal(got, want) {
+		t.Fatalf("metadata = %v", got)
 	}
 
 	source.list[0].Status = approvalfeed.StatusApproved

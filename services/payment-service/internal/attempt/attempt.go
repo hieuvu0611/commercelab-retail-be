@@ -86,10 +86,12 @@ const (
 )
 
 func (a Attempt) Method() string {
-	if a.PaymentMethod == MethodCOD {
-		return MethodCOD
+	switch a.PaymentMethod {
+	case MethodCOD, MethodPOSCash, MethodPOSCard:
+		return a.PaymentMethod
+	default:
+		return MethodPrepaid
 	}
-	return MethodPrepaid
 }
 
 // Change tells the store what to do besides saving the attempt.

@@ -41,6 +41,7 @@ func TestPostgresStoreContractAndLateCapture(t *testing.T) {
 	})
 	store := NewPostgresStore(pool)
 	runMetricsContract(t, store, uniq)
+	runCounterSaleContract(t, store, uniq)
 	runStoreContract(t, store, uniq)
 	runOutboxContract(t, store, uniq, func(orderID string) []string {
 		rows, err := pool.Query(ctx, `SELECT event_type FROM payments.outbox_events WHERE aggregate_id = $1 ORDER BY id`, orderID)

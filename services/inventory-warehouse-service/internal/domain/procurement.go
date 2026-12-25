@@ -57,19 +57,20 @@ type PurchaseOrderLine struct {
 }
 
 type PurchaseOrder struct {
-	POID           string              `json:"poId"`
-	SupplierID     string              `json:"supplierId"`
-	SupplierName   string              `json:"supplierName,omitempty"`
-	WarehouseID    string              `json:"warehouseId"`
-	Status         string              `json:"status"`
-	TotalAmountVND int64               `json:"totalAmountVnd"`
-	CreatedBy      string              `json:"createdBy"`
-	ApprovedBy     string              `json:"approvedBy,omitempty"`
-	ApprovedAt     *time.Time          `json:"approvedAt,omitempty"`
-	Notes          string              `json:"notes"`
-	Lines          []PurchaseOrderLine `json:"lines,omitempty"`
-	CreatedAt      time.Time           `json:"createdAt"`
-	UpdatedAt      time.Time           `json:"updatedAt"`
+	POID                   string              `json:"poId"`
+	SupplierID             string              `json:"supplierId"`
+	SupplierName           string              `json:"supplierName,omitempty"`
+	WarehouseID            string              `json:"warehouseId"`
+	Status                 string              `json:"status"`
+	TotalAmountVND         int64               `json:"totalAmountVnd"`
+	CreatedBy              string              `json:"createdBy"`
+	ApprovedBy             string              `json:"approvedBy,omitempty"`
+	ApprovedAt             *time.Time          `json:"approvedAt,omitempty"`
+	Notes                  string              `json:"notes"`
+	ReplenishmentRequestID string              `json:"replenishmentRequestId,omitempty"`
+	Lines                  []PurchaseOrderLine `json:"lines,omitempty"`
+	CreatedAt              time.Time           `json:"createdAt"`
+	UpdatedAt              time.Time           `json:"updatedAt"`
 }
 
 // ValidatePOLines validates lines and computes the total amount in VND.

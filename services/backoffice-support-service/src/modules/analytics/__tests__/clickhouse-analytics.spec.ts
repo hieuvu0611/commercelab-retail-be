@@ -91,11 +91,11 @@ describe('ClickhouseAnalyticsService (SC12 OLAP)', () => {
     const dash = await svc.getOlapDashboard('30D');
     expect(dash.kpis.totalOrders).toBe(2);
     expect(chCalls.some((c) => c.includes("'IN_FULFILLMENT'"))).toBe(true);
-    expect(chCalls.filter((c) => c.includes('INTERVAL 30 DAY'))).toHaveLength(3);
+    expect(chCalls.filter((c) => c.includes('INTERVAL 29 DAY'))).toHaveLength(3);
     await svc.getOlapDashboard('7D');
-    expect(chCalls.filter((c) => c.includes('INTERVAL 7 DAY'))).toHaveLength(3);
+    expect(chCalls.filter((c) => c.includes('INTERVAL 6 DAY'))).toHaveLength(3);
     expect((await svc.getOlapDashboard('90D')).metadata.period).toBe('90D');
-    expect(chCalls.filter((c) => c.includes('INTERVAL 90 DAY'))).toHaveLength(3);
+    expect(chCalls.filter((c) => c.includes('INTERVAL 89 DAY'))).toHaveLength(3);
     expect(dash.kpis.grossGmvVnd).toBe(1110000);
     expect(dash.byWarehouse[0].warehouseId).toBe('WH-HCM-01');
     expect(dash.metadata.source).toBe('ClickHouse OLAP');
@@ -130,5 +130,24 @@ describe('ClickhouseAnalyticsService (SC12 OLAP)', () => {
     const svc = new ClickhouseAnalyticsService();
     const res = await svc.syncFromSources('Bearer test-token');
     expect(res.ordersSynced).toBe(2);
+  });
+
+  it.each([
+    ['TODAY', "toStartOfDay(now('Asia/Ho_Chi_Minh'))"],
+    ['7D', "toStartOfDay(now('Asia/Ho_Chi_Minh')) - INTERVAL 6 DAY"],
+    ['30D', "toStartOfDay(now('Asia/Ho_Chi_Minh')) - INTERVAL 29 DAY"],
+    ['90D', "toStartOfDay(now('Asia/Ho_Chi_Minh')) - INTERVAL 89 DAY"],
+  ])('starts the %s window at Vietnam business-day midnight', async (period, start) => {
+    const queries: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      queries.push(new URL(String(input)).searchParams.get('query') ?? '');
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    await new ClickhouseAnalyticsService().getOlapDashboard(period);
+
+    const windowed = queries.filter((query) => query.includes('WHERE created_at'));
+    expect(windowed).toHaveLength(3);
+    for (const query of windowed) expect(query).toContain(`WHERE created_at >= ${start}\n`);
   });
 });

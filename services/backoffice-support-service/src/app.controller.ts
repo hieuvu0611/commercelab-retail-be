@@ -43,7 +43,6 @@ const BACKOFFICE_STAFF_ROLES = new Set([
   'WAREHOUSE_MGR',
   'DELIVERY_COORD',
   'FINANCE',
-  'FINANCE_STAFF',
   'FINANCE_MGR',
   'PROCUREMENT',
   'PROCUREMENT_STAFF',
@@ -271,7 +270,7 @@ export class AppController {
 
   @Post('/api/v1/backoffice/returns/:rmaId/refund')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('SUPPORT_LEAD', 'FINANCE', 'FINANCE_STAFF', 'FINANCE_MGR', 'OPS_MGR', 'ADMIN')
+  @Roles('SUPPORT_LEAD', 'FINANCE', 'FINANCE_MGR', 'OPS_MGR', 'ADMIN')
   async disburseReturnRefund(@Req() req: any, @Param('rmaId') rmaId: string) {
     await this.returnsService.ensureHydrated();
     const actor = req.user?.userId || 'finance-officer';
@@ -429,7 +428,7 @@ export class AppController {
 
   @Post('/api/v1/backoffice/exception-cases')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_STAFF', 'FINANCE_MGR', 'OPS_MGR', 'ADMIN')
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_MGR', 'OPS_MGR', 'ADMIN')
   async createExceptionCase(
     @Req() req: any,
     @Body() body: {
@@ -441,7 +440,10 @@ export class AppController {
     } & CaseFollowUp,
   ) {
     if (!req.user?.isInternal && !body.unknowns?.trim()) {
-      throw new BadRequestException('unknowns is required when staff open a case');
+      throw new BadRequestException({
+        code: 'CASE_UNKNOWNS_REQUIRED',
+        message: 'unknowns is required when staff open a case',
+      });
     }
     const actor = req.user?.userId || 'system-staff';
     const item = await this.exceptionCases.createCase({
@@ -454,7 +456,7 @@ export class AppController {
 
   @Get('/api/v1/backoffice/exception-cases')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_STAFF', 'FINANCE_MGR', 'OPS_MGR', 'ACCESS_ADMIN', 'ADMIN')
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_MGR', 'OPS_MGR', 'ACCESS_ADMIN', 'ADMIN')
   async listExceptionCases(
     @Query('status') status?: string,
     @Query('category') category?: string,
@@ -477,7 +479,7 @@ export class AppController {
 
   @Get('/api/v1/backoffice/exception-cases/:caseId')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_STAFF', 'FINANCE_MGR', 'OPS_MGR', 'ACCESS_ADMIN', 'ADMIN')
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_MGR', 'OPS_MGR', 'ACCESS_ADMIN', 'ADMIN')
   async getExceptionCaseDetail(@Param('caseId') caseId: string) {
     const item = await this.exceptionCases.getCase(caseId);
     return new ApiResult(item, 'Exception case retrieved successfully');
@@ -500,7 +502,7 @@ export class AppController {
 
   @Post('/api/v1/backoffice/exception-cases/:caseId/timeline')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_STAFF', 'FINANCE_MGR', 'OPS_MGR', 'ADMIN')
+  @Roles('CSKH', 'SUPPORT_AGENT', 'SUPPORT_STAFF', 'SUPPORT_LEAD', 'WAREHOUSE_STAFF', 'WAREHOUSE_MGR', 'DELIVERY_COORD', 'FINANCE', 'FINANCE_MGR', 'OPS_MGR', 'ADMIN')
   async appendCaseTimeline(
     @Req() req: any,
     @Param('caseId') caseId: string,
