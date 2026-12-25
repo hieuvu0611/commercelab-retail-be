@@ -9,3 +9,4 @@ resources:
   - deployments.yaml
   - services.yaml
   - hpa.yaml
+  - pdb.yaml

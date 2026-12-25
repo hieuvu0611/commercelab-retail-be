@@ -13,7 +13,8 @@ import uuid
 from typing import Any, Callable
 
 from reliability_core import Run, Traffic, check, drive, http_call, in_parallel, place_order, server_errors, wait_until
-from reliability_profile import ENVIRONMENTS, refusal
+from reliability_profile import ENVIRONMENTS, port, refusal, service, setting
+from reliability_resilience import ORDER_DATABASE_ROLE, POISON_GROUP, rpk, sql
 
 SKU = os.environ.get("RELIABILITY_SKU") or "SKU-BOTTLE-BLUE-500ML"
 CONSUMED_STATES = ("RESERVED", "CONSUMED")
@@ -25,12 +26,8 @@ def compose(run: Run, *arguments: str, env: dict[str, str] | None = None) -> str
     return subprocess.run(command, check=True, capture_output=True, text=True, env={**os.environ, **(env or {})}).stdout
 
 
-def sql(run: Run, statement: str) -> str:
-    return compose(run, "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "commerce_lab", "-v", "ON_ERROR_STOP=1", "-Atc", statement).strip()
-
-
 def redis(run: Run, *arguments: str) -> str:
-    return compose(run, "exec", "-T", "redis", "redis-cli", *arguments).strip()
+    return compose(run, "exec", "-T", service("redis"), "redis-cli", *arguments).strip()
 
 
 def api(run: Run, path: str) -> str:
@@ -110,9 +107,16 @@ def write_path(run: Run):
     ]
 
 
+MONGO_SHELL = ('mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" '
+               '--authenticationDatabase admin "$1" --eval "$2"')
+
+
+def mongo_database() -> str:
+    return setting("MONGO_DATABASE", "commerce_lab_doc")
+
+
 def mongo(run: Run, script: str) -> str:
-    return compose(run, "exec", "-T", "mongodb", "mongosh", "--quiet", "-u", "mongo_admin", "-p", "mongo_password",
-                   "--authenticationDatabase", "admin", "commerce_lab_doc", "--eval", script).strip()
+    return compose(run, "exec", "-T", service("mongodb"), "sh", "-c", MONGO_SHELL, "sh", mongo_database(), script).strip()
 
 
 def cache_stampede(run: Run):
@@ -126,7 +130,7 @@ def cache_stampede(run: Run):
             redis(run, "DEL", *cached)
             with concurrent.futures.ThreadPoolExecutor(max_workers=concurrent_reads) as pool:
                 results += list(pool.map(lambda _: http_call("GET", url), range(concurrent_reads)))
-        queries = int(mongo(run, "db.system.profile.countDocuments({ns: 'commerce_lab_doc.catalog_categories', op: 'query'})"))
+        queries = int(mongo(run, f"db.system.profile.countDocuments({{ns: '{mongo_database()}.catalog_categories', op: 'query'}})"))
     finally:
         mongo(run, "db.setProfilingLevel(0)")
     failures = sum(1 for status, _, _ in results if status != 200)
@@ -140,14 +144,14 @@ def cache_stampede(run: Run):
 
 def resources(run: Run) -> dict[str, int]:
     measured = {
-        "postgresConnections": int(sql(run, "SELECT count(*) FROM pg_stat_activity WHERE datname = 'commerce_lab'")),
+        "postgresConnections": int(sql(run, f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{setting('DATABASE', 'commerce_lab')}'")),
         "redisClients": int(redis(run, "INFO", "clients").split("connected_clients:")[1].split()[0]),
     }
-    for service in ("api-gateway", "catalog-pricing-service", "order-checkout-service", "inventory-warehouse-service", "payment-service", "iam-auth-service"):
-        measured[f"{service}.fds"] = int(compose(run, "exec", "-T", service, "sh", "-c", "ls /proc/1/fd | wc -l"))
-    for service, port in (("payment-service", 8084), ("iam-auth-service", 8087), ("fulfillment-shipping-service", 8085), ("ledger-reconciliation-service", 8086)):
-        text = compose(run, "exec", "-T", service, "wget", "-qO-", f"http://localhost:{port}/metrics")
-        measured[f"{service}.goroutines"] = int(next(line for line in text.splitlines() if line.startswith("commercelab_goroutines{")).split()[-1])
+    for name in map(service, ("gateway", "catalog", "order", "inventory", "payment", "iam")):
+        measured[f"{name}.fds"] = int(compose(run, "exec", "-T", name, "sh", "-c", "ls /proc/1/fd | wc -l"))
+    for role in ("payment", "iam", "fulfillment", "ledger"):
+        text = compose(run, "exec", "-T", service(role), "wget", "-qO-", f"http://localhost:{port(role)}/metrics")
+        measured[f"{service(role)}.goroutines"] = int(next(line for line in text.splitlines() if line.startswith("commercelab_goroutines{")).split()[-1])
     return measured
 
 
@@ -179,16 +183,16 @@ def redis_full(run: Run):
     for buyer in buyers:
         expect(call(run, "PUT", f"/carts/me/items/{SKU}", buyer, {"quantity": 1}), 200)
     time.sleep(2)
-    container = compose(run, "ps", "-q", "redis").strip()
+    container = compose(run, "ps", "-q", service("redis")).strip()
 
     def restarts() -> int:
         return int(subprocess.run(["docker", "inspect", "-f", "{{.RestartCount}}", container], check=True, capture_output=True, text=True).stdout)
 
     before = restarts()
-    fill = subprocess.run([*shlex.split(run.options.compose), "exec", "-T", "redis", "redis-benchmark", "-q", "-t", "set", "-d", "100000", "-n", "4000", "-r", "1000000"], capture_output=True, text=True)
+    fill = subprocess.run([*shlex.split(run.options.compose), "exec", "-T", service("redis"), "redis-benchmark", "-q", "-t", "set", "-d", "100000", "-n", "4000", "-r", "1000000"], capture_output=True, text=True)
     refused = "OOM command not allowed" in fill.stdout + fill.stderr
     time.sleep(10)
-    wait_until(lambda: subprocess.run([*shlex.split(run.options.compose), "exec", "-T", "redis", "redis-cli", "ping"], capture_output=True).returncode == 0)
+    wait_until(lambda: subprocess.run([*shlex.split(run.options.compose), "exec", "-T", service("redis"), "redis-cli", "ping"], capture_output=True).returncode == 0)
     crashed = restarts() - before
     info = dict(line.split(":", 1) for line in (redis(run, "INFO", "stats") + "\n" + redis(run, "INFO", "memory")).splitlines() if ":" in line)
     evicted, used, limit = int(info["evicted_keys"]), int(info["used_memory"]), int(info["maxmemory"])
@@ -208,7 +212,8 @@ def redis_full(run: Run):
 
 def pool_exhaustion(run: Run):
     buyer = register(run)
-    holder = subprocess.Popen([*shlex.split(run.options.compose), "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "commerce_lab", "-c",
+    holder = subprocess.Popen([*shlex.split(run.options.compose), "exec", "-T", service("postgres"), "psql",
+                               "-U", setting("DATABASE_SUPERUSER", "postgres"), "-d", setting("DATABASE", "commerce_lab"), "-c",
                                "BEGIN; LOCK TABLE orders.orders IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(30); COMMIT;"],
                               stdout=subprocess.DEVNULL)
     try:
@@ -216,7 +221,8 @@ def pool_exhaustion(run: Run):
         with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
             pending = [pool.submit(call, run, "GET", "/orders", buyer) for _ in range(20)]
             time.sleep(2)
-            waiting = int(sql(run, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND usename = 'order_svc_user'"))
+            waiting = int(sql(run, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                          f"AND usename = '{setting('ORDER_DATABASE_ROLE', ORDER_DATABASE_ROLE)}'"))
             results = [future.result() for future in pending]
     finally:
         holder.wait()
@@ -232,29 +238,26 @@ def pool_exhaustion(run: Run):
 
 def consumer_lag(run: Run):
     stock_up(run)
-    service, group = "ledger-reconciliation-service", "ledger-reconciliation-service-pos"
+    ledger, group = service("ledger"), setting("POISON_GROUP", POISON_GROUP)
     buyers = [quoted(run, register(run)) for _ in range(60)]
-
-    def rpk(*arguments: str) -> str:
-        return compose(run, "exec", "-T", "redpanda", "rpk", *arguments, "--brokers", "redpanda:9092")
 
     def lag() -> dict[str, int]:
         found = {}
-        for line in rpk("group", "list").splitlines()[1:]:
+        for line in rpk(run, "group", "list").splitlines()[1:]:
             name = line.split()[-1] if line.split() else ""
-            if name.startswith("ledger"):
-                rows = rpk("group", "describe", name).splitlines()
+            if name.startswith(setting("LEDGER_GROUP_PREFIX", "ledger")):
+                rows = rpk(run, "group", "describe", name).splitlines()
                 found[name] = next((int(row.split()[1]) for row in rows if row.startswith("TOTAL-LAG")), 0)
         return found
 
-    compose(run, "stop", service)
+    compose(run, "stop", ledger)
     try:
         results = in_parallel(8, lambda i: order(run, buyers[i], f"lag-{run.run_id}-{i}"))
         results += [order(run, buyers[i], f"lag-{run.run_id}-{i}") for i in range(8, len(buyers))]
         time.sleep(5)
         peak = lag()
     finally:
-        compose(run, "start", service)
+        compose(run, "start", ledger)
     started = time.perf_counter()
     drained = wait_until(lambda: sum(lag().values()) == 0, 300)
     return {"ordersPlaced": sum(1 for code, _ in results if code == 201), "peakLag": peak, "drainGroup": group}, [
@@ -329,7 +332,7 @@ WHEN (OLD.status = 'PENDING' AND NEW.status = 'RESERVED') EXECUTE FUNCTION order
 
 
 def order_crash(run: Run):
-    service = "order-checkout-service"
+    order_service = service("order")
     stock_up(run)
     buyers = [quoted(run, register(run)) for _ in range(30)]
     keys = [f"cut-{run.run_id}-{index}" for index in range(len(buyers))]
@@ -340,13 +343,13 @@ def order_crash(run: Run):
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(buyers)) as pool:
             pending = [pool.submit(order, run, buyers[i], keys[i]) for i in range(len(buyers))]
             time.sleep(4)
-            compose(run, "kill", service)
-            sql(run, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'order_svc_user'")
+            compose(run, "kill", order_service)
+            sql(run, f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{setting('ORDER_DATABASE_ROLE', ORDER_DATABASE_ROLE)}'")
             first = [future.result() for future in pending]
         stranded = int(sql(run, stranded_query))
     finally:
         sql(run, "DROP TRIGGER p28_hold ON orders.orders; DROP FUNCTION orders.p28_hold()")
-        compose(run, "start", service)
+        compose(run, "start", order_service)
     wait_until(lambda: call(run, "GET", "/orders", buyers[0])[0] == 200)
     replayed = order(run, buyers[0], keys[0])
     failed = sum(1 for code, _ in first if code not in (200, 201))
@@ -358,8 +361,8 @@ def order_crash(run: Run):
 
 def network_flap(run: Run):
     checks, metrics = [], {}
-    for service in ("inventory-warehouse-service", "payment-service"):
-        container = compose(run, "ps", "-q", service).strip()
+    for name in (service("inventory"), service("payment")):
+        container = compose(run, "ps", "-q", name).strip()
         network = f"{run.options.project}_default"
 
         def cut() -> None:
@@ -367,16 +370,16 @@ def network_flap(run: Run):
             time.sleep(8)
 
         def heal() -> None:
-            subprocess.run(["docker", "network", "connect", "--alias", service, network, container], check=True)
+            subprocess.run(["docker", "network", "connect", "--alias", name, network, container], check=True)
 
         buyers, keys, failed = interrupted_checkout(run, cut, heal)
         time.sleep(10)
-        metrics[f"{service}.failedDuringCut"] = failed
+        metrics[f"{name}.failedDuringCut"] = failed
         found = reconcile(run, buyers, keys)
         attempts = int(sql(run, "SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM payments.payment_attempts GROUP BY order_id) t"))
         found.append(check("onePaymentAttemptPerOrder", "<= 1", attempts, attempts <= 1))
         found.insert(0, check("faultReached", "> 0 requests failed", failed, failed > 0))
-        checks += [{**item, "name": f"{service}:{item['name']}"} for item in found]
+        checks += [{**item, "name": f"{name}:{item['name']}"} for item in found]
     return metrics, checks
 
 
@@ -443,16 +446,16 @@ def trace_failure(run: Run):
     stock_up(run)
     buyer = quoted(run, register(run))
     request_id = f"p28-{uuid.uuid4().hex}"
-    compose(run, "stop", "inventory-warehouse-service")
+    compose(run, "stop", service("inventory"))
     try:
         status, body, _ = call(run, "POST", "/orders", buyer, {"quoteId": buyer["quote"], "paymentMethod": "PREPAID"},
                                {"Idempotency-Key": uuid.uuid4().hex, "X-Correlation-ID": request_id})
     finally:
-        compose(run, "start", "inventory-warehouse-service")
+        compose(run, "start", service("inventory"))
     time.sleep(2)
     lines = [line for line in compose(run, "logs", "--no-color", "--since", "2m").splitlines() if request_id in line]
     services = sorted({line.split("|")[0].strip() for line in lines})
-    cause = [line for line in compose(run, "logs", "--no-color", "--since", "2m", "order-checkout-service").splitlines() if "inventory" in line.lower() and "http method" not in line]
+    cause = [line for line in compose(run, "logs", "--no-color", "--since", "2m", service("order")).splitlines() if "inventory" in line.lower() and "http method" not in line]
     named = [line for line in lines if "inventory" in line.lower()]
     return {"status": status, "code": body.get("code"), "servicesWithRequestId": services, "causeLines": cause[-3:]}, [
         check("requestFailed", ">= 400", status, status >= 400),

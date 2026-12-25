@@ -10,6 +10,8 @@ CLUSTER_NAME="commercelab-k8s-lab"
 KIND_CONFIG="/tmp/${CLUSTER_NAME}-kind.yaml"
 SECRETS_FILE="/tmp/${CLUSTER_NAME}-secrets.yaml"
 PROM_IMAGE="prom/prometheus:v2.55.0"
+METRICS_SERVER_MANIFEST="https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.7.2/components.yaml"
+SPARE_WORKER="${CLUSTER_NAME}-worker2"
 
 GO_SERVICES=(
   api-gateway
@@ -99,6 +101,8 @@ nodes:
       - containerPort: 30017
         hostPort: 37017
         listenAddress: "127.0.0.1"
+  - role: worker
+  - role: worker
 EOF
   echo "[k8s-lab] Creating kind cluster ${CLUSTER_NAME}..."
   kind create cluster --name "${CLUSTER_NAME}" --config "${KIND_CONFIG}" --wait 120s
@@ -113,11 +117,13 @@ deploy_infra_and_migrate() {
   kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-infra create configmap commercelab-mongo-init \
     --from-file=01-init-indexes.js="${BE_DIR}/scripts/init-mongo-indexes.js" \
     --dry-run=client -o yaml | kubectl --context "kind-${CLUSTER_NAME}" apply -f -
+  kubectl --context "kind-${CLUSTER_NAME}" cordon "${SPARE_WORKER}"
   kubectl --context "kind-${CLUSTER_NAME}" apply -f "${BE_DIR}/k8s-local-kind/infra.yaml"
 
   for dep in postgres mongodb redis redpanda; do
     kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-infra rollout status "deployment/${dep}" --timeout=180s
   done
+  kubectl --context "kind-${CLUSTER_NAME}" uncordon "${SPARE_WORKER}"
 
   create_app_secrets
   run_migration_job
@@ -189,6 +195,14 @@ deploy_services_and_monitoring() {
   kubectl --context "kind-${CLUSTER_NAME}" -n monitoring rollout status deployment/prometheus --timeout=120s
 }
 
+install_metrics_server() {
+  echo "[k8s-lab] Installing metrics-server for the autoscalers..."
+  kubectl --context "kind-${CLUSTER_NAME}" apply -f "${METRICS_SERVER_MANIFEST}"
+  kubectl --context "kind-${CLUSTER_NAME}" -n kube-system patch deployment metrics-server --type json \
+    -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+  kubectl --context "kind-${CLUSTER_NAME}" -n kube-system rollout status deployment/metrics-server --timeout=180s
+}
+
 verify_lab() {
   echo "[k8s-lab] Verifying pods, services, Prometheus targets, SLO metrics, and traceparent..."
   kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-retail get pods,svc,networkpolicy,resourcequota,hpa
@@ -258,6 +272,7 @@ case "${CMD}" in
     build_and_load_images
     deploy_infra_and_migrate
     deploy_services_and_monitoring
+    install_metrics_server
     CLEANUP_ARMED="false"
     ;;
   verify)

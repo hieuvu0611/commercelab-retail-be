@@ -118,6 +118,22 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: allow-backoffice-ingress
+  namespace: commercelab-retail
+spec:
+  podSelector:
+    matchLabels:
+      app: backoffice-support-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8088
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: allow-gateway-to-internal-services
   namespace: commercelab-retail
 spec:

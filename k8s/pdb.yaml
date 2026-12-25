@@ -1,0 +1,32 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api-gateway-pdb
+  namespace: commercelab-retail
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: api-gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: catalog-pricing-service-pdb
+  namespace: commercelab-retail
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: catalog-pricing-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order-checkout-service-pdb
+  namespace: commercelab-retail
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: order-checkout-service
