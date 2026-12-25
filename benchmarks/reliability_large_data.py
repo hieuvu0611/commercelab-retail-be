@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import time
 
 from reliability_core import check, http_call
+from reliability_profile import ENVIRONMENTS, refusal
 
 PRODUCTS = 10_000
 ORDERS = 1_000_000
@@ -70,7 +72,12 @@ def main() -> int:
     parser.add_argument("--jwt-secret", required=True)
     parser.add_argument("--measure-only", action="store_true", help="Time the endpoints on data seeded earlier")
     parser.add_argument("--docker-volume-path", required=True, help="Where Docker keeps its data, to stop before the disk fills")
+    parser.add_argument("--environment", choices=ENVIRONMENTS, default=os.environ.get("RELIABILITY_ENVIRONMENT") or "local")
     options = parser.parse_args()
+    reason = refusal(options.environment, options.url, "large-data")
+    if reason:
+        print(json.dumps({"scenario": "large-data", "status": "SKIPPED", "note": reason}))
+        return 1
     compose = shlex.split(options.compose)
 
     def run(*arguments: str, stdin: str = "") -> str:

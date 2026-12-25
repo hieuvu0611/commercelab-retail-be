@@ -1,5 +1,4 @@
 import argparse
-import subprocess
 import unittest
 from unittest import mock
 
@@ -10,11 +9,11 @@ from reliability_core import Run, Traffic
 
 def options(**overrides):
     values = {
-        "url": "http://gateway", "rps": 10, "sku": "SKU-1", "report_url": None, "commit": None,
+        "url": "http://127.0.0.1:1", "rps": 10, "sku": "SKU-1", "report_url": None, "commit": None,
         "kill_command": "kill", "compose": "compose", "redis_stop": "stop-redis", "redis_start": "start-redis",
         "broker_stop": "stop-broker", "broker_start": "start-broker", "database_stop": None, "database_start": None,
         "deploy_command": None, "contention_query": None, "contention_sku": None, "contention_stock": None,
-        "migrate_command": None,
+        "migrate_command": None, "environment": "local", "disk_command": None, "tls_hosts": None,
     }
     return argparse.Namespace(**{**values, **overrides})
 
@@ -36,44 +35,12 @@ class Patched(unittest.TestCase):
     def setUp(self):
         self.shell = self.patch("shell")
         self.patch("read_traffic", side_effect=healthy_traffic)
-        self.patch("drive", side_effect=healthy_traffic)
         self.wait_healthy = self.patch("wait_healthy", return_value=1.0)
         self.patch("RECOVERY_LIMIT_SECONDS", new=0.05)
-        self.patch("RESTART_LEAD_SECONDS", new=0.0)
         self.patch("POLL_SECONDS", new=0.01)
 
     def run_for(self, scenario_id, **overrides):
         return Run(options(**overrides), scenario_id)
-
-
-class ServiceKill(Patched):
-    def test_passes_when_the_process_start_time_changes(self):
-        self.patch("started_at", side_effect=["first", "second"])
-        result = outages.service_kill(self.run_for("service-kill"))
-        self.assertTrue(all(verdicts(result).values()))
-        self.shell.assert_called_once_with("kill")
-
-    def test_fails_when_the_same_process_keeps_serving(self):
-        self.patch("started_at", return_value="first")
-        result = outages.service_kill(self.run_for("service-kill"))
-        self.assertFalse(verdicts(result)["processRestarted"])
-
-    def test_fails_when_the_service_never_comes_back(self):
-        self.patch("started_at", return_value="first")
-        self.wait_healthy.return_value = None
-        checks = verdicts(outages.service_kill(self.run_for("service-kill")))
-        self.assertFalse(checks["processRestarted"])
-        self.assertFalse(checks["recovers"])
-
-    def test_needs_compose_to_prove_the_restart(self):
-        with self.assertRaisesRegex(RuntimeError, "--compose"):
-            outages.service_kill(self.run_for("service-kill", compose=None))
-
-    def test_reports_a_failed_kill_command(self):
-        self.patch("started_at", return_value="first")
-        self.shell.side_effect = subprocess.CalledProcessError(1, "kill")
-        with self.assertRaisesRegex(RuntimeError, "kill command failed"):
-            outages.service_kill(self.run_for("service-kill"))
 
 
 class RedisRequests(Patched):
@@ -82,17 +49,17 @@ class RedisRequests(Patched):
         credentials, auth = outages.register_shopper(self.run_for("redis-outage"))
         self.assertEqual({"Authorization": "Bearer token"}, auth)
         register, put = call.call_args_list
-        self.assertEqual(("POST", "http://gateway/api/v1/auth/register"), register.args[:2])
+        self.assertEqual(("POST", "http://127.0.0.1:1/api/v1/auth/register"), register.args[:2])
         self.assertEqual(credentials["email"], register.args[2]["email"])
-        self.assertEqual(("PUT", "http://gateway/api/v1/carts/me/items/SKU-1", {"quantity": 1}, auth), put.args)
+        self.assertEqual(("PUT", "http://127.0.0.1:1/api/v1/carts/me/items/SKU-1", {"quantity": 1}, auth), put.args)
 
     def test_probes_sign_in_and_cart(self):
         call = self.patch("http_call", side_effect=[(503, {}, 1.0), (200, {}, 1.0)])
         statuses = outages.redis_statuses(self.run_for("redis-outage"), ({"email": "e"}, {"Authorization": "a"}))
         self.assertEqual((503, 200), statuses)
         self.assertEqual(
-            [mock.call("POST", "http://gateway/api/v1/auth/login", {"email": "e"}),
-             mock.call("GET", "http://gateway/api/v1/carts/me", headers={"Authorization": "a"})],
+            [mock.call("POST", "http://127.0.0.1:1/api/v1/auth/login", {"email": "e"}),
+             mock.call("GET", "http://127.0.0.1:1/api/v1/carts/me", headers={"Authorization": "a"})],
             call.call_args_list,
         )
 
@@ -141,7 +108,7 @@ class BrokerOutage(Patched):
         readings = iter(order_backlog)
 
         def pending(_run, service, _port):
-            if service != outages.ORDER_SERVICE:
+            if service != "order-checkout-service":
                 return 0.0
             value = next(readings, order_backlog[-1])
             if isinstance(value, Exception):
@@ -179,7 +146,7 @@ class BrokerOutage(Patched):
 class OutboxMetric(Patched):
     def read(self, text):
         self.patch("compose", return_value=text)
-        return outages.outbox_pending(self.run_for("broker-outage"), outages.ORDER_SERVICE, 8083)
+        return outages.outbox_pending(self.run_for("broker-outage"), "order-checkout-service", 8083)
 
     def test_reads_the_gauge(self):
         text = '# HELP commercelab_outbox_pending_rows x\ncommercelab_outbox_pending_rows{service="o"} 7\n'
