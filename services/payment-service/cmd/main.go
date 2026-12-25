@@ -30,6 +30,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/codsync"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/orderclient"
+	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/possync"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/refund"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/migrations"
 )
@@ -224,6 +225,17 @@ func main() {
 		go (&refund.Worker{Store: store, Provider: refund.NewSimulator()}).Run(ctx, refundEvery)
 	}
 	orders := orderclient.New(config.EnvOrDefault("ORDER_SERVICE_URL", "http://localhost:8083"), svcclient.New(svcclient.Config{MaxRetries: 2}))
+	posHandler := &possync.Handler{Store: store}
+	go func() {
+		err := eventconsumer.Run(ctx, eventconsumer.Config{
+			Brokers: config.EnvOrDefault("REDPANDA_BROKERS", "localhost:19092"),
+			Group:   "payment-service-pos",
+			Topic:   outbox.TopicFor("Order"),
+		}, posHandler.Handle)
+		if err != nil {
+			log.Printf("[payment-service] counter sale consumer stopped: %v", err)
+		}
+	}()
 	codHandler := &codsync.Handler{Store: store, Orders: orders}
 	go func() {
 		err := eventconsumer.Run(ctx, eventconsumer.Config{

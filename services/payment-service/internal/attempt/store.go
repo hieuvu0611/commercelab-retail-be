@@ -39,6 +39,7 @@ type Store interface {
 	// and amount returns the stored attempt and replayed=true; the same key with other content is
 	// ErrIdempotencyConflict; another attempt for the order is ErrActivePayment or ErrAttemptExists.
 	Create(ctx context.Context, a Attempt) (stored Attempt, replayed bool, err error)
+	RecordCounterSale(ctx context.Context, sale CounterSale) (recorded bool, err error)
 	// Get returns the attempt or ErrNotFound.
 	Get(ctx context.Context, attemptID string) (Attempt, error)
 	// Apply applies a reported outcome in one atomic step. A non-empty eventID is remembered: delivering the same

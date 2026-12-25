@@ -18,7 +18,8 @@ const (
 	replenishmentOpenIndex  = "uq_replenishment_open"
 	replenishmentSelectBase = `
 		SELECT request_id, warehouse_id, sku_id, quantity, reason, status, requested_by,
-		       decided_by, decided_at, decision_note, COALESCE(po_id, ''), created_at, updated_at
+		       decided_by, decided_at, decision_note, COALESCE(po_id, ''), created_at, updated_at,
+		       cancelled_by, cancelled_at, cancellation_reason, cancellation_code
 		FROM replenishment_requests`
 )
 
@@ -151,8 +152,7 @@ func (r *InventoryRepository) CreateReplenishmentRequest(ctx context.Context, re
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 	`, request.RequestID, request.WarehouseID, request.SkuID, request.Quantity, request.Reason, request.Status,
 		request.RequestedBy, request.CreatedAt, request.UpdatedAt)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode && pgErr.ConstraintName == replenishmentOpenIndex {
+	if isOpenReplenishmentConflict(err) {
 		return domain.ReplenishmentRequest{}, domain.ErrReplenishmentAlreadyOpen
 	}
 	if err != nil {
@@ -165,7 +165,8 @@ func scanReplenishment(row pgx.Row) (domain.ReplenishmentRequest, error) {
 	var request domain.ReplenishmentRequest
 	err := row.Scan(&request.RequestID, &request.WarehouseID, &request.SkuID, &request.Quantity, &request.Reason,
 		&request.Status, &request.RequestedBy, &request.DecidedBy, &request.DecidedAt, &request.DecisionNote,
-		&request.POID, &request.CreatedAt, &request.UpdatedAt)
+		&request.POID, &request.CreatedAt, &request.UpdatedAt,
+		&request.CancelledBy, &request.CancelledAt, &request.CancellationReason, &request.CancellationCode)
 	return request, err
 }
 
@@ -245,7 +246,8 @@ func (r *InventoryRepository) OrderReplenishmentRequest(ctx context.Context, req
 		}
 		po, err := r.preparePurchaseOrder(domain.PurchaseOrder{
 			SupplierID: order.SupplierID, WarehouseID: request.WarehouseID, CreatedBy: order.CreatedBy, Notes: order.Notes,
-			Lines: []domain.PurchaseOrderLine{{SkuID: request.SkuID, OrderedQty: request.Quantity, UnitCostVND: order.UnitCostVND}},
+			Lines:                  []domain.PurchaseOrderLine{{SkuID: request.SkuID, OrderedQty: request.Quantity, UnitCostVND: order.UnitCostVND}},
+			ReplenishmentRequestID: request.RequestID,
 		})
 		if err != nil {
 			return domain.ReplenishmentRequest{}, err
@@ -258,6 +260,91 @@ func (r *InventoryRepository) OrderReplenishmentRequest(ctx context.Context, req
 		request.Status, request.POID = domain.ReplenishmentOrdered, po.POID
 		return request, nil
 	})
+}
+
+func (r *InventoryRepository) CancelReplenishmentRequest(ctx context.Context, requestID, actorID, reason string, isApprover bool) (domain.ReplenishmentRequest, error) {
+	return r.changeReplenishment(ctx, requestID, func(_ pgx.Tx, request domain.ReplenishmentRequest) (domain.ReplenishmentRequest, error) {
+		if err := domain.CanCancelReplenishment(request, actorID, isApprover); err != nil {
+			return domain.ReplenishmentRequest{}, err
+		}
+		now := r.now().UTC()
+		request.Status = domain.ReplenishmentCancelled
+		request.CancelledBy, request.CancelledAt, request.CancellationReason = actorID, &now, reason
+		return request, nil
+	})
+}
+
+func updateReplenishment(ctx context.Context, tx pgx.Tx, next domain.ReplenishmentRequest) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE replenishment_requests
+		SET status = $1, decided_by = $2, decided_at = $3, decision_note = $4, po_id = NULLIF($5, ''), updated_at = $6,
+		    cancelled_by = $7, cancelled_at = $8, cancellation_reason = $9, cancellation_code = $10
+		WHERE request_id = $11
+	`, next.Status, next.DecidedBy, next.DecidedAt, next.DecisionNote, next.POID, next.UpdatedAt,
+		next.CancelledBy, next.CancelledAt, next.CancellationReason, next.CancellationCode, next.RequestID)
+	return err
+}
+
+func (r *InventoryRepository) superseded(request domain.ReplenishmentRequest, actorID string) domain.ReplenishmentRequest {
+	now := r.now().UTC()
+	request.Status, request.POID, request.UpdatedAt = domain.ReplenishmentCancelled, "", now
+	request.CancelledBy, request.CancelledAt, request.CancellationCode = actorID, &now, domain.CancellationSuperseded
+	return request
+}
+
+func (r *InventoryRepository) reopened(request domain.ReplenishmentRequest) domain.ReplenishmentRequest {
+	request.Status, request.POID, request.UpdatedAt = domain.ReplenishmentApproved, "", r.now().UTC()
+	return request
+}
+
+func (r *InventoryRepository) reopenReplenishmentInMemory(poID, actorID string) {
+	for id, request := range r.replenishments {
+		if request.POID != poID {
+			continue
+		}
+		if _, open := r.openReplenishmentInMemory(request.WarehouseID, request.SkuID); open {
+			r.replenishments[id] = r.superseded(request, actorID)
+			return
+		}
+		r.replenishments[id] = r.reopened(request)
+		return
+	}
+}
+
+func (r *InventoryRepository) reopenReplenishment(ctx context.Context, tx pgx.Tx, poID, actorID string) error {
+	request, err := scanReplenishment(tx.QueryRow(ctx, replenishmentSelectBase+" WHERE po_id = $1 FOR UPDATE", poID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return dependency.Wrap(err)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return dependency.Wrap(err)
+	}
+	err = updateReplenishment(ctx, savepoint, r.reopened(request))
+	if err == nil {
+		if err := savepoint.Commit(ctx); err != nil {
+			return dependency.Wrap(err)
+		}
+		return nil
+	}
+	if !isOpenReplenishmentConflict(err) {
+		return dependency.Wrap(err)
+	}
+	if err := savepoint.Rollback(ctx); err != nil {
+		return dependency.Wrap(err)
+	}
+	if err := updateReplenishment(ctx, tx, r.superseded(request, actorID)); err != nil {
+		return dependency.Wrap(err)
+	}
+	return nil
+}
+
+func isOpenReplenishmentConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode && pgErr.ConstraintName == replenishmentOpenIndex
 }
 
 type replenishmentChange func(pgx.Tx, domain.ReplenishmentRequest) (domain.ReplenishmentRequest, error)
@@ -296,11 +383,7 @@ func (r *InventoryRepository) changeReplenishment(ctx context.Context, requestID
 		return domain.ReplenishmentRequest{}, err
 	}
 	next.UpdatedAt = r.now().UTC()
-	if _, err := tx.Exec(ctx, `
-		UPDATE replenishment_requests
-		SET status = $1, decided_by = $2, decided_at = $3, decision_note = $4, po_id = NULLIF($5, ''), updated_at = $6
-		WHERE request_id = $7
-	`, next.Status, next.DecidedBy, next.DecidedAt, next.DecisionNote, next.POID, next.UpdatedAt, requestID); err != nil {
+	if err := updateReplenishment(ctx, tx, next); err != nil {
 		return domain.ReplenishmentRequest{}, dependency.Wrap(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

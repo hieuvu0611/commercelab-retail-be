@@ -83,6 +83,21 @@ func (s *MemoryStore) Create(_ context.Context, a Attempt) (Attempt, bool, error
 	return a, false, nil
 }
 
+func (s *MemoryStore) RecordCounterSale(_ context.Context, sale CounterSale) (bool, error) {
+	a, err := sale.attempt()
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byOrder[a.OrderID]; ok {
+		return false, nil
+	}
+	s.byID[a.AttemptID], s.byKey[a.IdempotencyKey], s.byOrder[a.OrderID] = a, a.AttemptID, a.AttemptID
+	s.summaries[a.OrderID] = &Summary{OrderID: a.OrderID, ExpectedVND: a.AmountVND, CapturedVND: a.CapturedAmountVND}
+	return true, nil
+}
+
 func (s *MemoryStore) Get(_ context.Context, attemptID string) (Attempt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

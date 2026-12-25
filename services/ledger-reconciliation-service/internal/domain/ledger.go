@@ -129,6 +129,14 @@ func NewPaymentCapturedEntry(entryID, orderID string, amountVND int64, actor str
 // NewRefundIssuedEntry builds a balanced double entry for a customer refund disbursement
 // Debit: 5210 (Sales Returns & Deductions), Credit: 1120 (Gateway Receivable)
 func NewRefundIssuedEntry(entryID, orderID, refundID string, amountVND int64, actor string) (JournalEntry, error) {
+	return newRefundEntry(entryID, orderID, refundID, "1120", amountVND, actor)
+}
+
+func NewCashRefundIssuedEntry(entryID, orderID, refundID string, amountVND int64, actor string) (JournalEntry, error) {
+	return newRefundEntry(entryID, orderID, refundID, "1111", amountVND, actor)
+}
+
+func newRefundEntry(entryID, orderID, refundID, creditAccount string, amountVND int64, actor string) (JournalEntry, error) {
 	if amountVND <= 0 {
 		return JournalEntry{}, fmt.Errorf("refund amount must be positive, got %d", amountVND)
 	}
@@ -148,7 +156,7 @@ func NewRefundIssuedEntry(entryID, orderID, refundID string, amountVND int64, ac
 				AmountVND:   amountVND,
 			},
 			{
-				AccountCode: "1120",
+				AccountCode: creditAccount,
 				Direction:   DirectionCredit,
 				AmountVND:   amountVND,
 			},

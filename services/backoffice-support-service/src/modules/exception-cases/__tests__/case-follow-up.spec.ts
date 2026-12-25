@@ -109,3 +109,48 @@ describe('case follow-up, unknowns and closure conditions (section 17)', () => {
     expect(update).toContain('timeline_json || $1::jsonb');
   });
 });
+
+describe('reassignment and default case texts', () => {
+  const intake = { referenceId: 'O-77', category: 'DELIVERY_FAILED' as const, summary: 'Parcel not delivered' };
+
+  it('moves an owned case to another owner and keeps it in progress', async () => {
+    const cases = new ExceptionCasesService();
+    const { caseId } = await cases.createCase(intake);
+    await cases.assignCase(caseId, 'an', 'lead');
+
+    const item = await cases.assignCase(caseId, 'binh', 'lead');
+
+    expect(item).toMatchObject({ ownerId: 'binh', status: 'ASSIGNED_IN_PROGRESS' });
+    expect(item.timeline.at(-1)?.action).toContain('binh');
+  });
+
+  it('marks standard closure conditions with a code and drops it once staff write their own', async () => {
+    const cases = new ExceptionCasesService();
+    const opened = await cases.createCase(intake);
+    expect(opened.closureConditionsCode).toBe('DELIVERY_FAILED');
+    expect(opened.unknownsCode).toBeUndefined();
+
+    const edited = await cases.appendTimeline(opened.caseId, {
+      actor: 'an',
+      action: 'Agreed with the customer',
+      closureConditions: 'Customer signs',
+    });
+    expect(edited.closureConditionsCode).toBeUndefined();
+  });
+
+  it('marks the unclassified ledger difference with a code', async () => {
+    const cases = new ExceptionCasesService();
+
+    const opened = await cases.createCase({ ...intake, unknowns: 'The cause of the difference has not been classified' });
+
+    expect(opened.unknownsCode).toBe('DIFFERENCE_UNCLASSIFIED');
+  });
+
+  it('names the due time error with a code', async () => {
+    const cases = new ExceptionCasesService();
+
+    await expect(cases.createCase({ ...intake, nextActionDueAt: '2001-01-01T00:00:00.000Z' })).rejects.toMatchObject({
+      response: { code: 'CASE_DUE_TIME_NOT_FUTURE' },
+    });
+  });
+});

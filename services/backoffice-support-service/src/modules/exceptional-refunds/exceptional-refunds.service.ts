@@ -133,7 +133,7 @@ export class ExceptionalRefundsService {
     const order = await this.orderClient.getOrder(orderId);
     if (!order) throw new NotFoundException(`Order ${orderId} was not found`);
     if (order.paymentMethod?.startsWith(COUNTER_SALE_PREFIX)) {
-      throw new ConflictException('A counter sale has no payment record, so it cannot be refunded here');
+      throw new ConflictException('A counter sale cannot be refunded here');
     }
     if (order.paymentMethod === EXCHANGE_PAYMENT_METHOD) {
       throw new ConflictException('A replacement order has nothing to refund');

@@ -166,9 +166,9 @@ func (r *InventoryRepository) storePurchaseOrderInMemory(po domain.PurchaseOrder
 
 func insertPurchaseOrder(ctx context.Context, tx pgx.Tx, po domain.PurchaseOrder) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO purchase_orders (po_id, supplier_id, warehouse_id, status, total_amount_vnd, created_by, notes, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, po.POID, po.SupplierID, po.WarehouseID, po.Status, po.TotalAmountVND, po.CreatedBy, po.Notes, po.CreatedAt, po.UpdatedAt)
+		INSERT INTO purchase_orders (po_id, supplier_id, warehouse_id, status, total_amount_vnd, created_by, notes, created_at, updated_at, replenishment_request_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''))
+	`, po.POID, po.SupplierID, po.WarehouseID, po.Status, po.TotalAmountVND, po.CreatedBy, po.Notes, po.CreatedAt, po.UpdatedAt, po.ReplenishmentRequestID)
 	if err != nil {
 		return dependency.Wrap(err)
 	}
@@ -210,7 +210,8 @@ func readPurchaseOrder(ctx context.Context, q procurementQueryer, poID string, l
 	var approvedBy *string
 	query := `
 		SELECT p.po_id, p.supplier_id, s.name, p.warehouse_id, p.status, p.total_amount_vnd,
-		       p.created_by, p.approved_by, p.approved_at, p.notes, p.created_at, p.updated_at
+		       p.created_by, p.approved_by, p.approved_at, p.notes, p.created_at, p.updated_at,
+		       COALESCE(p.replenishment_request_id, '')
 		FROM purchase_orders p
 		LEFT JOIN suppliers s ON p.supplier_id = s.supplier_id
 		WHERE p.po_id = $1
@@ -220,7 +221,7 @@ func readPurchaseOrder(ctx context.Context, q procurementQueryer, poID string, l
 	}
 	err := q.QueryRow(ctx, query, poID).Scan(
 		&po.POID, &po.SupplierID, &po.SupplierName, &po.WarehouseID, &po.Status, &po.TotalAmountVND,
-		&po.CreatedBy, &approvedBy, &po.ApprovedAt, &po.Notes, &po.CreatedAt, &po.UpdatedAt,
+		&po.CreatedBy, &approvedBy, &po.ApprovedAt, &po.Notes, &po.CreatedAt, &po.UpdatedAt, &po.ReplenishmentRequestID,
 	)
 	if err == pgx.ErrNoRows {
 		return domain.PurchaseOrder{}, false, nil
@@ -276,7 +277,8 @@ func (r *InventoryRepository) ListPurchaseOrders(ctx context.Context, warehouses
 		SELECT p.po_id, p.supplier_id, COALESCE(s.name, ''), p.warehouse_id, p.status, p.total_amount_vnd,
 		       p.created_by, COALESCE(p.approved_by, ''), p.approved_at, p.notes, p.created_at, p.updated_at,
 		       (SELECT jsonb_agg(jsonb_build_object('id', l.id, 'poId', l.po_id, 'skuId', l.sku_id, 'orderedQty', l.ordered_qty, 'unitCostVnd', l.unit_cost_vnd, 'receivedQty', l.received_qty, 'damagedQty', l.damaged_qty, 'shortQty', l.short_qty) ORDER BY l.id)
-		        FROM purchase_order_lines l WHERE l.po_id = p.po_id)
+		        FROM purchase_order_lines l WHERE l.po_id = p.po_id),
+		       COALESCE(p.replenishment_request_id, '')
 		FROM purchase_orders p
 		LEFT JOIN suppliers s ON p.supplier_id = s.supplier_id
 		WHERE 1=1
@@ -306,7 +308,7 @@ func (r *InventoryRepository) ListPurchaseOrders(ctx context.Context, warehouses
 		var po domain.PurchaseOrder
 		if err := rows.Scan(
 			&po.POID, &po.SupplierID, &po.SupplierName, &po.WarehouseID, &po.Status, &po.TotalAmountVND,
-			&po.CreatedBy, &po.ApprovedBy, &po.ApprovedAt, &po.Notes, &po.CreatedAt, &po.UpdatedAt, &po.Lines,
+			&po.CreatedBy, &po.ApprovedBy, &po.ApprovedAt, &po.Notes, &po.CreatedAt, &po.UpdatedAt, &po.Lines, &po.ReplenishmentRequestID,
 		); err != nil {
 			return nil, dependency.Wrap(err)
 		}
@@ -391,10 +393,17 @@ func (r *InventoryRepository) RejectPurchaseOrder(ctx context.Context, poID stri
 			return domain.PurchaseOrder{}, domain.ErrInvalidPOState
 		}
 		r.purchaseOrders[poID] = &po
+		r.reopenReplenishmentInMemory(poID, rejecterID)
 		return po, nil
 	}
 
-	tag, err := r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.PurchaseOrder{}, dependency.Wrap(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
 		UPDATE purchase_orders
 		SET status = $1, notes = $2, updated_at = $3
 		WHERE po_id = $4 AND status = $5
@@ -404,6 +413,12 @@ func (r *InventoryRepository) RejectPurchaseOrder(ctx context.Context, poID stri
 	}
 	if tag.RowsAffected() != 1 {
 		return domain.PurchaseOrder{}, domain.ErrInvalidPOState
+	}
+	if err := r.reopenReplenishment(ctx, tx, poID, rejecterID); err != nil {
+		return domain.PurchaseOrder{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.PurchaseOrder{}, dependency.Wrap(err)
 	}
 
 	return po, nil

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/services/notification-service/internal/approvalfeed"
@@ -74,13 +75,13 @@ func (a *Alerter) pollCases(ctx context.Context) error {
 		return err
 	}
 	for _, c := range open {
-		if err := a.tell(ctx, holders, c.CaseID, "case-new", "New case", "Case "+c.CaseID+" needs an owner."); err != nil {
+		if err := a.tell(ctx, holders, c.CaseID, "case-new", "CASE_NEEDS_OWNER", "New case", "Case "+c.CaseID+" needs an owner."); err != nil {
 			return err
 		}
 		if !c.IsSLAOverdue {
 			continue
 		}
-		if err := a.tell(ctx, holders, c.CaseID, "case-sla", "Case still unassigned", "Case "+c.CaseID+" has had no owner for 30 minutes."); err != nil {
+		if err := a.tell(ctx, holders, c.CaseID, "case-sla", "CASE_SLA_OVERDUE", "Case still unassigned", "Case "+c.CaseID+" has had no owner for 30 minutes."); err != nil {
 			return err
 		}
 	}
@@ -123,8 +124,12 @@ func (a *Alerter) tellApproval(ctx context.Context, request approvalfeed.Request
 	if err != nil {
 		return err
 	}
+	metadata := map[string]any{"requestId": request.ID, "code": "APPROVAL_" + strings.ToUpper(request.Status), "subject": request.Type}
+	if request.AmountVND > 0 {
+		metadata["amountVnd"] = request.AmountVND
+	}
 	for _, recipient := range recipients {
-		if err := a.dispatch(ctx, recipient, "approval-"+request.Status, request.ID, categoryApproval, title, body, "requestId"); err != nil {
+		if err := a.dispatch(ctx, recipient, "approval-"+request.Status, request.ID, categoryApproval, title, body, metadata); err != nil {
 			return err
 		}
 	}
@@ -144,20 +149,20 @@ func (a *Alerter) holders(ctx context.Context, roles []string) ([]string, error)
 	return slices.Compact(holders), nil
 }
 
-func (a *Alerter) tell(ctx context.Context, holders []string, caseID, kind, title, body string) error {
+func (a *Alerter) tell(ctx context.Context, holders []string, caseID, kind, code, title, body string) error {
 	for _, holder := range holders {
-		if err := a.dispatch(ctx, holder, kind, caseID, categoryCase, title, body, "caseId"); err != nil {
+		if err := a.dispatch(ctx, holder, kind, caseID, categoryCase, title, body, map[string]any{"caseId": caseID, "code": code}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (a *Alerter) dispatch(ctx context.Context, recipient, kind, subjectID, category, title, body, subjectKey string) error {
+func (a *Alerter) dispatch(ctx context.Context, recipient, kind, subjectID, category, title, body string, metadata map[string]any) error {
 	digest := sha256.Sum256([]byte(subjectID))
 	_, _, err := a.inbox.Dispatch(ctx, domain.NotificationItem{
 		EventID: kind + "-" + hex.EncodeToString(digest[:eventDigestBytes]), RecipientID: recipient,
-		Category: category, Title: title, Message: body, Metadata: map[string]any{subjectKey: subjectID},
+		Category: category, Title: title, Message: body, Metadata: metadata,
 	})
 	return err
 }

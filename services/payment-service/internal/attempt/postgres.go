@@ -86,6 +86,34 @@ func (s *PostgresStore) Create(ctx context.Context, a Attempt) (Attempt, bool, e
 	return Attempt{}, false, ErrAttemptExists
 }
 
+func (s *PostgresStore) RecordCounterSale(ctx context.Context, sale CounterSale) (bool, error) {
+	a, err := sale.attempt()
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, dependency.Wrap(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `INSERT INTO payments.payment_attempts
+		(attempt_id, order_id, user_id, idempotency_key, payment_method, amount_vnd, captured_amount_vnd, status, outcome_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING`,
+		a.AttemptID, a.OrderID, a.UserID, a.IdempotencyKey, a.PaymentMethod, a.AmountVND, a.CapturedAmountVND, a.Status, a.OutcomeAt, a.CreatedAt)
+	if err != nil {
+		return false, dependency.Wrap(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO payments.order_payment_summary (order_id, expected_amount, captured_amount) VALUES ($1, $2, $3)
+		ON CONFLICT (order_id) DO UPDATE SET expected_amount = EXCLUDED.expected_amount, captured_amount = EXCLUDED.captured_amount`,
+		a.OrderID, a.AmountVND, a.CapturedAmountVND); err != nil {
+		return false, dependency.Wrap(err)
+	}
+	return true, dependency.Wrap(tx.Commit(ctx))
+}
+
 func (s *PostgresStore) Get(ctx context.Context, attemptID string) (Attempt, error) {
 	a, err := scanAttempt(s.pool.QueryRow(ctx, `SELECT `+attemptColumns+` FROM payments.payment_attempts WHERE attempt_id = $1`, attemptID))
 	if errors.Is(err, pgx.ErrNoRows) {

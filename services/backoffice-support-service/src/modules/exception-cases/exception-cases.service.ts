@@ -18,6 +18,8 @@ const CLOSURE_CONDITIONS = {
 
 export type CaseCategory = keyof typeof CLOSURE_CONDITIONS;
 
+export const UNCLASSIFIED_DIFFERENCE = 'The cause of the difference has not been classified';
+
 export const LEDGER_CASE_PREFIX = 'CASE-LEDGER-';
 
 export function ledgerCaseIdOf(caseId: string): string | null {
@@ -66,6 +68,8 @@ export interface ExceptionCaseDoc {
   timeline: TimelineEntry[];
   isSlaOverdue?: boolean;
   isActionOverdue?: boolean;
+  closureConditionsCode?: CaseCategory;
+  unknownsCode?: 'DIFFERENCE_UNCLASSIFIED';
 }
 
 const EVIDENCE_PROTOCOLS = ['http:', 'https:'];
@@ -90,7 +94,10 @@ function readFollowUp(input: CaseFollowUp): CaseFollowUp {
   if (input.nextActionDueAt) {
     const due = new Date(input.nextActionDueAt);
     if (!(due.getTime() > Date.now())) {
-      throw new BadRequestException('nextActionDueAt must be a future ISO date and time');
+      throw new BadRequestException({
+        code: 'CASE_DUE_TIME_NOT_FUTURE',
+        message: 'nextActionDueAt must be a future ISO date and time',
+      });
     }
     followUp.nextActionDueAt = due.toISOString();
   }
@@ -120,12 +127,14 @@ function progressParams(item: ExceptionCaseDoc, followUp: CaseFollowUp): (string
   ];
 }
 
-function withOverdueFlags(item: ExceptionCaseDoc): ExceptionCaseDoc {
+function present(item: ExceptionCaseDoc): ExceptionCaseDoc {
   const now = Date.now();
   return {
     ...item,
     isSlaOverdue: item.status === 'OPEN_UNASSIGNED' && now > new Date(item.slaFirstAssignDueAt).getTime(),
     isActionOverdue: item.status !== 'RESOLVED_WITH_EVIDENCE' && now > new Date(item.nextActionDeadline).getTime(),
+    closureConditionsCode: item.closureConditions === CLOSURE_CONDITIONS[item.category] ? item.category : undefined,
+    unknownsCode: item.unknowns === UNCLASSIFIED_DIFFERENCE ? 'DIFFERENCE_UNCLASSIFIED' : undefined,
   };
 }
 
@@ -208,7 +217,7 @@ export class ExceptionCasesService {
       : typeof row.timeline_json === 'string'
       ? JSON.parse(row.timeline_json)
       : [];
-    return withOverdueFlags({
+    return present({
       caseId: row.case_id,
       referenceId: row.reference_id,
       category: row.category,
@@ -306,7 +315,7 @@ export class ExceptionCasesService {
         record.closureConditions,
       ],
     );
-    return inserted.rowCount ? withOverdueFlags(record) : this.getCase(caseId);
+    return inserted.rowCount ? present(record) : this.getCase(caseId);
   }
 
   async assignCase(caseId: string, ownerId: string, actor: string, input: CaseFollowUp = {}): Promise<ExceptionCaseDoc> {
@@ -338,7 +347,7 @@ export class ExceptionCasesService {
     await this.shareWithLedger(item);
     if (!this.db) {
       this.cases.set(caseId, item);
-      return withOverdueFlags(item);
+      return present(item);
     }
     await this.db.query(
       `UPDATE support.exception_cases
@@ -350,7 +359,7 @@ export class ExceptionCasesService {
        WHERE case_id = $8`,
       [ownerId, ...progressParams(item, followUp), caseId],
     );
-    return withOverdueFlags(item);
+    return present(item);
   }
 
   async appendTimeline(
@@ -383,7 +392,7 @@ export class ExceptionCasesService {
     }
     if (!this.db) {
       this.cases.set(caseId, item);
-      return withOverdueFlags(item);
+      return present(item);
     }
     await this.db.query(
       `UPDATE support.exception_cases
@@ -393,7 +402,7 @@ export class ExceptionCasesService {
        WHERE case_id = $7`,
       [...progressParams(item, followUp), caseId],
     );
-    return withOverdueFlags(item);
+    return present(item);
   }
 
   private async shareWithLedger(item: ExceptionCaseDoc): Promise<void> {
@@ -488,7 +497,7 @@ export class ExceptionCasesService {
     } else {
       this.cases.set(item.caseId, item);
     }
-    return withOverdueFlags(item);
+    return present(item);
   }
 
   async getCase(caseId: string): Promise<ExceptionCaseDoc> {
@@ -497,7 +506,7 @@ export class ExceptionCasesService {
       if (!item) {
         throw new NotFoundException(`Exception case ${caseId} not found`);
       }
-      return withOverdueFlags(item);
+      return present(item);
     }
 
     const res = await this.db.query(
@@ -519,7 +528,7 @@ export class ExceptionCasesService {
     let list: ExceptionCaseDoc[];
 
     if (!this.db) {
-      list = Array.from(this.cases.values()).map(withOverdueFlags);
+      list = Array.from(this.cases.values()).map(present);
     } else {
       const res = await this.db.query(
         'SELECT * FROM support.exception_cases ORDER BY created_at DESC',

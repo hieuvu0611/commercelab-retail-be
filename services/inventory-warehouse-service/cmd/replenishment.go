@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
@@ -14,6 +15,8 @@ import (
 )
 
 const replenishmentPath = "/api/v1/admin/procurement/replenishment-requests"
+
+var replenishmentApproverRoles = []string{"PROCUREMENT_MGR", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN"}
 
 func writeReplenishmentError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
@@ -27,6 +30,8 @@ func writeReplenishmentError(w http.ResponseWriter, r *http.Request, err error) 
 		response.Error(w, r, http.StatusNotFound, "SUPPLIER_NOT_FOUND", err.Error(), nil)
 	case errors.Is(err, domain.ErrReplenishmentSelfDecision):
 		response.Error(w, r, http.StatusForbidden, "MAKER_CHECKER_VIOLATION", err.Error(), nil)
+	case errors.Is(err, domain.ErrReplenishmentCancelForbidden):
+		response.Error(w, r, http.StatusForbidden, "REPLENISHMENT_CANCEL_FORBIDDEN", err.Error(), nil)
 	case errors.Is(err, domain.ErrReplenishmentState):
 		response.Error(w, r, http.StatusConflict, "INVALID_REPLENISHMENT_STATE", err.Error(), nil)
 	case errors.Is(err, domain.ErrReplenishmentAlreadyOpen):
@@ -47,10 +52,14 @@ func registerReplenishmentRoutes(mux *http.ServeMux, repo *repository.InventoryR
 		return guard(h, "PROCUREMENT", "PROCUREMENT_MGR", "WAREHOUSE_MGR", "WAREHOUSE_STAFF", "OPS_MGR", "ADMIN")
 	}
 	approver := func(h http.HandlerFunc) http.Handler {
-		return guard(h, "PROCUREMENT_MGR", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN")
+		return guard(h, replenishmentApproverRoles...)
 	}
 	orderer := func(h http.HandlerFunc) http.Handler {
 		return guard(h, "PROCUREMENT", "PROCUREMENT_MGR", "WAREHOUSE_MGR", "OPS_MGR", "ADMIN")
+	}
+
+	canceller := func(h http.HandlerFunc) http.Handler {
+		return guard(h, "PROCUREMENT", "PROCUREMENT_MGR", "WAREHOUSE_MGR", "WAREHOUSE_STAFF", "OPS_MGR", "OPS_DIRECTOR", "FINANCE_MGR", "ADMIN")
 	}
 
 	allowWarehouse := func(w http.ResponseWriter, r *http.Request, warehouseID string, crossRoles []string) bool {
@@ -197,6 +206,35 @@ func registerReplenishmentRoutes(mux *http.ServeMux, repo *repository.InventoryR
 	}
 	mux.Handle("POST "+replenishmentPath+"/{requestId}/approve", approver(decide(domain.ReplenishmentApproved, "Replenishment request approved")))
 	mux.Handle("POST "+replenishmentPath+"/{requestId}/reject", approver(decide(domain.ReplenishmentRejected, "Replenishment request rejected")))
+
+	mux.Handle("POST "+replenishmentPath+"/{requestId}/cancel", canceller(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Reason string `json:"reason"`
+		}
+		if !request.DecodeJSON(w, r, &req) {
+			return
+		}
+		reason := strings.TrimSpace(req.Reason)
+		if reason == "" || len(reason) > maxReasonLength {
+			validationError(w, r, "reason is required (at most 500 characters)")
+			return
+		}
+		claims, _ := auth.ClaimsFrom(r.Context())
+		isApprover := slices.ContainsFunc(claims.Roles, func(role string) bool { return slices.Contains(replenishmentApproverRoles, role) })
+		crossRoles := procurementCreatorCrossRoles
+		if isApprover {
+			crossRoles = procurementApproverCrossRoles
+		}
+		if _, ok := allowRequest(w, r, crossRoles); !ok {
+			return
+		}
+		cancelled, err := repo.CancelReplenishmentRequest(r.Context(), r.PathValue("requestId"), claims.UserID, reason, isApprover)
+		if err != nil {
+			writeReplenishmentError(w, r, err)
+			return
+		}
+		response.JSON(w, http.StatusOK, "Replenishment request cancelled", cancelled, nil)
+	}))
 
 	mux.Handle("POST "+replenishmentPath+"/{requestId}/purchase-order", orderer(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

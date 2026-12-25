@@ -49,12 +49,12 @@ func (h *POSHandler) Handle(ctx context.Context, e events.DomainEvent) error {
 }
 
 func (h *POSHandler) record(ctx context.Context, e events.DomainEvent, paymentMethod, orderID string, totalVND int64, entry domain.JournalEntry) error {
-	if paymentMethod != "POS_CARD" {
-		_, err := h.Repo.RecordJournalEntry(ctx, entry)
-		return err
+	channel := domain.ChannelGateway
+	if paymentMethod == domain.MethodPOSCash {
+		channel = domain.ChannelTill
 	}
 	return h.Repo.RecordMovement(ctx, domain.Movement{
-		MovementID: entry.EntryID, Kind: domain.KindCollection, Channel: domain.ChannelGateway, OrderID: orderID,
+		MovementID: entry.EntryID, Kind: domain.KindCollection, Channel: channel, OrderID: orderID,
 		AmountVND: totalVND, OccurredAt: e.OccurredAt, EntryID: entry.EntryID,
 	}, entry)
 }
