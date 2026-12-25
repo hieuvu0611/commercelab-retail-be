@@ -116,3 +116,40 @@ jobs:
           ignore-unfixed: true
           exit-code: 1
 
+
+  publish:
+    name: Push images
+    needs: [go, backoffice, integration, images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      REGISTRY: ${{ secrets.REGISTRY }}
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+    steps:
+      - name: Check registry settings
+        id: registry
+        run: |
+          if [ -n "${REGISTRY}" ] && [ -n "${REGISTRY_USERNAME}" ] && [ -n "${REGISTRY_PASSWORD}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.registry.outputs.enabled == 'true'
+
+      - name: Build and push
+        if: steps.registry.outputs.enabled == 'true'
+        run: |
+          echo "${REGISTRY_PASSWORD}" | docker login "${REGISTRY%%/*}" --username "${REGISTRY_USERNAME}" --password-stdin
+          push() {
+            docker build -f "$2" --build-arg "SERVICE_NAME=$1" -t "${REGISTRY}/$1:${GITHUB_SHA}" "$3"
+            docker push "${REGISTRY}/$1:${GITHUB_SHA}"
+          }
+          for service in api-gateway catalog-pricing-service inventory-warehouse-service order-checkout-service payment-service fulfillment-shipping-service ledger-reconciliation-service iam-auth-service notification-service; do
+            push "${service}" Dockerfile .
+          done
+          push db-migrate Dockerfile.migrate .
+          push backoffice-support-service services/backoffice-support-service/Dockerfile services/backoffice-support-service

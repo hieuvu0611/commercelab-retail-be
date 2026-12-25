@@ -9,6 +9,7 @@ const strongSecret = "0123456789abcdef0123456789abcdef" // 32 bytes
 
 func TestLoaderReportsEveryProblemAtOnce(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
+	isolateFromHostEnvironment(t)
 	t.Setenv("DB_URL", "")
 	t.Setenv("JWT_ACCESS_SECRET", "too-short")
 	t.Setenv("JWT_REFRESH_SECRET", "")
@@ -34,6 +35,7 @@ func TestLoaderReportsEveryProblemAtOnce(t *testing.T) {
 
 func TestLoaderAcceptsValidConfiguration(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
+	isolateFromHostEnvironment(t)
 	t.Setenv("DB_URL", "postgres://x")
 	t.Setenv("JWT_ACCESS_SECRET", strongSecret)
 

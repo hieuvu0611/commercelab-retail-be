@@ -140,9 +140,9 @@ deploy_infra_and_migrate() {
 
 run_migration_job() {
   echo "[k8s-lab] Running database migrations as a one-off Job..."
-  kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-retail delete job db-migrate --ignore-not-found
-  kubectl --context "kind-${CLUSTER_NAME}" apply -f "${BE_DIR}/k8s/migrate-job.yaml"
-  kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-retail wait --for=condition=complete job/db-migrate --timeout=300s
+  local job
+  job="$(kubectl --context "kind-${CLUSTER_NAME}" create -f "${BE_DIR}/k8s/migrate-job.yaml" -o name)"
+  kubectl --context "kind-${CLUSTER_NAME}" -n commercelab-retail wait --for=condition=complete "${job}" --timeout=300s
 }
 
 create_app_secrets() {

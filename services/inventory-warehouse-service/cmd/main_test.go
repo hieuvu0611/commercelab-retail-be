@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config/configtest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -232,6 +233,7 @@ func TestHandoverUsesTheReservationsWarehouseNotAHardCodedOne(t *testing.T) {
 
 func TestInventoryLoadConfigRequiresJWTSecrets(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
+	configtest.IsolateFromHostEnvironment(t)
 	t.Setenv("JWT_ACCESS_SECRET", "")
 	t.Setenv("JWT_REFRESH_SECRET", "")
 	auth.Reset()
