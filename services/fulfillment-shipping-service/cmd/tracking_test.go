@@ -29,6 +29,7 @@ type trackingResp struct {
 		At      string `json:"at"`
 		Type    string `json:"type"`
 		Message string `json:"message"`
+		Detail  string `json:"detail"`
 	} `json:"timeline"`
 }
 
@@ -108,6 +109,45 @@ func TestTrackingHidesInternalShortageReasonsButShowsDeliveryFailures(t *testing
 	rec = e.call(t, "GET", "/api/v1/orders/O-1/tracking", "", &customerOne)
 	if v := decode[trackingResp](t, rec); v.Status != "DELIVERY_FAILED" || !strings.Contains(rec.Body.String(), "customer not reachable") || v.DeliveredAt != "" {
 		t.Fatalf("failed view = %s", rec.Body)
+	}
+}
+
+func entryDetails(v trackingResp) map[string]string {
+	out := map[string]string{}
+	for _, e := range v.Timeline {
+		if e.Detail != "" {
+			out[e.Type] = e.Detail
+		}
+	}
+	return out
+}
+
+func TestTrackingSendsADetailOnlyForADeliveryFailureReason(t *testing.T) {
+	e := webhookEnv(t)
+	const path = "/api/v1/orders/O-1/tracking"
+	dispatched(t, e)
+	e.carrier(t, `{"eventId":"c-1","shipmentId":"SHP-O-1","type":"DELIVERY_FAILED","reason":"customer not reachable"}`, "sign")
+	e.call(t, "POST", "/api/v1/admin/shipments/SHP-O-1/return-to-sender", `{"reason":"secret return note"}`, &dispatcher)
+	rec := e.call(t, "GET", path, "", &customerOne)
+	v := decode[trackingResp](t, rec)
+	if !strings.Contains(timelineTypes(v), "RETURN_TO_SENDER") {
+		t.Fatalf("timeline = %s", rec.Body)
+	}
+	if got := entryDetails(v); len(got) != 1 || got["DELIVERY_FAILED"] != "customer not reachable" {
+		t.Fatalf("details = %v", got)
+	}
+	if strings.Contains(rec.Body.String(), "secret return note") {
+		t.Fatalf("staff note leaked: %s", rec.Body)
+	}
+}
+
+func TestTrackingSendsNoDetailWhenNoFailureReasonWasGiven(t *testing.T) {
+	e := webhookEnv(t)
+	dispatched(t, e)
+	e.call(t, "POST", "/api/v1/admin/shipments/SHP-O-1/delivery-failed", `{}`, &hcmStaff)
+	v := decode[trackingResp](t, e.call(t, "GET", "/api/v1/orders/O-1/tracking", "", &customerOne))
+	if !strings.Contains(timelineTypes(v), "DELIVERY_FAILED") || len(entryDetails(v)) != 0 {
+		t.Fatalf("view = %+v", v.Timeline)
 	}
 }
 

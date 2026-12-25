@@ -445,7 +445,7 @@ func markDeliveryFailedStaff(d Deps) func(http.ResponseWriter, *http.Request, sh
 		}
 		reason := strings.TrimSpace(req.Reason)
 		if reason == "" {
-			reason = "Carrier delivery failed"
+			reason = unspecifiedFailureReason
 		}
 		next, err := s.MarkDeliveryFailed(reason, d.now())
 		if errors.Is(err, shipment.ErrNotDispatched) {
