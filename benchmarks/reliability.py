@@ -24,6 +24,7 @@ from reliability_outages import (
     service_kill,
 )
 from reliability_profile import ENVIRONMENTS, refusal
+from reliability_release import RELEASE_SCENARIOS
 from reliability_resilience import RESILIENCE_SCENARIOS, certificate_targets
 
 STATUSES = ("PASSED", "FAILED", "ERROR", "SKIPPED")
@@ -168,6 +169,7 @@ SCENARIOS: dict[str, Callable[[Run], tuple[dict[str, float], list[dict[str, Any]
     "inventory-outage": inventory_outage,
     **FAULT_SCENARIOS,
     **RESILIENCE_SCENARIOS,
+    **RELEASE_SCENARIOS,
 }
 
 
@@ -184,11 +186,19 @@ def missing(options: argparse.Namespace, scenario_id: str) -> list[str]:
         "broker-outage": ("broker_stop", "broker_start", "compose"),
         "migration-rerun": ("migrate_command",),
         "disk-space": ("disk_command",),
+        "hpa-scale-out": ("kubectl",),
+        "node-drain": ("kubectl",),
+        "migration-compatibility": ("compose", "next_migrate_command"),
         **{name: ("compose",) for name in (
             *NEEDS_COMPOSE, "mongo-outage", "search-outage", "payment-outage", "inventory-outage", "hung-upstream",
             "connection-exhaustion", "poison-message")},
     }
     absent = flags(options, *needs.get(scenario_id, ()))
+    if scenario_id == "bad-release-rollback":
+        if not flags(options, "bad_release_tag"):
+            absent += flags(options, "compose", "release_env_file")
+        elif flags(options, "kubectl"):
+            absent.append("--bad-release-tag or --kubectl")
     if scenario_id == "last-item-contention" and not (
             options.contention_query or (options.contention_sku and options.contention_stock is not None)):
         absent.append("--contention-query")
@@ -266,6 +276,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     option("migrate-command", help="Command that re-applies every database migration")
     option("disk-command", help="Command printing 'df -Pk' output for the hosts of the stack")
     option("tls-hosts", help="Extra host[:port] certificates to check, comma separated")
+    option("kubectl", help="kubectl command prefix including --context")
+    option("bad-release-tag", help="Published image tag that never becomes healthy, for the Compose rollback drill")
+    option("release-env-file", help="Env file passed to deploy.sh and rollback.sh")
+    option("next-migrate-command", help="Command applying only the next release's migrations")
     options = parser.parse_args(argv)
     unknown = [name for name in options.scenarios if name not in (*SCENARIOS, "all")]
     if unknown:
