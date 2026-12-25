@@ -25,6 +25,10 @@ RECOVERY_LIMIT_SECONDS = 60.0
 READ_PATH = "/api/v1/products?limit=10"
 
 
+class FaultNotProven(RuntimeError):
+    pass
+
+
 def http_call(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None) -> tuple[int, dict[str, Any], float]:
     data = body if isinstance(body, bytes) else None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
@@ -67,11 +71,12 @@ class Traffic:
         }
 
 
-def drive(url: str, rps: int, seconds: float, workers: int = 64, until: Callable[[], bool] | None = None) -> Traffic:
+def drive(url: str, rps: int, seconds: float, workers: int = 64, until: Callable[[], bool] | None = None,
+          headers: dict[str, str] | None = None) -> Traffic:
     traffic, lock = Traffic(), threading.Lock()
 
     def one(submitted: float) -> None:
-        status, _, _ = http_call("GET", url)
+        status, _, _ = http_call("GET", url, headers=headers)
         latency = (time.perf_counter() - submitted) * 1000.0
         with lock:
             traffic.total += 1
@@ -115,6 +120,8 @@ class Run:
         print(json.dumps({"runId": self.run_id, **payload}))
         if not self.options.report_url:
             return
+        if status == "SKIPPED":
+            payload = {**payload, "status": "ERROR", "note": f"SKIPPED: {note}"}
         code, body, _ = http_call(
             "PUT", f"{self.options.report_url}/backoffice/reliability/runs/{self.run_id}", payload,
             {"X-Internal-Token": os.environ["INTERNAL_SERVICE_TOKEN"]},
@@ -131,13 +138,37 @@ def traffic_checks(traffic: Traffic) -> list[dict[str, Any]]:
     ]
 
 
-def new_buyer(run: Run, sku: str) -> tuple[dict[str, str], str]:
-    base = run.options.url + "/api/v1"
+def sign_up(run: Run) -> dict[str, str]:
     email = f"reliability.{uuid.uuid4().hex}@example.com"
-    code, body, _ = http_call("POST", f"{base}/auth/register", {"email": email, "password": f"Rel-{uuid.uuid4().hex}", "fullName": "Reliability Buyer"})
+    code, body, _ = http_call("POST", f"{run.options.url}/api/v1/auth/register",
+                              {"email": email, "password": f"Rel-{uuid.uuid4().hex}", "fullName": "Reliability Buyer"})
     if code != 201:
         raise RuntimeError(f"register failed: {code} {body.get('code')}")
-    auth = {"Authorization": f"Bearer {body['data']['accessToken']}"}
+    return {"Authorization": f"Bearer {body['data']['accessToken']}"}
+
+
+def target_sku(run: Run) -> str:
+    if run.options.sku:
+        return run.options.sku
+    products = http_call("GET", run.options.url + READ_PATH)[1].get("data") or []
+    low_stock = None
+    for product in products:
+        detail = http_call("GET", f"{run.options.url}/api/v1/products/{product['slug']}")[1].get("data") or {}
+        for sku in detail.get("skus") or []:
+            if sku.get("unitPriceVnd") is None:
+                continue
+            if sku.get("availability") == "IN_STOCK":
+                return sku["skuId"]
+            if sku.get("availability") == "LOW":
+                low_stock = low_stock or sku["skuId"]
+    if low_stock:
+        return low_stock
+    raise RuntimeError("the catalogue offers no priced SKU in stock; set RELIABILITY_SKU")
+
+
+def new_buyer(run: Run, sku: str) -> tuple[dict[str, str], str]:
+    base = run.options.url + "/api/v1"
+    auth = sign_up(run)
     address = {"recipient": "Reliability Buyer", "phone": "0901234567", "line1": "12 Nguyen Hue", "ward": "Ben Nghe",
                "district": "District 1", "province": "Ho Chi Minh City", "isDefault": True}
     code, body, _ = http_call("POST", f"{base}/users/me/addresses", address, auth)

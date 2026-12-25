@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import concurrent.futures
 import http.client
 import json
@@ -13,18 +12,20 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import uuid
 from typing import Any, Callable
 
 from reliability_core import (
-    READ_PATH, RECOVERY_LIMIT_SECONDS, Run, Traffic, check, drive, http_call, in_parallel,
-    new_buyer, place_order, server_errors, traffic_checks,
+    READ_PATH, RECOVERY_LIMIT_SECONDS, FaultNotProven, Run, Traffic, check, drive, http_call, in_parallel,
+    new_buyer, place_order, server_errors, sign_up, target_sku, traffic_checks,
 )
-
-CATALOG = "catalog-pricing-service"
-CATALOG_PORT = 8081
+from reliability_large_data import token
+from reliability_profile import port, service, setting
+from reliability_proof import compose, require_stopped, state
 COLD_START_LIMIT_SECONDS = 30.0
 REDEPLOY_DOWNTIME_LIMIT_SECONDS = 30.0
 SLOW_CLIENT_LIMIT_SECONDS = 15.0
+SLOW_DELAY_MS = 3000
 OVERSIZED_BYTES = 5 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 64 * 1024
 UPLOAD_TIMEOUT_SECONDS = 10.0
@@ -32,18 +33,13 @@ UPLOAD_TIMEOUT_SECONDS = 10.0
 Result = tuple[dict[str, float], list[dict[str, Any]]]
 
 
-def compose(run: Run, *arguments: str) -> str:
-    command = [*shlex.split(run.options.compose), *arguments]
-    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
-
-
 def faults_request(run: Run, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     post = f"--post-data={shlex.quote(json.dumps(payload))} " if payload else ""
     script = (
         f'wget -qO- {post}--header="Content-Type: application/json" '
-        f'--header="X-Internal-Token: $INTERNAL_SERVICE_TOKEN" http://localhost:{CATALOG_PORT}/internal/faults'
+        f'--header="X-Internal-Token: $INTERNAL_SERVICE_TOKEN" http://localhost:{port("catalog")}/internal/faults'
     )
-    return json.loads(compose(run, "exec", "-T", CATALOG, "sh", "-c", script))
+    return json.loads(compose(run, "exec", "-T", service("catalog"), "sh", "-c", script))
 
 
 def inject(run: Run, kind: str, magnitude: int = 1, seconds: int = 1) -> None:
@@ -151,19 +147,23 @@ def process_crash_loop(run: Run) -> Result:
 
 
 def slow_dependency(run: Run) -> Result:
-    inject(run, "latency", 3000, 20)
+    auth = sign_up(run)
+    bystander_url = f"{run.options.url}/api/v1/users/me/addresses"
+    inject(run, "latency", SLOW_DELAY_MS, 20)
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             slow = pool.submit(read_traffic, run, 15)
-            bystander = pool.submit(drive, run.options.url + "/health", 5, 15)
-            slow_traffic, other = slow.result(), bystander.result()
+            bystander = pool.submit(drive, bystander_url, 5, 15, headers=auth)
+            slow_p95, other = slow.result().metrics()["p95Ms"], bystander.result()
     finally:
         clear_faults(run)
+    if slow_p95 < SLOW_DELAY_MS:
+        raise FaultNotProven(f"the {SLOW_DELAY_MS} ms delay never reached traffic: p95 {slow_p95} ms")
     after = read_traffic(run, 5)
     metrics = other.metrics()
-    return {"slowP95Ms": slow_traffic.metrics()["p95Ms"], "gatewayP95Ms": metrics["p95Ms"]}, [
-        check("faultReachedTraffic", ">= 3000 ms", f"{slow_traffic.metrics()['p95Ms']} ms", slow_traffic.metrics()["p95Ms"] >= 3000),
-        check("gatewayStaysFast", "<= 500 ms", f"{metrics['p95Ms']} ms", bool(other.latencies) and metrics["p95Ms"] <= 500),
+    return {"slowP95Ms": slow_p95, "bystanderP95Ms": metrics["p95Ms"]}, [
+        check("otherServiceStaysFast", "0 failed, p95 <= 500 ms", f"{other.failures} failed, {metrics['p95Ms']} ms",
+              bool(other.latencies) and other.failures == 0 and metrics["p95Ms"] <= 500),
         healthy_check(after),
     ]
 
@@ -183,38 +183,13 @@ def error_burst(run: Run) -> Result:
     ]
 
 
-def dependency_outage(service: str, browsing_must_work: bool, needs_checkout: bool) -> Callable[[Run], Result]:
-    def scenario(run: Run) -> Result:
-        buyer = new_buyer(run, run.options.sku) if needs_checkout else None
-        compose(run, "stop", service)
-        try:
-            during = read_traffic(run, 10)
-        finally:
-            compose(run, "start", service)
-        recovery = wait_healthy(run)
-        after = read_traffic(run, 5)
-        checks = [recovery_check(recovery), healthy_check(after)]
-        if browsing_must_work:
-            checks.append(check("browsingUnaffected", "0 failed", during.failures, during.total > 0 and during.failures == 0))
-        if buyer:
-            code = 0
-            deadline = time.perf_counter() + RECOVERY_LIMIT_SECONDS
-            while code not in (200, 201) and time.perf_counter() < deadline:
-                code, _ = place_order(run, buyer, f"outage-{run.run_id}")
-                time.sleep(2)
-            checks.append(check("checkoutRecovers", "201", code, code in (200, 201)))
-        return {**after.metrics(), "failuresDuringOutage": during.failures}, checks
-
-    return scenario
-
-
 def graceful_shutdown(run: Run) -> Result:
     inject(run, "latency", 3000, 30)
     url = run.options.url + READ_PATH
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         pending = [pool.submit(http_call, "GET", url) for _ in range(10)]
         time.sleep(1)
-        compose(run, "restart", "-t", "20", CATALOG)
+        compose(run, "restart", "-t", "20", service("catalog"))
         statuses = [future.result()[0] for future in pending]
     recovery = wait_healthy(run)
     finished = sum(1 for status in statuses if status == 200)
@@ -225,8 +200,18 @@ def graceful_shutdown(run: Run) -> Result:
 
 
 def cold_start(run: Run) -> Result:
-    compose(run, "restart", CATALOG)
-    seconds = wait_healthy(run)
+    name = service("catalog")
+    before = state(run, name)["StartedAt"]
+    compose(run, "stop", name)
+    try:
+        require_stopped(run, name)
+    finally:
+        started = time.perf_counter()
+        compose(run, "start", name)
+    healthy = wait_healthy(run)
+    seconds = None if healthy is None else round(time.perf_counter() - started, 1)
+    if state(run, name)["StartedAt"] == before:
+        raise FaultNotProven(f"{name} kept the same process, so nothing started cold")
     after = read_traffic(run, 5)
     return {**after.metrics(), "readySeconds": -1 if seconds is None else seconds}, [
         recovery_check(seconds, COLD_START_LIMIT_SECONDS),
@@ -242,7 +227,7 @@ def redeploy_under_pressure(run: Run) -> Result:
     def recreate() -> None:
         try:
             time.sleep(3)
-            compose(run, "up", "-d", "--force-recreate", "--no-deps", "--wait", CATALOG)
+            compose(run, "up", "-d", "--force-recreate", "--no-deps", "--wait", service("catalog"))
         except subprocess.CalledProcessError as error:
             failure.append(str(error))
         finally:
@@ -285,52 +270,112 @@ def migration_rerun(run: Run) -> Result:
     ]
 
 
-BACKUP_RESTORE_SCRIPT = """
+ROW_COUNTS_SQL = (
+    "string_agg(format('%s.%s=%s', schemaname, tablename, (xpath('/row/c/text()', query_to_xml("
+    "format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text), "
+    "',' ORDER BY schemaname, tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
+)
+
+
+def backup_restore_script() -> str:
+    user = shlex.quote(setting("DATABASE_SUPERUSER", "postgres"))
+    database = shlex.quote(setting("DATABASE", "commerce_lab"))
+    return f"""
 set -e
-count() {
-  psql -U postgres -d "$1" -Atc "select (select count(*) from iam.users)||','||(select count(*) from orders.orders)||','||(select count(*) from inventory.stock_items)||','||(select count(*) from payments.goose_db_version)"
-}
-trap 'dropdb -U postgres --if-exists restore_check; rm -f /tmp/restore_check.dump' EXIT
-dropdb -U postgres --if-exists restore_check
-pg_dump -U postgres -d commerce_lab --format=custom --file=/tmp/restore_check.dump
-createdb -U postgres restore_check
-pg_restore -U postgres -d restore_check --exit-on-error /tmp/restore_check.dump
-echo "$(count commerce_lab) $(count restore_check)"
+trap 'dropdb -U {user} --if-exists restore_check; rm -f /tmp/restore_check.dump' EXIT
+dropdb -U {user} --if-exists restore_check
+rm -f /tmp/restore_check.dump
+psql -U {user} -d {database} -v ON_ERROR_STOP=1 -At <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT pg_export_snapshot() AS snapshot \\gset
+\\setenv SNAPSHOT :snapshot
+\\! pg_dump -U {user} -d {database} --snapshot="$SNAPSHOT" --format=custom --file=/tmp/restore_check.dump
+SELECT 'source=' || {ROW_COUNTS_SQL};
+COMMIT;
+SQL
+createdb -U {user} restore_check
+pg_restore -U {user} -d restore_check --exit-on-error /tmp/restore_check.dump
+psql -U {user} -d restore_check -v ON_ERROR_STOP=1 -At <<'SQL'
+SELECT 'restored=' || {ROW_COUNTS_SQL};
+SQL
 """
+
+
+def row_counts(output: str, label: str) -> dict[str, int]:
+    for line in output.splitlines():
+        if line.startswith(f"{label}="):
+            pairs = (item.rsplit("=", 1) for item in line.split("=", 1)[1].split(",") if item)
+            return {table: int(count) for table, count in pairs}
+    raise RuntimeError(f"the restore check printed no {label} row counts")
 
 
 def backup_restore(run: Run) -> Result:
     started = time.perf_counter()
-    source, restored = compose(run, "exec", "-T", "postgres", "sh", "-c", BACKUP_RESTORE_SCRIPT).split()[-2:]
+    output = compose(run, "exec", "-T", service("postgres"), "sh", "-c", backup_restore_script())
     seconds = round(time.perf_counter() - started, 1)
-    return {"backupAndRestoreSeconds": seconds}, [check("rowCountsMatch", source, restored, source == restored)]
+    source, restored = row_counts(output, "source"), row_counts(output, "restored")
+    rows = sum(source.values())
+    if rows == 0:
+        raise FaultNotProven("the database holds no rows, so a restore of it proves nothing")
+    differences = {table: f"{source.get(table)}->{restored.get(table)}"
+                   for table in {*source, *restored} if source.get(table) != restored.get(table)}
+    return {"backupAndRestoreSeconds": seconds, "tables": len(source), "rows": rows}, [
+        check("rowCountsMatch", f"{len(source)} tables identical", differences or "identical", not differences),
+    ]
+
+
+def payment_status(run: Run, auth: dict[str, str], order_id: str) -> str:
+    code, body, _ = http_call("GET", f"{run.options.url}/api/v1/orders/{order_id}", headers=auth)
+    if code != 200:
+        raise RuntimeError(f"cannot read order {order_id}: {code} {body.get('code')}")
+    return body["data"]["paymentStatus"]
 
 
 def forged_webhook(run: Run) -> Result:
-    buyer = new_buyer(run, run.options.sku)
-    code, body = place_order(run, buyer, f"forged-{run.run_id}")
-    if code not in (200, 201):
-        raise RuntimeError(f"order failed: {code} {body.get('code')}")
-    order = body["data"]
-    raw = json.dumps({"eventId": f"evt-{run.run_id}", "attemptId": f"PAY-{order['orderId']}", "outcome": "CAPTURED",
-                      "amountVnd": order["totalPayableVnd"]}).encode()
+    order, auth, paid_before = None, {}, ""
+    attempt, amount = f"PAY-forged-{run.run_id}"[:64], 1
+    if run.options.environment != "production":
+        buyer = new_buyer(run, target_sku(run))
+        code, body = place_order(run, buyer, f"forged-{run.run_id}")
+        if code not in (200, 201):
+            raise RuntimeError(f"order failed: {code} {body.get('code')}")
+        order, auth = body["data"], buyer[0]
+        attempt, amount = f"PAY-{order['orderId']}", order["totalPayableVnd"]
+        paid_before = payment_status(run, auth, order["orderId"])
+    raw = json.dumps({"eventId": f"evt-{run.run_id}", "attemptId": attempt, "outcome": "CAPTURED", "amountVnd": amount}).encode()
     url = f"{run.options.url}/api/v1/payments/webhooks/simulator"
     results = in_parallel(10, lambda _: http_call("POST", url, raw, {"X-Signature": "0" * 64})[:2])
-    accepted = sum(1 for status, _ in results if status < 400)
-    errors = server_errors(results)
-    return {"deliveries": len(results), "accepted": accepted}, [
-        check("forgeryRejected", "0 accepted", accepted, accepted == 0),
+    accepted = sum(1 for status, _ in results if 200 <= status < 400)
+    errors = server_errors([item for item in results if item[0] != 0])
+    rejected = sum(1 for status, body in results if status == 401 and body.get("code") == "INVALID_SIGNATURE")
+    unreached = [status for status, body in results
+                 if status in (0, 404, 429) or (status == 401 and body.get("code") != "INVALID_SIGNATURE")]
+    if unreached and not accepted and not errors:
+        raise FaultNotProven(f"forged deliveries never reached the signature check: {sorted(set(unreached))}")
+    seen = sorted({f"{status} {body.get('code', '')}".strip() for status, body in results})
+    checks = [
+        check("forgeryRejected", "401 INVALID_SIGNATURE for every delivery", seen, rejected == len(results)),
         check("noServerErrors", "0", errors, errors == 0),
     ]
+    if order:
+        paid_after = payment_status(run, auth, order["orderId"])
+        checks.append(check("orderStillUnpaid", paid_before, paid_after, paid_after == paid_before))
+    return {"deliveries": len(results), "accepted": accepted}, checks
 
 
 def forged_tokens(run: Run) -> Result:
     url = f"{run.options.url}/api/v1/admin/orders"
-    results = in_parallel(20, lambda i: http_call("GET", url, headers={"Authorization": f"Bearer forged.{i}.token"})[:2])
-    refused = sum(1 for status, _ in results if status in (401, 403, 429))
-    errors = server_errors(results)
+    wrongly_signed = token(uuid.uuid4().hex, "usr-forged", "OPS_MGR")
+    results = in_parallel(20, lambda i: http_call(
+        "GET", url, headers={"Authorization": f"Bearer {wrongly_signed if i % 2 else f'forged.{i}.token'}"})[:2])
+    accepted = sum(1 for status, _ in results if 200 <= status < 400)
+    refused = sum(1 for status, _ in results if status == 401)
+    errors = server_errors([item for item in results if item[0] != 0])
+    inconclusive = sorted({status for status, _ in results if status in (0, 404, 429)})
+    if inconclusive and not accepted and not errors:
+        raise FaultNotProven(f"some forged tokens were never verified: {inconclusive}")
     return {"attempts": len(results), "refused": refused}, [
-        check("allRefused", f"{len(results)} refused", refused, refused == len(results)),
+        check("allRefused", f"{len(results)} x 401", sorted({status for status, _ in results}), refused == len(results)),
         check("noServerErrors", "0", errors, errors == 0),
     ]
 
@@ -409,10 +454,6 @@ FAULT_SCENARIOS: dict[str, Callable[[Run], Result]] = {
     "process-crash-loop": process_crash_loop,
     "slow-dependency": slow_dependency,
     "error-burst": error_burst,
-    "payment-outage": dependency_outage("payment-service", True, True),
-    "inventory-outage": dependency_outage("inventory-warehouse-service", False, True),
-    "mongo-outage": dependency_outage("mongodb", False, False),
-    "search-outage": dependency_outage("opensearch", True, False),
     "graceful-shutdown": graceful_shutdown,
     "cold-start": cold_start,
     "redeploy-under-pressure": redeploy_under_pressure,
@@ -426,13 +467,5 @@ FAULT_SCENARIOS: dict[str, Callable[[Run], Result]] = {
 
 NEEDS_COMPOSE = (
     "memory-pressure", "memory-exhaustion", "cpu-saturation", "process-crash-loop", "slow-dependency", "error-burst",
-    "payment-outage", "inventory-outage", "mongo-outage", "search-outage", "graceful-shutdown", "cold-start",
-    "redeploy-under-pressure", "backup-restore",
+    "graceful-shutdown", "cold-start", "redeploy-under-pressure", "backup-restore",
 )
-
-
-def requirements_of(options: argparse.Namespace) -> dict[str, bool]:
-    return {
-        **{scenario_id: bool(options.compose) for scenario_id in NEEDS_COMPOSE},
-        "migration-rerun": bool(options.migrate_command),
-    }

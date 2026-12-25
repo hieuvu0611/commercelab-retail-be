@@ -13,8 +13,9 @@ import uuid
 from typing import Any, Callable
 
 from reliability_core import Run, Traffic, check, drive, http_call, in_parallel, place_order, server_errors, wait_until
+from reliability_profile import ENVIRONMENTS, refusal
 
-SKU = "SKU-BOTTLE-BLUE-500ML"
+SKU = os.environ.get("RELIABILITY_SKU") or "SKU-BOTTLE-BLUE-500ML"
 CONSUMED_STATES = ("RESERVED", "CONSUMED")
 Buyer = dict[str, Any]
 
@@ -503,6 +504,7 @@ def main() -> int:
     parser.add_argument("--url", required=True)
     parser.add_argument("--compose", required=True, help="docker compose command prefix, including --profile app")
     parser.add_argument("--project", required=True)
+    parser.add_argument("--environment", choices=ENVIRONMENTS, default=os.environ.get("RELIABILITY_ENVIRONMENT") or "local")
     parser.add_argument("--rps", type=int, default=10)
     parser.add_argument("--flows", type=float, default=3.0)
     parser.add_argument("--cut-after", type=float, default=1.0)
@@ -511,6 +513,11 @@ def main() -> int:
     passed = True
     for name in options.scenarios:
         run = Run(options, name)
+        reason = refusal(options.environment, options.url, name)
+        if reason:
+            print(json.dumps({"scenario": name, "status": "SKIPPED", "note": reason}))
+            passed = False
+            continue
         try:
             metrics, checks = SCENARIOS[name](run)
         except (RuntimeError, OSError, KeyError, StopIteration, subprocess.CalledProcessError) as error:

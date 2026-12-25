@@ -15,11 +15,18 @@ import time
 from typing import Any, Callable
 
 from reliability_core import (
-    READ_PATH, RECOVERY_LIMIT_SECONDS, Run, check, drive, http_call, in_parallel,
-    new_buyer, place_order, server_errors, shell, traffic_checks, Traffic,
+    READ_PATH, Run, check, drive, http_call, in_parallel,
+    new_buyer, place_order, server_errors, shell, target_sku, traffic_checks, Traffic,
 )
-from reliability_faults import FAULT_SCENARIOS, requirements_of
-from reliability_outages import broker_outage, redis_outage, service_kill
+from reliability_faults import FAULT_SCENARIOS, NEEDS_COMPOSE
+from reliability_outages import (
+    broker_outage, database_outage, inventory_outage, mongo_outage, payment_outage, redis_outage, search_outage,
+    service_kill,
+)
+from reliability_profile import ENVIRONMENTS, refusal
+from reliability_resilience import RESILIENCE_SCENARIOS, certificate_targets
+
+STATUSES = ("PASSED", "FAILED", "ERROR", "SKIPPED")
 
 def load_profile(run: Run, stages: list[tuple[int, float]]) -> tuple[dict[str, float], list[dict[str, Any]]]:
     combined = Traffic()
@@ -85,7 +92,7 @@ def last_item_contention(run: Run):
 
 
 def duplicate_checkout(run: Run):
-    buyer = new_buyer(run, run.options.sku)
+    buyer = new_buyer(run, target_sku(run))
     results = in_parallel(10, lambda _: place_order(run, buyer, f"dup-{run.run_id}"))
     orders = {body["data"]["orderId"] for code, body in results if code in (200, 201)}
     errors = server_errors(results)
@@ -99,7 +106,7 @@ def duplicate_webhook(run: Run):
     secret = os.environ.get("PAYMENT_WEBHOOK_SECRET")
     if not secret:
         raise RuntimeError("needs PAYMENT_WEBHOOK_SECRET")
-    buyer = new_buyer(run, run.options.sku)
+    buyer = new_buyer(run, target_sku(run))
     code, body = place_order(run, buyer, f"hook-{run.run_id}")
     if code not in (200, 201):
         raise RuntimeError(f"order failed: {code} {body.get('code')}")
@@ -142,35 +149,6 @@ def zero_downtime_deploy(run: Run):
     return traffic.metrics(), [check("zeroFailedRequests", "0 failed", traffic.failures, traffic.total > 0 and traffic.failures == 0)]
 
 
-def outage(inject: str, restore: str):
-    def scenario(run: Run):
-        stop, start = getattr(run.options, inject), getattr(run.options, restore)
-        if not (stop and start):
-            raise RuntimeError(f"needs --{inject.replace('_', '-')} and --{restore.replace('_', '-')}")
-        url = run.options.url + READ_PATH
-        shell(stop)
-        try:
-            during = drive(url, run.options.rps, 15)
-        finally:
-            shell(start)
-        run.report("RUNNING", 60, during.metrics())
-        restored = time.perf_counter()
-        recovery = None
-        while time.perf_counter() - restored < RECOVERY_LIMIT_SECONDS:
-            if all(http_call("GET", url)[0] == 200 for _ in range(5)):
-                recovery = round(time.perf_counter() - restored, 1)
-                break
-            time.sleep(1)
-        after = drive(url, run.options.rps, 10)
-        metrics = {**after.metrics(), "failuresDuringOutage": during.failures, "recoverySeconds": recovery if recovery is not None else -1}
-        return metrics, [
-            check("recovers", f"<= {RECOVERY_LIMIT_SECONDS:.0f} s", "never" if recovery is None else f"{recovery} s", recovery is not None),
-            check("healthyAfterwards", "0 failed", after.failures, after.total > 0 and after.failures == 0),
-        ]
-
-    return scenario
-
-
 SCENARIOS: dict[str, Callable[[Run], tuple[dict[str, float], list[dict[str, Any]]]]] = {
     "step-load": step_load,
     "spike": spike,
@@ -181,25 +159,49 @@ SCENARIOS: dict[str, Callable[[Run], tuple[dict[str, float], list[dict[str, Any]
     "duplicate-webhook": duplicate_webhook,
     "zero-downtime-deploy": zero_downtime_deploy,
     "service-kill": service_kill,
-    "database-outage": outage("database_stop", "database_start"),
+    "database-outage": database_outage,
     "redis-outage": redis_outage,
     "broker-outage": broker_outage,
+    "mongo-outage": mongo_outage,
+    "search-outage": search_outage,
+    "payment-outage": payment_outage,
+    "inventory-outage": inventory_outage,
     **FAULT_SCENARIOS,
+    **RESILIENCE_SCENARIOS,
 }
 
 
-def capabilities(options: argparse.Namespace) -> list[str]:
-    requirements = {
-        "last-item-contention": bool(options.contention_query or (options.contention_sku and options.contention_stock is not None)),
-        "duplicate-webhook": bool(os.environ.get("PAYMENT_WEBHOOK_SECRET")),
-        "zero-downtime-deploy": bool(options.deploy_command),
-        "service-kill": bool(options.kill_command and options.compose),
-        "database-outage": bool(options.database_stop and options.database_start),
-        "redis-outage": bool(options.redis_stop and options.redis_start),
-        "broker-outage": bool(options.broker_stop and options.broker_start and options.compose),
+def flags(options: argparse.Namespace, *names: str) -> list[str]:
+    return [f"--{name.replace('_', '-')}" for name in names if not getattr(options, name, None)]
+
+
+def missing(options: argparse.Namespace, scenario_id: str) -> list[str]:
+    needs = {
+        "zero-downtime-deploy": ("deploy_command",),
+        "service-kill": ("compose",),
+        "database-outage": ("database_stop", "database_start", "compose"),
+        "redis-outage": ("redis_stop", "redis_start"),
+        "broker-outage": ("broker_stop", "broker_start", "compose"),
+        "migration-rerun": ("migrate_command",),
+        "disk-space": ("disk_command",),
+        **{name: ("compose",) for name in (
+            *NEEDS_COMPOSE, "mongo-outage", "search-outage", "payment-outage", "inventory-outage", "hung-upstream",
+            "connection-exhaustion", "poison-message")},
     }
-    requirements.update(requirements_of(options))
-    return [scenario_id for scenario_id in SCENARIOS if requirements.get(scenario_id, True)]
+    absent = flags(options, *needs.get(scenario_id, ()))
+    if scenario_id == "last-item-contention" and not (
+            options.contention_query or (options.contention_sku and options.contention_stock is not None)):
+        absent.append("--contention-query")
+    if scenario_id == "duplicate-webhook" and not os.environ.get("PAYMENT_WEBHOOK_SECRET"):
+        absent.append("PAYMENT_WEBHOOK_SECRET")
+    if scenario_id == "certificate-expiry" and not certificate_targets(Run(options, scenario_id)):
+        absent.append("an https target or --tls-hosts")
+    return absent
+
+
+def capabilities(options: argparse.Namespace) -> list[str]:
+    return [scenario_id for scenario_id in SCENARIOS
+            if refusal(options.environment, options.url, scenario_id) or not missing(options, scenario_id)]
 
 
 def claim(options: argparse.Namespace, busy: bool = False) -> dict[str, str] | None:
@@ -235,41 +237,74 @@ def watch(options: argparse.Namespace, heartbeat_seconds: float = 3.0) -> None:
         time.sleep(heartbeat_seconds)
 
 
+def from_environment(name: str, default: str | None = None) -> str | None:
+    return os.environ.get(f"RELIABILITY_{name.upper().replace('-', '_')}") or default
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Every option also reads RELIABILITY_<NAME>.")
     parser.add_argument("scenarios", nargs="*", metavar="scenario", help=f"all, or any of: {', '.join(SCENARIOS)}")
     parser.add_argument("--watch", action="store_true", help="Wait for runs started from the admin page")
-    parser.add_argument("--url", default="http://127.0.0.1:8080", help="API gateway of the stack under test")
-    parser.add_argument("--report-url", help="Backoffice API base ending in /api/v1; needs INTERNAL_SERVICE_TOKEN")
-    parser.add_argument("--commit", default=None)
-    parser.add_argument("--rps", type=int, default=20)
-    parser.add_argument("--soak-minutes", type=int, default=10)
-    parser.add_argument("--sku", default="SKU-BOTTLE-BLUE-500ML")
-    parser.add_argument("--contention-sku")
-    parser.add_argument("--contention-stock", type=int)
-    parser.add_argument("--contention-query", help="Command printing '<sku> <available>' for a fresh contention target")
-    for name in ("deploy-command", "kill-command", "database-stop", "database-start", "redis-stop", "redis-start", "broker-stop", "broker-start"):
-        parser.add_argument(f"--{name}")
-    parser.add_argument("--compose", help="docker compose command prefix for the stack under test")
-    parser.add_argument("--migrate-command", help="Command that re-applies every database migration")
+
+    def option(name: str, default: str | None = None, **extra: Any) -> None:
+        parser.add_argument(f"--{name}", default=from_environment(name, default), **extra)
+
+    option("environment", "local", choices=ENVIRONMENTS, help="What the target is; decides which scenarios may run")
+    option("url", help="API gateway of the stack under test")
+    option("report-url", help="Backoffice API base ending in /api/v1; needs INTERNAL_SERVICE_TOKEN")
+    option("commit")
+    option("rps", "20", type=int)
+    option("soak-minutes", "10", type=int)
+    option("sku", help="SKU to buy; read from the catalogue when unset")
+    option("contention-sku")
+    option("contention-stock", type=int)
+    option("contention-query", help="Command printing '<sku> <available>' for a fresh contention target")
+    for name in ("deploy-command", "database-stop", "database-start", "redis-stop", "redis-start", "broker-stop", "broker-start"):
+        option(name)
+    option("kill-command", help="Accepted from older launch scripts and not used: service-kill always sends SIGKILL")
+    option("compose", help="docker compose command prefix for the stack under test")
+    option("migrate-command", help="Command that re-applies every database migration")
+    option("disk-command", help="Command printing 'df -Pk' output for the hosts of the stack")
+    option("tls-hosts", help="Extra host[:port] certificates to check, comma separated")
     options = parser.parse_args(argv)
     unknown = [name for name in options.scenarios if name not in (*SCENARIOS, "all")]
     if unknown:
         parser.error(f"unknown scenario: {', '.join(unknown)}")
+    if not options.url:
+        parser.error("name the target with --url or RELIABILITY_URL")
+    if options.environment not in ENVIRONMENTS:
+        parser.error(f"environment must be one of {', '.join(ENVIRONMENTS)}")
     return options
 
 
-def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> bool:
+def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> tuple[str, str]:
     run = Run(options, scenario_id, run_id)
+    reason = refusal(options.environment, options.url, scenario_id)
+    if not reason and missing(options, scenario_id):
+        reason = f"not configured: needs {' and '.join(missing(options, scenario_id))}"
+    if reason:
+        run.report("SKIPPED", 100, note=reason)
+        return "SKIPPED", reason
     run.report("RUNNING", 0)
     try:
         metrics, checks = SCENARIOS[scenario_id](run)
-    except (RuntimeError, OSError, KeyError, subprocess.CalledProcessError) as error:
-        run.report("ERROR", 100, note=str(error))
-        return False
-    passed = all(item["passed"] for item in checks)
-    run.report("PASSED" if passed else "FAILED", 100, metrics, checks)
-    return passed
+    except (RuntimeError, OSError, KeyError, ValueError, StopIteration, subprocess.SubprocessError) as error:
+        note = f"{error} {getattr(error, 'stderr', '') or ''}".strip() or type(error).__name__
+        run.report("ERROR", 100, note=note)
+        return "ERROR", note
+    failed = [item["name"] for item in checks if not item["passed"]]
+    status = "FAILED" if failed or not checks else "PASSED"
+    run.report(status, 100, metrics, checks)
+    return status, ", ".join(failed)
+
+
+def summarize(results: list[tuple[str, str, str]]) -> int:
+    print("\nSummary")
+    for scenario_id, status, note in results:
+        print(f"{status:<8} {scenario_id}{f'  {note}' if note else ''}")
+    counts = {status: sum(1 for _, found, _ in results if found == status) for status in STATUSES}
+    print(", ".join(f"{count} {status}" for status, count in counts.items()))
+    return 1 if counts["FAILED"] or counts["ERROR"] else 0
 
 
 def main() -> int:
@@ -286,8 +321,7 @@ def main() -> int:
         print("name at least one scenario or use --watch", file=sys.stderr)
         return 2
     chosen = list(SCENARIOS) if "all" in options.scenarios else options.scenarios
-    results = [execute(options, scenario_id) for scenario_id in chosen]
-    return 0 if all(results) else 1
+    return summarize([(scenario_id, *execute(options, scenario_id)) for scenario_id in chosen])
 
 
 if __name__ == "__main__":
