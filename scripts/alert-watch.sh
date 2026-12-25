@@ -46,6 +46,7 @@ HOST_NAME="${HOST_NAME:-$(hostname)}"
 PROJECT="$(env_value COMPOSE_PROJECT_NAME)"
 PROJECT="${PROJECT:-commercelab-prod}"
 ALERT_DIR="${STATE_DIR}/alerts"
+DELIVERY_FAILED="false"
 
 json_escape() {
   local value="$1"
