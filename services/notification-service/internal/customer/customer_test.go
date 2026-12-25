@@ -52,22 +52,24 @@ func TestEveryCustomerMessage(t *testing.T) {
 		category string
 		title    string
 		message  string
+		code     string
+		amount   any
 	}{
-		{"prepaid order", prepaid, event(events.EventOrderCreated, nil), "ORDER", "Order received", "Order O-1 is received. Pay within 10 minutes to keep your items."},
-		{"cod order", cod, event(events.EventOrderCreated, nil), "ORDER", "Order received", "Order O-1 is received."},
-		{"unknown payment", prepaid, event(events.EventPaymentUnknown30m, nil), "PAYMENT", "Payment being checked", "We are checking your payment for order O-1 for up to 30 minutes. Do not pay again."},
-		{"confirmed", prepaid, event(events.EventOrderConfirmed, nil), "ORDER", "Order confirmed", "Order O-1 is confirmed."},
-		{"closed unverified", prepaid, event(events.EventOrderFailed, map[string]any{"failureCode": "PAYMENT_UNKNOWN_EXPIRED"}), "ORDER", "Order closed", "Order O-1 was closed because payment could not be verified within 30 minutes."},
-		{"failed", prepaid, event(events.EventOrderFailed, map[string]any{"failureCode": "PAYMENT_FAILED"}), "ORDER", "Order not completed", "Order O-1 was not completed."},
-		{"late refund", prepaid, event(events.EventPaymentLateRefundNeed, map[string]any{"amountVnd": float64(660000)}), "PAYMENT", "Refund due", "A late payment of 660000 VND for closed order O-1 will be returned to you."},
-		{"refunded", prepaid, event(events.EventPaymentRefunded, map[string]any{"amountVnd": float64(1500000)}), "PAYMENT", "Refund paid", "1500000 VND was refunded for order O-1."},
-		{"cancelled with refund", prepaid, event(events.EventOrderCancelled, map[string]any{"refundAmountVnd": float64(660000)}), "ORDER", "Order cancelled", "Order O-1 is cancelled. Refund due: 660000 VND."},
-		{"cancelled unpaid", prepaid, event(events.EventOrderCancelled, map[string]any{"refundAmountVnd": float64(0)}), "ORDER", "Order cancelled", "Order O-1 is cancelled."},
-		{"cancel refused", prepaid, event(events.EventOrderCancelRejected, nil), "ORDER", "Cancellation not possible", "Order O-1 was already handed to the carrier."},
-		{"handed over", prepaid, event(events.EventShipmentHandedOver, nil), "SHIPMENT", "Parcel on its way", "A parcel of order O-1 was handed to the carrier."},
-		{"delivered", prepaid, event(events.EventShipmentDelivered, nil), "SHIPMENT", "Parcel delivered", "A parcel of order O-1 was delivered."},
-		{"delivery failed", prepaid, event(events.EventExceptionCaseOpened, map[string]any{"caseType": "DELIVERY_FAILED"}), "SHIPMENT", "Delivery problem", "A parcel of order O-1 could not be delivered in full. Support will follow up."},
-		{"partial delivery", prepaid, event(events.EventExceptionCaseOpened, map[string]any{"caseType": "PARTIAL_DELIVERY"}), "SHIPMENT", "Delivery problem", "A parcel of order O-1 could not be delivered in full. Support will follow up."},
+		{"prepaid order", prepaid, event(events.EventOrderCreated, nil), "ORDER", "Order received", "Order O-1 is received. Pay within 10 minutes to keep your items.", "ORDER_RECEIVED_PREPAID", nil},
+		{"cod order", cod, event(events.EventOrderCreated, nil), "ORDER", "Order received", "Order O-1 is received.", "ORDER_RECEIVED", nil},
+		{"unknown payment", prepaid, event(events.EventPaymentUnknown30m, nil), "PAYMENT", "Payment being checked", "We are checking your payment for order O-1 for up to 30 minutes. Do not pay again.", "PAYMENT_CHECKING", nil},
+		{"confirmed", prepaid, event(events.EventOrderConfirmed, nil), "ORDER", "Order confirmed", "Order O-1 is confirmed.", "ORDER_CONFIRMED", nil},
+		{"closed unverified", prepaid, event(events.EventOrderFailed, map[string]any{"failureCode": "PAYMENT_UNKNOWN_EXPIRED"}), "ORDER", "Order closed", "Order O-1 was closed because payment could not be verified within 30 minutes.", "ORDER_CLOSED_UNVERIFIED", nil},
+		{"failed", prepaid, event(events.EventOrderFailed, map[string]any{"failureCode": "PAYMENT_FAILED"}), "ORDER", "Order not completed", "Order O-1 was not completed.", "ORDER_NOT_COMPLETED", nil},
+		{"late refund", prepaid, event(events.EventPaymentLateRefundNeed, map[string]any{"amountVnd": float64(660000)}), "PAYMENT", "Refund due", "A late payment of 660000 VND for closed order O-1 will be returned to you.", "LATE_REFUND_DUE", int64(660000)},
+		{"refunded", prepaid, event(events.EventPaymentRefunded, map[string]any{"amountVnd": float64(1500000)}), "PAYMENT", "Refund paid", "1500000 VND was refunded for order O-1.", "REFUND_PAID", int64(1500000)},
+		{"cancelled with refund", prepaid, event(events.EventOrderCancelled, map[string]any{"refundAmountVnd": float64(660000)}), "ORDER", "Order cancelled", "Order O-1 is cancelled. Refund due: 660000 VND.", "ORDER_CANCELLED_REFUND_DUE", int64(660000)},
+		{"cancelled unpaid", prepaid, event(events.EventOrderCancelled, map[string]any{"refundAmountVnd": float64(0)}), "ORDER", "Order cancelled", "Order O-1 is cancelled.", "ORDER_CANCELLED", nil},
+		{"cancel refused", prepaid, event(events.EventOrderCancelRejected, nil), "ORDER", "Cancellation not possible", "Order O-1 was already handed to the carrier.", "CANCEL_REJECTED", nil},
+		{"handed over", prepaid, event(events.EventShipmentHandedOver, nil), "SHIPMENT", "Parcel on its way", "A parcel of order O-1 was handed to the carrier.", "PARCEL_HANDED_OVER", nil},
+		{"delivered", prepaid, event(events.EventShipmentDelivered, nil), "SHIPMENT", "Parcel delivered", "A parcel of order O-1 was delivered.", "PARCEL_DELIVERED", nil},
+		{"delivery failed", prepaid, event(events.EventExceptionCaseOpened, map[string]any{"caseType": "DELIVERY_FAILED"}), "SHIPMENT", "Delivery problem", "A parcel of order O-1 could not be delivered in full. Support will follow up.", "DELIVERY_PROBLEM", nil},
+		{"partial delivery", prepaid, event(events.EventExceptionCaseOpened, map[string]any{"caseType": "PARTIAL_DELIVERY"}), "SHIPMENT", "Delivery problem", "A parcel of order O-1 could not be delivered in full. Support will follow up.", "DELIVERY_PROBLEM", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items := handled(t, tc.owner, tc.event)
@@ -75,7 +77,7 @@ func TestEveryCustomerMessage(t *testing.T) {
 				t.Fatalf("got %d items", len(items))
 			}
 			got := items[0]
-			if got.Category != tc.category || got.Title != tc.title || got.Message != tc.message || got.Metadata["orderId"] != "O-1" || got.Channel != "IN_APP" {
+			if got.Category != tc.category || got.Title != tc.title || got.Message != tc.message || got.Metadata["orderId"] != "O-1" || got.Metadata["code"] != tc.code || got.Metadata["amountVnd"] != tc.amount || got.Channel != "IN_APP" {
 				t.Fatalf("got %+v", got)
 			}
 		})

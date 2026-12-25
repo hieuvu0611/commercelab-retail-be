@@ -39,6 +39,7 @@ type entryView struct {
 	At      time.Time `json:"at"`
 	Type    string    `json:"type"`
 	Message string    `json:"message"`
+	Detail  string    `json:"detail,omitempty"`
 }
 
 type parcelTrackingView struct {
@@ -101,6 +102,15 @@ func customerMessage(e timeline.Entry) string {
 		return "Your parcel is back at our warehouse"
 	}
 	return e.Type
+}
+
+const unspecifiedFailureReason = "Carrier delivery failed"
+
+func customerDetail(e timeline.Entry) string {
+	if e.Type != timeline.TypeDeliveryFailed || e.Detail == unspecifiedFailureReason {
+		return ""
+	}
+	return e.Detail
 }
 
 // registerTrackingRoute serves the customer's tracking view of their own order.
@@ -178,7 +188,7 @@ func parcelTrackingOf(s shipment.Shipment, entries []timeline.Entry) parcelTrack
 		v.Quantities[i] = q
 	}
 	for i, e := range entries {
-		v.Timeline[i] = entryView{At: e.At, Type: e.Type, Message: customerMessage(e)}
+		v.Timeline[i] = entryView{At: e.At, Type: e.Type, Message: customerMessage(e), Detail: customerDetail(e)}
 	}
 	return v
 }

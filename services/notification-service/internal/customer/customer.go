@@ -37,8 +37,17 @@ type Mailbox interface {
 }
 
 type message struct {
-	category, title, body string
-	mailed                bool
+	category, code, title, body string
+	mailed                      bool
+	amountVnd                   int64
+}
+
+func (m message) metadata(orderID string) map[string]any {
+	metadata := map[string]any{"orderId": orderID, "code": m.code}
+	if m.amountVnd > 0 {
+		metadata["amountVnd"] = m.amountVnd
+	}
+	return metadata
 }
 
 type Handler struct {
@@ -83,7 +92,7 @@ func (h *Handler) Handle(ctx context.Context, e events.DomainEvent) error {
 	msg, _ := compose(e, orderID, owner)
 	_, _, err = h.inbox.Dispatch(ctx, domain.NotificationItem{
 		EventID: e.EventID, RecipientID: userID, Category: msg.category, Title: msg.title, Message: msg.body,
-		Metadata: map[string]any{"orderId": orderID},
+		Metadata: msg.metadata(orderID),
 	})
 	if err != nil || h.mail == nil || !msg.mailed {
 		return err
@@ -95,42 +104,48 @@ func compose(e events.DomainEvent, orderID string, owner peers.Owner) (message, 
 	order := "Order " + orderID
 	switch e.EventType {
 	case events.EventOrderCreated:
-		body := order + " is received."
+		msg := message{category: categoryOrder, code: "ORDER_RECEIVED", title: "Order received", body: order + " is received."}
 		if owner.PaymentMethod == paymentPrepaid {
-			body += " Pay within 10 minutes to keep your items."
+			msg.code = "ORDER_RECEIVED_PREPAID"
+			msg.body += " Pay within 10 minutes to keep your items."
 		}
-		return message{categoryOrder, "Order received", body, false}, true
+		return msg, true
 	case events.EventPaymentUnknown30m:
-		return message{categoryPayment, "Payment being checked",
-			"We are checking your payment for order " + orderID + " for up to 30 minutes. Do not pay again.", true}, true
+		return message{category: categoryPayment, code: "PAYMENT_CHECKING", title: "Payment being checked",
+			body: "We are checking your payment for order " + orderID + " for up to 30 minutes. Do not pay again.", mailed: true}, true
 	case events.EventOrderConfirmed:
-		return message{categoryOrder, "Order confirmed", order + " is confirmed.", true}, true
+		return message{category: categoryOrder, code: "ORDER_CONFIRMED", title: "Order confirmed", body: order + " is confirmed.", mailed: true}, true
 	case events.EventOrderFailed:
 		if e.Payload["failureCode"] == failureUnknownExpiry {
-			return message{categoryOrder, "Order closed", order + " was closed because payment could not be verified within 30 minutes.", true}, true
+			return message{category: categoryOrder, code: "ORDER_CLOSED_UNVERIFIED", title: "Order closed",
+				body: order + " was closed because payment could not be verified within 30 minutes.", mailed: true}, true
 		}
-		return message{categoryOrder, "Order not completed", order + " was not completed.", true}, true
+		return message{category: categoryOrder, code: "ORDER_NOT_COMPLETED", title: "Order not completed", body: order + " was not completed.", mailed: true}, true
 	case events.EventPaymentLateRefundNeed:
-		return message{categoryPayment, "Refund due",
-			fmt.Sprintf("A late payment of %d VND for closed order %s will be returned to you.", amount(e, "amountVnd"), orderID), true}, true
+		refund := amount(e, "amountVnd")
+		return message{category: categoryPayment, code: "LATE_REFUND_DUE", title: "Refund due",
+			body: fmt.Sprintf("A late payment of %d VND for closed order %s will be returned to you.", refund, orderID), mailed: true, amountVnd: refund}, true
 	case events.EventPaymentRefunded:
-		return message{categoryPayment, "Refund paid", fmt.Sprintf("%d VND was refunded for order %s.", amount(e, "amountVnd"), orderID), true}, true
+		refund := amount(e, "amountVnd")
+		return message{category: categoryPayment, code: "REFUND_PAID", title: "Refund paid",
+			body: fmt.Sprintf("%d VND was refunded for order %s.", refund, orderID), mailed: true, amountVnd: refund}, true
 	case events.EventOrderCancelled:
-		body := order + " is cancelled."
+		msg := message{category: categoryOrder, code: "ORDER_CANCELLED", title: "Order cancelled", body: order + " is cancelled.", mailed: true}
 		if refund := amount(e, "refundAmountVnd"); refund > 0 {
-			body += fmt.Sprintf(" Refund due: %d VND.", refund)
+			msg.code, msg.amountVnd = "ORDER_CANCELLED_REFUND_DUE", refund
+			msg.body += fmt.Sprintf(" Refund due: %d VND.", refund)
 		}
-		return message{categoryOrder, "Order cancelled", body, true}, true
+		return msg, true
 	case events.EventOrderCancelRejected:
-		return message{categoryOrder, "Cancellation not possible", order + " was already handed to the carrier.", false}, true
+		return message{category: categoryOrder, code: "CANCEL_REJECTED", title: "Cancellation not possible", body: order + " was already handed to the carrier."}, true
 	case events.EventShipmentHandedOver:
-		return message{categoryShipment, "Parcel on its way", "A parcel of order " + orderID + " was handed to the carrier.", false}, true
+		return message{category: categoryShipment, code: "PARCEL_HANDED_OVER", title: "Parcel on its way", body: "A parcel of order " + orderID + " was handed to the carrier."}, true
 	case events.EventShipmentDelivered:
-		return message{categoryShipment, "Parcel delivered", "A parcel of order " + orderID + " was delivered.", true}, true
+		return message{category: categoryShipment, code: "PARCEL_DELIVERED", title: "Parcel delivered", body: "A parcel of order " + orderID + " was delivered.", mailed: true}, true
 	case events.EventExceptionCaseOpened:
 		if caseType := e.Payload["caseType"]; caseType == "DELIVERY_FAILED" || caseType == "PARTIAL_DELIVERY" {
-			return message{categoryShipment, "Delivery problem",
-				"A parcel of order " + orderID + " could not be delivered in full. Support will follow up.", true}, true
+			return message{category: categoryShipment, code: "DELIVERY_PROBLEM", title: "Delivery problem",
+				body: "A parcel of order " + orderID + " could not be delivered in full. Support will follow up.", mailed: true}, true
 		}
 	}
 	return message{}, false
