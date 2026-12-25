@@ -1,5 +1,6 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { isDatabaseTimeLimitError } from '../../database/query-limits';
 import { redactText } from '../privacy/pii-redactor';
 
 const codes: Record<number, string> = {
@@ -22,7 +23,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
       response.destroy();
       return;
     }
-    const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+    const status = exception instanceof HttpException
+      ? exception.getStatus()
+      : isDatabaseTimeLimitError(exception) ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.INTERNAL_SERVER_ERROR;
     const payload = exception instanceof HttpException ? exception.getResponse() : undefined;
     const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
     if (status >= 500) {

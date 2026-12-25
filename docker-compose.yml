@@ -46,6 +46,8 @@ x-jwt-env: &jwt-env
   JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-}
   JWT_REFRESH_SECRET_PREVIOUS: ${JWT_REFRESH_SECRET_PREVIOUS:-}
   DB_ACQUIRE_TIMEOUT: ${DB_ACQUIRE_TIMEOUT:-5s}
+  DB_STATEMENT_TIMEOUT: ${DB_STATEMENT_TIMEOUT:-15s}
+  DB_LOCK_TIMEOUT: ${DB_LOCK_TIMEOUT:-2s}
 
 # Shared secret for service-to-service calls (stock reservation, payment attempts). Mandatory like the JWT secrets.
 x-internal-env: &internal-env
@@ -507,6 +509,8 @@ services:
       NODE_OPTIONS: "--max-old-space-size=180"
       UV_THREADPOOL_SIZE: "2"
       BACKOFFICE_SUPPORT_PORT: "8088"
+      DB_STATEMENT_TIMEOUT: ${DB_STATEMENT_TIMEOUT:-15s}
+      DB_LOCK_TIMEOUT: ${DB_LOCK_TIMEOUT:-2s}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3100}
       DATABASE_URL_SUPPORT: "postgres://support_svc_user:${SUPPORT_DB_PASSWORD:-support_secret}@postgres:5432/commerce_lab?sslmode=disable&search_path=support"
       CLICKHOUSE_URL: "http://clickhouse:8123"

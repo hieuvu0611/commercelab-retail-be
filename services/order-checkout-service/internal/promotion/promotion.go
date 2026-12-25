@@ -29,6 +29,8 @@ var (
 	ErrBudgetExceeded   = errors.New("promotion campaign budget exceeded")
 	ErrQuotaExhausted   = errors.New("promotion campaign quota exhausted")
 	ErrCustomerLimitHit = errors.New("customer usage limit reached for promotion campaign")
+
+	ErrUnsupportedSegment = errors.New("customerSegment must be ALL or NEW_CUSTOMER")
 )
 
 type Campaign struct {
@@ -153,7 +155,14 @@ func NormalizeCode(code string) string {
 	return strings.ToUpper(strings.TrimSpace(code))
 }
 
+func SupportedSegment(segment string) bool {
+	return segment == "" || segment == SegmentAll || segment == SegmentNewCustomer
+}
+
 func ValidateFields(f Fields, isCreate bool) error {
+	if !SupportedSegment(f.CustomerSegment) {
+		return ErrUnsupportedSegment
+	}
 	if strings.TrimSpace(f.Name) == "" {
 		return errors.New("campaign name is required")
 	}
@@ -291,6 +300,9 @@ func checkEligibility(c Campaign, uses int64, isNewCustomer bool, subtotal int64
 	}
 	if subtotal < c.MinOrderVND {
 		return "MIN_ORDER_NOT_MET"
+	}
+	if !SupportedSegment(c.CustomerSegment) {
+		return "SEGMENT_UNSUPPORTED"
 	}
 	if c.CustomerSegment == SegmentNewCustomer && !isNewCustomer {
 		return "SEGMENT_NEW_CUSTOMER_ONLY"

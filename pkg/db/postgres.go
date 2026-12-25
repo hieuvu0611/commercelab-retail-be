@@ -41,10 +41,13 @@ func poolConfig(dsn string) (*pgxpool.Config, error) {
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 5 * time.Minute
 
-	limit, err := acquireTimeout()
+	limit, err := durationFromEnv(AcquireTimeoutEnvVar, defaultAcquireTimeout)
 	if err != nil {
 		return nil, err
 	}
 	cfg.ConnConfig.Tracer = acquireDeadline{limit: limit}
+	if err := setQueryLimits(cfg.ConnConfig.RuntimeParams); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }

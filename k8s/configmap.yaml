@@ -25,6 +25,8 @@ data:
   BACKOFFICE_SERVICE_URL: "http://backoffice-support-service:8088"
   NOTIFICATION_SERVICE_URL: "http://notification-service:8089"
   DB_ACQUIRE_TIMEOUT: "5s"
+  DB_STATEMENT_TIMEOUT: "15s"
+  DB_LOCK_TIMEOUT: "2s"
   AUTH_LOGIN_ADDRESS_LIMIT: "0"
   SMTP_ADDR: ""
   SMTP_TLS: "starttls"

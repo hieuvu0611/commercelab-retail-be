@@ -289,6 +289,8 @@ func (m *MemoryStore) Reserve(_ context.Context, campaignID, userID, orderID str
 			return ErrBudgetExceeded
 		case "CUSTOMER_LIMIT_REACHED":
 			return ErrCustomerLimitHit
+		case "SEGMENT_UNSUPPORTED":
+			return ErrUnsupportedSegment
 		default:
 			return ErrValidation
 		}

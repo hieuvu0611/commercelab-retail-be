@@ -15,7 +15,7 @@ func TestDeploymentSettingsAndMailEgressExist(t *testing.T) {
 		return string(content)
 	}
 	config := read("configmap.yaml")
-	for _, key := range []string{"SMTP_ADDR", "SMTP_TLS", "MAIL_FROM", "PUBLIC_WEB_URL", "AUTH_LOGIN_ADDRESS_LIMIT", "DB_ACQUIRE_TIMEOUT"} {
+	for _, key := range []string{"SMTP_ADDR", "SMTP_TLS", "MAIL_FROM", "PUBLIC_WEB_URL", "AUTH_LOGIN_ADDRESS_LIMIT", "DB_ACQUIRE_TIMEOUT", "DB_STATEMENT_TIMEOUT", "DB_LOCK_TIMEOUT"} {
 		if !strings.Contains(config, "  "+key+":") {
 			t.Errorf("configmap has no %s", key)
 		}
