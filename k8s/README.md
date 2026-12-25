@@ -19,7 +19,14 @@ kubectl apply -f /tmp/commercelab-secrets.yaml
 rm -f /tmp/commercelab-secrets.yaml
 ```
 
-2. Apply the full Kustomize stack:
+2. Run the database migrations. A Job template is immutable, so `migrate-job.yaml` uses `generateName` and is not part of the Kustomize stack; every release creates its own Job, which is removed one day after it finishes:
+
+```bash
+job="$(kubectl create -f k8s/migrate-job.yaml -o name)"
+kubectl -n commercelab-retail wait --for=condition=complete "$job" --timeout=300s
+```
+
+3. Apply the full Kustomize stack:
 
 ```bash
 kubectl apply -k k8s/

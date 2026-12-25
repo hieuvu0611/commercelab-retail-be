@@ -7,13 +7,17 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 )
 
+func variedKey(prefix string) string {
+	return prefix + "0123456789abcdefghijklmnopqrstuv"
+}
+
 func TestRefreshTokensSurviveAKeyRotationWhileThePreviousKeyIsConfigured(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	t.Setenv(config.AppEnvVar, "production")
-	oldKey, newKey := strings.Repeat("o", MinSecretBytes), strings.Repeat("n", MinSecretBytes)
+	oldKey, newKey := variedKey("old-"), variedKey("new-")
 	load := func(current, previous string) {
-		t.Setenv(AccessSecretEnvVar, strings.Repeat("a", MinSecretBytes))
+		t.Setenv(AccessSecretEnvVar, variedKey("access-"))
 		t.Setenv(RefreshSecretEnvVar, current)
 		t.Setenv(PreviousRefreshSecretEnvVar, previous)
 		l := config.NewLoader()
@@ -51,8 +55,8 @@ func TestAWeakPreviousRefreshKeyIsRefused(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	t.Setenv(config.AppEnvVar, "production")
-	t.Setenv(AccessSecretEnvVar, strings.Repeat("a", MinSecretBytes))
-	t.Setenv(RefreshSecretEnvVar, strings.Repeat("n", MinSecretBytes))
+	t.Setenv(AccessSecretEnvVar, variedKey("access-"))
+	t.Setenv(RefreshSecretEnvVar, variedKey("new-"))
 	t.Setenv(PreviousRefreshSecretEnvVar, "short")
 
 	l := config.NewLoader()

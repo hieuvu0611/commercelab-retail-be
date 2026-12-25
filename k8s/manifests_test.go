@@ -491,12 +491,12 @@ func readText(t *testing.T, filename string) string {
 func TestMigrationsRunOnceInTheirOwnJob(t *testing.T) {
 	var job string
 	for _, doc := range splitYAMLDocs(t, "migrate-job.yaml") {
-		if doc.kind == "Job" && doc.name == "db-migrate" {
+		if doc.kind == "Job" {
 			job = doc.raw
 		}
 	}
 	if job == "" {
-		t.Fatal("no Job named db-migrate")
+		t.Fatal("no migration Job")
 	}
 	for _, want := range []string{"restartPolicy: Never", "runAsNonRoot: true", "readOnlyRootFilesystem: true", "image: commercelab/db-migrate:local"} {
 		if !strings.Contains(job, want) {
@@ -511,8 +511,13 @@ func TestMigrationsRunOnceInTheirOwnJob(t *testing.T) {
 			t.Errorf("Job db-migrate does not read %s", dsn)
 		}
 	}
-	if !strings.Contains(readText(t, "kustomization.yaml"), "- migrate-job.yaml") {
-		t.Errorf("kustomization.yaml does not include migrate-job.yaml")
+	for _, want := range []string{"generateName: db-migrate-", "ttlSecondsAfterFinished:"} {
+		if !strings.Contains(job, want) {
+			t.Errorf("Job templates are immutable, so every run needs its own Job: missing %q", want)
+		}
+	}
+	if strings.Contains(readText(t, "kustomization.yaml"), "migrate-job.yaml") {
+		t.Errorf("kubectl apply rejects a generated name, so the Job must stay out of kustomization.yaml")
 	}
 	if regexp.MustCompile(`MIGRATE_ON_START\s+value:\s*"true"`).MatchString(readText(t, "deployments.yaml")) {
 		t.Errorf("a deployment still migrates on start")

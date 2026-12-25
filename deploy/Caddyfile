@@ -1,0 +1,42 @@
+{
+	email {$ACME_EMAIL}
+	servers {
+		trusted_proxies static 172.30.0.3/32
+	}
+}
+
+(hardening) {
+	@private path /metrics /metrics/* /internal/* */internal/*
+	respond @private 404
+	header Strict-Transport-Security "max-age=31536000"
+}
+
+{$SHOP_DOMAIN} {
+	import hardening
+	encode zstd gzip
+	reverse_proxy frontend:3000
+}
+
+{$API_DOMAIN} {
+	import hardening
+	encode zstd gzip
+	reverse_proxy api-gateway:8080
+}
+
+{$BACKOFFICE_DOMAIN} {
+	import hardening
+	encode zstd gzip
+	reverse_proxy backoffice-support-service:8088
+}
+
+{$NOTIFY_DOMAIN} {
+	import hardening
+	reverse_proxy notification-service:8089 {
+		flush_interval -1
+	}
+}
+
+{$FILES_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy object-storage:9000
+}
