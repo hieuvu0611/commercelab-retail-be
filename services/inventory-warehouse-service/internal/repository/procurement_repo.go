@@ -106,6 +106,35 @@ func (r *InventoryRepository) GetSupplier(ctx context.Context, id string) (domai
 
 // CreatePurchaseOrder records a new PO with lines.
 func (r *InventoryRepository) CreatePurchaseOrder(ctx context.Context, po domain.PurchaseOrder) (domain.PurchaseOrder, error) {
+	po, err := r.preparePurchaseOrder(po)
+	if err != nil {
+		return domain.PurchaseOrder{}, err
+	}
+
+	if r.pool == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.storePurchaseOrderInMemory(po), nil
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.PurchaseOrder{}, dependency.Wrap(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := insertPurchaseOrder(ctx, tx, po); err != nil {
+		return domain.PurchaseOrder{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.PurchaseOrder{}, dependency.Wrap(err)
+	}
+
+	return po, nil
+}
+
+func (r *InventoryRepository) preparePurchaseOrder(po domain.PurchaseOrder) (domain.PurchaseOrder, error) {
 	total, err := domain.ValidatePOLines(po.Lines)
 	if err != nil {
 		return domain.PurchaseOrder{}, err
@@ -123,30 +152,25 @@ func (r *InventoryRepository) CreatePurchaseOrder(ctx context.Context, po domain
 	now := r.now().UTC()
 	po.CreatedAt = now
 	po.UpdatedAt = now
+	return po, nil
+}
 
-	if r.pool == nil {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if sup, ok := r.suppliers[po.SupplierID]; ok {
-			po.SupplierName = sup.Name
-		}
-		cp := po
-		r.purchaseOrders[po.POID] = &cp
-		return po, nil
+func (r *InventoryRepository) storePurchaseOrderInMemory(po domain.PurchaseOrder) domain.PurchaseOrder {
+	if sup, ok := r.suppliers[po.SupplierID]; ok {
+		po.SupplierName = sup.Name
 	}
+	cp := po
+	r.purchaseOrders[po.POID] = &cp
+	return po
+}
 
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return domain.PurchaseOrder{}, dependency.Wrap(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, err = tx.Exec(ctx, `
+func insertPurchaseOrder(ctx context.Context, tx pgx.Tx, po domain.PurchaseOrder) error {
+	_, err := tx.Exec(ctx, `
 		INSERT INTO purchase_orders (po_id, supplier_id, warehouse_id, status, total_amount_vnd, created_by, notes, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 	`, po.POID, po.SupplierID, po.WarehouseID, po.Status, po.TotalAmountVND, po.CreatedBy, po.Notes, po.CreatedAt, po.UpdatedAt)
 	if err != nil {
-		return domain.PurchaseOrder{}, dependency.Wrap(err)
+		return dependency.Wrap(err)
 	}
 
 	for _, line := range po.Lines {
@@ -155,15 +179,10 @@ func (r *InventoryRepository) CreatePurchaseOrder(ctx context.Context, po domain
 			VALUES ($1, $2, $3, $4, 0, 0, 0, $5)
 		`, po.POID, line.SkuID, line.OrderedQty, line.UnitCostVND, po.CreatedAt)
 		if err != nil {
-			return domain.PurchaseOrder{}, dependency.Wrap(err)
+			return dependency.Wrap(err)
 		}
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return domain.PurchaseOrder{}, dependency.Wrap(err)
-	}
-
-	return po, nil
+	return nil
 }
 
 // GetPurchaseOrder retrieves a PO and its lines.
