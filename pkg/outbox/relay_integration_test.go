@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -183,5 +184,54 @@ func TestKafkaPublisherDeliversToRedpandaWithKeyAndHeaders(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRelayParksAnUnreadableRowAndHoldsItsAggregate(t *testing.T) {
+	pool, table := outboxTable(t)
+	ctx := context.Background()
+	at := time.Now()
+	bad := NewEvent("order.created.v1", "Order", "O-bad", at, map[string]any{})
+	held := NewEvent("order.confirmed.v1", "Order", "O-bad", at, map[string]any{})
+	other := NewEvent("order.created.v1", "Order", "O-other", at, map[string]any{})
+	for _, e := range []events.DomainEvent{bad, held, other} {
+		if err := Insert(ctx, pool, table, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE `+table+` SET payload = '[1]' WHERE event_id = $1`, bad.EventID); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	relay := NewRelay(pool, table, rec)
+	for range 2 {
+		if _, err := relay.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rec.ids) != 1 || rec.ids[0] != other.EventID {
+		t.Fatalf("published %v, want only %s", rec.ids, other.EventID)
+	}
+	var parked, pending int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FILTER (WHERE status = 'PARKED' AND last_error IS NOT NULL), COUNT(*) FILTER (WHERE status = 'PENDING') FROM `+table).Scan(&parked, &pending); err != nil || parked != 1 || pending != 1 {
+		t.Fatalf("parked = %d pending = %d, %v", parked, pending, err)
+	}
+}
+
+func TestReplayParkedReturnsARowToTheRelay(t *testing.T) {
+	pool, _ := outboxTable(t)
+	ctx := context.Background()
+	e := NewEvent("order.created.v1", "Order", "O-replay", time.Now(), map[string]any{})
+	if err := Insert(ctx, pool, OrdersTable, e); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM `+OrdersTable+` WHERE event_id = $1`, e.EventID)
+	})
+	if _, err := pool.Exec(ctx, `UPDATE `+OrdersTable+` SET status = 'PARKED' WHERE event_id = $1`, e.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := ReplayParked(ctx, pool, OrdersTable, e.EventID); err != nil || rows != 1 {
+		t.Fatalf("replayed %d rows, %v", rows, err)
 	}
 }

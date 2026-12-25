@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/inventory-warehouse-service/internal/repository"
@@ -65,12 +66,15 @@ func TestOnlyAnOpenShortageRaisedSinceTheIntakeStartedBlocksStock(t *testing.T) 
 		"history":               {caseStates{status: "OPEN"}, []events.DomainEvent{history, history}, 0},
 		"already resolved":      {caseStates{status: "CLOSED"}, []events.DomainEvent{fresh}, 0},
 		"case unknown":          {caseStates{}, []events.DomainEvent{fresh}, 0},
-		"other case types":      {caseStates{status: "OPEN"}, []events.DomainEvent{shortageEvent("DELIVERY_FAILED", now), incomplete}, 0},
+		"other case types":      {caseStates{status: "OPEN"}, []events.DomainEvent{shortageEvent("DELIVERY_FAILED", now)}, 0},
 	} {
 		got, err := blockedAfter(t, tc.cases, tc.stream...)
 		if err != nil || got != tc.want {
 			t.Errorf("%s: blocked %d (want %d), err %v", name, got, tc.want, err)
 		}
+	}
+	if got, err := blockedAfter(t, caseStates{status: "OPEN"}, incomplete); !eventconsumer.IsPermanent(err) || got != 0 {
+		t.Fatalf("an incomplete shortage must be parked: blocked %d, err %v", got, err)
 	}
 	if got, err := blockedAfter(t, caseStates{err: errors.New("fulfillment is down")}, fresh); err == nil || got != 0 {
 		t.Fatalf("a failed lookup must be retried: blocked %d, err %v", got, err)

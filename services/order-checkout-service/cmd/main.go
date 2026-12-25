@@ -103,6 +103,7 @@ func main() {
 	)
 	if pool != nil {
 		defer pool.Close()
+		httpserver.RequireReady("postgres", pool.Ping)
 		store = voucher.NewPostgresStore(pool)
 		promoStore = promotion.NewPostgresStore(pool)
 		orderStore = orders.NewPostgresStore(pool)
@@ -117,6 +118,7 @@ func main() {
 	}
 	if mongoStore != nil {
 		defer func() { _ = mongoStore.Close(context.Background()) }()
+		httpserver.RequireReady("mongodb", mongoStore.Ping)
 		mongoSnapshots, err := snapshot.NewMongoStore(ctx, mongoStore)
 		if err != nil {
 			log.Fatalf("[order-checkout-service] snapshot store: %v", err)

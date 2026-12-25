@@ -2,11 +2,12 @@ package privacy
 
 import (
 	"context"
-	"log"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/snapshot"
 )
 
@@ -25,8 +26,7 @@ func (h *Handler) Handle(ctx context.Context, e events.DomainEvent) error {
 		userID = strings.TrimSpace(e.AggregateID)
 	}
 	if userID == "" {
-		log.Printf("[order-privacy] skipping %s (%s): missing userId", e.EventType, e.EventID)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("%s has no userId", e.EventType))
 	}
 
 	erasedAt := payloadTime(e.Payload, "erasedAt")

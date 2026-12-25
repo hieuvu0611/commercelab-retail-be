@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { resolveInternalServiceToken } from '../../common/guards/jwt-auth.guard';
+import { outboundSignal } from '../../common/http/outbound-timeout';
 
 export interface PaymentSummaryView {
   orderId: string;
@@ -92,7 +93,7 @@ export class PaymentClient {
 
     const summaryRes = await fetch(
       `${baseUrl}/api/v1/payments/orders/${encodeURIComponent(orderId)}/summary`,
-      { headers },
+      { headers, signal: outboundSignal() },
     );
     if (summaryRes.ok) {
       const json = (await summaryRes.json()) as { data?: Record<string, any> };
@@ -102,7 +103,7 @@ export class PaymentClient {
 
     const attemptRes = await fetch(
       `${baseUrl}/api/v1/payments/orders/${encodeURIComponent(orderId)}/attempt`,
-      { headers },
+      { headers, signal: outboundSignal() },
     );
     if (!attemptRes.ok) return;
     const json = (await attemptRes.json()) as {
@@ -128,7 +129,7 @@ export class PaymentClient {
     if (!this.isRemoteEnabled()) return this.getSummary(orderId);
     const res = await fetch(
       `${this.remoteBaseUrl()}/api/v1/payments/orders/${encodeURIComponent(orderId)}/summary`,
-      { headers: this.internalHeaders() },
+      { headers: this.internalHeaders(), signal: outboundSignal() },
     );
     if (res.status === 404) return undefined;
     if (!res.ok) {
@@ -154,6 +155,7 @@ export class PaymentClient {
           method: 'POST',
           headers: this.internalHeaders(),
           body: JSON.stringify({ amountVnd, referenceId }),
+          signal: outboundSignal(),
         },
       );
       const json = (await res.json().catch(() => ({}))) as {
@@ -213,6 +215,7 @@ export class PaymentClient {
           method: 'POST',
           headers: this.internalHeaders(),
           body: JSON.stringify({ amountVnd, referenceId, reason }),
+          signal: outboundSignal(),
         },
       );
       const json = (await res.json().catch(() => ({}))) as {

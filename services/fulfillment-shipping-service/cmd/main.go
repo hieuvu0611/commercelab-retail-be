@@ -125,6 +125,7 @@ func main() {
 	var store shipment.Store = shipment.NewMemoryStore()
 	if pool != nil {
 		defer pool.Close()
+		httpserver.RequireReady("postgres", pool.Ping)
 		store = shipment.NewPostgresStore(pool)
 		if err := outbox.Start(ctx, "fulfillment-shipping-service", pool, shipment.OutboxTable); err != nil {
 			log.Fatalf("[fulfillment-shipping-service] %v", err)

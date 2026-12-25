@@ -1,4 +1,4 @@
-.PHONY: seed seed-accounts migrate test-integration infra-up infra-down benchmark-up benchmark-down benchmark-stats build test run-gateway run-iam run-catalog run-inventory run-order run-payment run-fulfillment run-ledger run-notification run-backoffice
+.PHONY: seed seed-accounts migrate dlq test-integration infra-up infra-down benchmark-up benchmark-down benchmark-stats build test run-gateway run-iam run-catalog run-inventory run-order run-payment run-fulfillment run-ledger run-notification run-backoffice
 
 infra-up:
 	docker compose up -d
@@ -28,6 +28,9 @@ migrate:
 
 test:
 	$(GO_ENV) go test -v -race ./...
+
+dlq:
+	$(GO_ENV) go run ./cmd/dlq $(ARGS)
 
 # Load the demo catalog (categories, ~30 products with variants, prices, placeholder images) and its opening stock
 # (mixed in stock / low / out) into the inventory schema. Idempotent.

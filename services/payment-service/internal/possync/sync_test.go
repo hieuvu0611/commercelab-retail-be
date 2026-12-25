@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/attempt"
 )
 
@@ -44,14 +45,16 @@ func TestHandleIgnoresOtherAndMalformedEvents(t *testing.T) {
 	other := saleEvent(map[string]any{"orderId": "ord-pos-1", "paymentMethod": "POS_CASH", "totalVnd": float64(1000)})
 	other.EventType = events.EventPaymentCaptured
 
+	if err := handler.Handle(ctx, other); err != nil {
+		t.Fatal(err)
+	}
 	for _, event := range []events.DomainEvent{
-		other,
 		saleEvent(map[string]any{"orderId": "ord-pos-1", "paymentMethod": "COD", "totalVnd": float64(1000)}),
 		saleEvent(map[string]any{"orderId": "ord-pos-1", "paymentMethod": "POS_CASH"}),
 		saleEvent(map[string]any{"paymentMethod": "POS_CASH", "totalVnd": float64(1000)}),
 	} {
-		if err := handler.Handle(ctx, event); err != nil {
-			t.Fatal(err)
+		if err := handler.Handle(ctx, event); !eventconsumer.IsPermanent(err) {
+			t.Fatalf("err = %v, want a permanent failure", err)
 		}
 	}
 

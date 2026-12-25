@@ -1,5 +1,6 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { resolveInternalServiceToken } from '../../common/guards/jwt-auth.guard';
+import { outboundSignal } from '../../common/http/outbound-timeout';
 
 export interface OrderDetail {
   orderId: string;
@@ -69,6 +70,7 @@ export class OrderClient {
         method: body ? 'POST' : 'GET',
         headers: { 'Content-Type': 'application/json', 'X-Internal-Token': resolveInternalServiceToken(false) },
         ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: outboundSignal(),
       });
     } catch (error) {
       throw new ServiceUnavailableException(`${service} did not answer: ${error instanceof Error ? error.message : error}`);

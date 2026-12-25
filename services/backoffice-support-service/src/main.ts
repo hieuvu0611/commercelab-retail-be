@@ -4,11 +4,13 @@ import { AppModule } from './app.module';
 import { corsOptions } from './common/http/cors';
 import { configureHttpFoundation } from './common/http/http-foundation';
 import { validateAuthSecrets } from './common/guards/jwt-auth.guard';
+import { readiness } from './common/http/readiness';
 
 function drainOnTerminate(app: INestApplication): void {
   const drainMs = Number(process.env.SHUTDOWN_DRAIN_SECONDS || 0) * 1000;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {
+      readiness.drain();
       setTimeout(() => {
         void app.close().then(() => process.exit(0));
       }, drainMs);

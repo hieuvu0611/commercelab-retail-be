@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 )
 
@@ -70,9 +71,12 @@ func TestEachSourceBecomesItsCase(t *testing.T) {
 	for _, ignored := range []events.DomainEvent{
 		{EventID: "evt-2", EventType: events.EventOrderCreated, Payload: map[string]any{"orderId": "O-1"}},
 		caseEvent(map[string]any{"orderId": "O-1", "reason": "SOMETHING_ELSE"}),
-		caseEvent(map[string]any{"caseType": "PICK_SHORTAGE"}),
 	} {
-		for _, handle := range []func(context.Context, events.DomainEvent) error{feed.Order, feed.Shipment, feed.Inventory} {
+		handlers := []func(context.Context, events.DomainEvent) error{feed.Order, feed.Shipment}
+		if ignored.EventType != events.EventExceptionCaseOpened {
+			handlers = append(handlers, feed.Inventory)
+		}
+		for _, handle := range handlers {
 			if err := handle(ctx, ignored); err != nil {
 				t.Fatal(err)
 			}
@@ -81,16 +85,19 @@ func TestEachSourceBecomesItsCase(t *testing.T) {
 	if len(got) != before {
 		t.Fatalf("ignored events posted %+v", got[before:])
 	}
+	if err := feed.Shipment(ctx, caseEvent(map[string]any{"caseType": "PICK_SHORTAGE"})); !eventconsumer.IsPermanent(err) || len(got) != before {
+		t.Fatalf("an incomplete case event must be parked: %v", err)
+	}
 }
 
-func TestOnlyAPermanentRejectionIsDropped(t *testing.T) {
+func TestOnlyAPermanentRejectionIsParked(t *testing.T) {
 	status, got := 0, []Case{}
 	feed := NewHandler(backoffice(t, &status, &got))
 	event := caseEvent(map[string]any{"caseId": "CASE-TRF-1", "caseType": "TRANSFER_DISCREPANCY", "referenceId": "TRF-1", "reason": "short"})
-	for code, retried := range map[int]bool{500: true, 401: true, 400: false, 422: false} {
+	for code, parked := range map[int]bool{500: false, 401: false, 400: true, 422: true} {
 		status = code
-		if err := feed.Inventory(context.Background(), event); (err != nil) != retried {
-			t.Errorf("status %d: err = %v, want retry %v", code, err, retried)
+		if err := feed.Inventory(context.Background(), event); err == nil || eventconsumer.IsPermanent(err) != parked {
+			t.Errorf("status %d: err = %v, want parked %v", code, err, parked)
 		}
 	}
 }

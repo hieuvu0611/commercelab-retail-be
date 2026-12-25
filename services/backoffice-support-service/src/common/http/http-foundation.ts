@@ -33,10 +33,10 @@ export function configureHttpFoundation(app: INestApplication): void {
     const started = process.hrtime.bigint();
     res.on('finish', () => {
       const elapsedNs = Number(process.hrtime.bigint() - started);
-      if (req.path !== '/metrics') {
+      if (req.path !== '/metrics' && req.path !== '/ready') {
         defaultObservabilityRegistry.recordHttpRequest(req.method, req.path, res.statusCode, elapsedNs / 1e9);
       }
-      if ((req.path === '/health' || req.path === '/metrics') && res.statusCode < 400) return;
+      if (['/health', '/ready', '/metrics'].includes(req.path) && res.statusCode < 400) return;
       const durationMs = (elapsedNs / 1e6).toFixed(2);
       console.log(
         `http method=${req.method} path=${redactText(req.path)} status=${res.statusCode} durationMs=${durationMs} correlationId=${id} traceId=${trace.traceId}`,

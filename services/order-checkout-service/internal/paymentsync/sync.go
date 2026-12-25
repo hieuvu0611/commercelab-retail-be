@@ -4,10 +4,11 @@ package paymentsync
 
 import (
 	"context"
-	"log"
+	"errors"
+	"fmt"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
-	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/checkout"
 )
 
@@ -19,8 +20,6 @@ type RefundApplier interface {
 // Handler handles payment events.
 type Handler struct{ Refunds RefundApplier }
 
-// Handle implements eventconsumer.Handler. Retryable (dependency) errors are returned so the event is tried
-// again; anything that can never succeed is logged and skipped so it cannot block the stream.
 func (h *Handler) Handle(ctx context.Context, e events.DomainEvent) error {
 	if e.EventType != events.EventPaymentRefunded {
 		return nil
@@ -30,13 +29,11 @@ func (h *Handler) Handle(ctx context.Context, e events.DomainEvent) error {
 	pending, okPending := number(e.Payload["refundPendingVnd"])
 	captured, okCaptured := number(e.Payload["capturedVnd"])
 	if orderID == "" || !okRefunded || !okPending || !okCaptured {
-		log.Printf("[order] skipping %s of order %q: unreadable payload", e.EventType, orderID)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("%s of order %q has an unreadable payload", e.EventType, orderID))
 	}
 	err := h.Refunds.ApplyRefund(ctx, orderID, checkout.RefundReport{RefundedVND: refunded, PendingVND: pending, CapturedVND: captured})
-	if err != nil && !dependency.IsUnavailable(err) {
-		log.Printf("[order] refund event for order %s could not be applied: %v", orderID, err)
-		return nil
+	if errors.Is(err, checkout.ErrRefundUnknownOrder) || errors.Is(err, checkout.ErrRefundOutOfRange) {
+		return eventconsumer.Permanent(err)
 	}
 	return err
 }

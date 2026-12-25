@@ -58,8 +58,7 @@ func pickShortageHandler(repo *repository.InventoryRepository, cases shortageCas
 		skuID, _ := e.Payload["skuId"].(string)
 		quantity, _ := e.Payload["quantity"].(float64)
 		if caseID == "" || orderID == "" || warehouseID == "" || skuID == "" || int64(quantity) <= 0 {
-			log.Printf("[inventory-warehouse-service] skipping %s: incomplete picking shortage", e.EventID)
-			return nil
+			return eventconsumer.Permanent(errors.New("incomplete picking shortage"))
 		}
 		since, err := repo.PickShortageIntakeSince(ctx)
 		if err != nil {

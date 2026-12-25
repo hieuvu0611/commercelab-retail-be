@@ -32,24 +32,23 @@ func NewRelay(pool *pgxpool.Pool, table string, pub Publisher) *Relay {
 	return &Relay{pool: pool, table: table, pub: pub, batch: DefaultBatch}
 }
 
-// RunOnce publishes up to one batch in id order and returns how many rows were marked PUBLISHED. It stops at the
-// first publish failure so the order is kept; the failed row stays PENDING (its attempts counter grows) and is
-// retried by the next pass. A row is marked PUBLISHED in the same transaction that claimed it, so a crash after
-// publishing but before commit republishes it: delivery is at least once and the event id lets consumers dedupe.
 func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return 0, dependency.Wrap(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT id, event_id, event_type, aggregate_type, aggregate_id, payload, occurred_at FROM `+r.table+`
-		WHERE status = 'PENDING' ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, r.batch)
+	rows, err := tx.Query(ctx, `SELECT id, event_id, event_type, aggregate_type, aggregate_id, payload, occurred_at FROM `+r.table+` AS pending
+		WHERE status = 'PENDING' AND NOT EXISTS (SELECT 1 FROM `+r.table+` AS parked WHERE parked.status = 'PARKED'
+			AND parked.aggregate_type = pending.aggregate_type AND parked.aggregate_id = pending.aggregate_id AND parked.id < pending.id)
+		ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, r.batch)
 	if err != nil {
 		return 0, dependency.Wrap(err)
 	}
 	type claimed struct {
-		id int64
-		e  events.DomainEvent
+		id        int64
+		e         events.DomainEvent
+		decodeErr error
 	}
 	var batch []claimed
 	for rows.Next() {
@@ -59,10 +58,7 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 			rows.Close()
 			return 0, dependency.Wrap(err)
 		}
-		if err := json.Unmarshal(payload, &c.e.Payload); err != nil {
-			rows.Close()
-			return 0, err
-		}
+		c.decodeErr = json.Unmarshal(payload, &c.e.Payload)
 		batch = append(batch, c)
 	}
 	rows.Close()
@@ -72,20 +68,35 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 
 	published := 0
 	var publishErr error
+	blocked := map[string]bool{}
 	for _, c := range batch {
-		value, err := json.Marshal(c.e)
-		if err != nil {
-			publishErr = err
-			break
+		aggregate := c.e.AggregateType + "/" + c.e.AggregateID
+		if blocked[aggregate] {
+			continue
 		}
-		err = r.pub.Publish(ctx, TopicFor(c.e.AggregateType), c.e.AggregateID, value,
-			map[string]string{"event-id": c.e.EventID, "event-type": c.e.EventType})
-		if err != nil {
-			publishErr = err
-			if _, uerr := tx.Exec(ctx, `UPDATE `+r.table+` SET attempts = attempts + 1 WHERE id = $1`, c.id); uerr != nil {
-				return published, dependency.Wrap(uerr)
+		value, rowErr := []byte(nil), c.decodeErr
+		if rowErr == nil {
+			value, rowErr = json.Marshal(c.e)
+		}
+		if rowErr == nil {
+			err = r.pub.Publish(ctx, TopicFor(c.e.AggregateType), c.e.AggregateID, value,
+				map[string]string{"event-id": c.e.EventID, "event-type": c.e.EventType})
+			if err != nil && !isRowFailure(err) {
+				publishErr = err
+				if _, uerr := tx.Exec(ctx, `UPDATE `+r.table+` SET attempts = attempts + 1 WHERE id = $1`, c.id); uerr != nil {
+					return published, dependency.Wrap(uerr)
+				}
+				break
 			}
-			break
+			rowErr = err
+		}
+		if rowErr != nil {
+			if _, err := tx.Exec(ctx, `UPDATE `+r.table+` SET status = 'PARKED', attempts = attempts + 1, last_error = $2 WHERE id = $1`, c.id, rowErr.Error()); err != nil {
+				return published, dependency.Wrap(err)
+			}
+			log.Printf("[outbox] %s: PARKED event %s (%s): %v", r.table, c.e.EventID, c.e.EventType, rowErr)
+			blocked[aggregate] = true
+			continue
 		}
 		if _, err := tx.Exec(ctx, `UPDATE `+r.table+` SET status = 'PUBLISHED', published_at = NOW() WHERE id = $1`, c.id); err != nil {
 			return published, dependency.Wrap(err)

@@ -5,10 +5,10 @@ package codsync
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
-	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/attempt"
 )
 
@@ -40,20 +40,14 @@ func (h *Handler) Handle(ctx context.Context, e events.DomainEvent) error {
 func (h *Handler) applyCOD(ctx context.Context, e events.DomainEvent, outcome attempt.Outcome) error {
 	orderID, _ := e.Payload["orderId"].(string)
 	if orderID == "" {
-		log.Printf("[payment] skipping %s: missing orderId", e.EventType)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("%s has no orderId", e.EventType))
 	}
 	cur, err := h.Store.GetByOrder(ctx, orderID)
 	if errors.Is(err, attempt.ErrNotFound) {
-		log.Printf("[payment] skipping %s for unknown order %s", e.EventType, orderID)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("%s names unknown order %s: %w", e.EventType, orderID, err))
 	}
 	if err != nil {
-		if dependency.IsUnavailable(err) {
-			return err
-		}
-		log.Printf("[payment] lookup attempt for order %s failed: %v", orderID, err)
-		return nil
+		return fmt.Errorf("look up the attempt of order %s: %w", orderID, err)
 	}
 
 	var updated attempt.Attempt
@@ -72,19 +66,12 @@ func (h *Handler) applyCOD(ctx context.Context, e events.DomainEvent, outcome at
 		updated, _, err = h.Store.Apply(ctx, cur.AttemptID, outcome, amount, e.EventID)
 	}
 	if err != nil {
-		if dependency.IsUnavailable(err) {
-			return err
-		}
-		log.Printf("[payment] applying %s to attempt %s failed: %v", outcome, cur.AttemptID, err)
-		return nil
+		return fmt.Errorf("apply %s to attempt %s: %w", outcome, cur.AttemptID, err)
 	}
 
 	if h.Orders != nil {
 		if err := h.Orders.PaymentOutcome(ctx, updated); err != nil {
-			if dependency.IsUnavailable(err) {
-				return err
-			}
-			log.Printf("[payment] notify order %s after COD %s failed: %v", orderID, outcome, err)
+			return fmt.Errorf("notify order %s after COD %s: %w", orderID, outcome, err)
 		}
 	}
 	return nil

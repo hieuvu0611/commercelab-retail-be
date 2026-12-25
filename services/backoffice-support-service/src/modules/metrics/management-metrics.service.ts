@@ -2,6 +2,7 @@ import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common'
 import { DatabaseService } from '../../database/database.service';
 import { ExceptionCasesService } from '../exception-cases/exception-cases.service';
 import { resolveInternalServiceToken } from '../../common/guards/jwt-auth.guard';
+import { outboundSignal } from '../../common/http/outbound-timeout';
 
 export interface ManagementMetricsResponse {
   overview: {
@@ -79,7 +80,7 @@ export class ManagementMetricsService {
   private async fetchJson(url: string, headers: Record<string, string>, label: string): Promise<any> {
     let res: Response;
     try {
-      res = await fetch(url, { headers });
+      res = await fetch(url, { headers, signal: outboundSignal() });
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'network error';
       this.logger.warn(`Upstream ${label} unreachable: ${detail}`);

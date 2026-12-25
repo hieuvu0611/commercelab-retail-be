@@ -1,10 +1,13 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Pool, PoolClient, QueryResult } from 'pg';
 import { queryLimits } from './query-limits';
+import { maxConnections } from './pool-size';
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private pool: Pool | null = null;
+  private connected = false;
+  private pinging = false;
 
   onModuleInit() {
     const connectionString =
@@ -13,7 +16,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     this.pool = new Pool({
       connectionString,
-      max: 10,
+      max: maxConnections(),
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
       ...queryLimits(),
@@ -21,6 +24,19 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     this.pool.on('error', (err) => {
       console.error('[database-service] Unexpected pg client error:', err.message);
+    });
+    this.refreshConnectionState();
+  }
+
+  lastKnownConnected(): boolean {
+    return this.connected;
+  }
+
+  refreshConnectionState(): void {
+    if (this.pinging) return;
+    this.pinging = true;
+    void this.ping().finally(() => {
+      this.pinging = false;
     });
   }
 
@@ -45,10 +61,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (!this.pool) return false;
     try {
       const res = await this.pool.query('SELECT 1 as ok');
-      return res.rows[0]?.ok === 1;
+      this.connected = res.rows[0]?.ok === 1;
     } catch {
-      return false;
+      this.connected = false;
     }
+    return this.connected;
   }
 
   async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {

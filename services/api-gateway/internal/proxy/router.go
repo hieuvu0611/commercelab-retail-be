@@ -1,10 +1,13 @@
 package proxy
 
 import (
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
@@ -36,13 +39,35 @@ func DefaultTargetsFromEnv() ServiceTargets {
 	}
 }
 
+const (
+	DefaultUpstreamTimeout = 30 * time.Second
+	dialTimeout            = 3 * time.Second
+)
+
+func NewTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	transport.MaxIdleConnsPerHost = 16
+	return transport
+}
+
+func isUpstreamTimeout(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 type Router struct {
 	targets   ServiceTargets
 	Transport http.RoundTripper
 }
 
 func NewRouter(targets ServiceTargets) *Router {
-	return &Router{targets: targets}
+	return &Router{targets: targets, Transport: NewTransport(DefaultUpstreamTimeout)}
 }
 
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -83,10 +108,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	if rt.Transport != nil {
-		proxy.Transport = rt.Transport
-	}
+	proxy.Transport = rt.Transport
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
+		if isUpstreamTimeout(proxyErr) {
+			response.Error(rw, req, http.StatusGatewayTimeout, "UPSTREAM_TIMEOUT", "The service did not answer in time", nil)
+			return
+		}
 		response.Error(rw, req, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "The service is temporarily unavailable: "+proxyErr.Error(), nil)
 	}
 	proxy.ServeHTTP(w, r)

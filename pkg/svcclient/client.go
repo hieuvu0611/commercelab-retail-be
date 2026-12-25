@@ -33,6 +33,9 @@ type Config struct {
 	Timeout    time.Duration
 	MaxRetries int
 	RetryDelay time.Duration
+
+	BreakerThreshold int
+	BreakerCooldown  time.Duration
 }
 
 // Options describe one call.
@@ -66,8 +69,9 @@ func (e *APIError) Is(target error) bool {
 
 // Client is safe for concurrent use.
 type Client struct {
-	http *http.Client
-	cfg  Config
+	http     *http.Client
+	cfg      Config
+	breakers breakers
 }
 
 // New returns a client.
@@ -78,7 +82,14 @@ func New(cfg Config) *Client {
 	if cfg.RetryDelay <= 0 {
 		cfg.RetryDelay = DefaultRetryDelay
 	}
-	return &Client{http: &http.Client{Timeout: cfg.Timeout}, cfg: cfg}
+	if cfg.BreakerThreshold <= 0 {
+		cfg.BreakerThreshold = DefaultBreakerThreshold
+	}
+	if cfg.BreakerCooldown <= 0 {
+		cfg.BreakerCooldown = DefaultBreakerCooldown
+	}
+	return &Client{http: &http.Client{Timeout: cfg.Timeout}, cfg: cfg,
+		breakers: breakers{threshold: cfg.BreakerThreshold, cooldown: cfg.BreakerCooldown}}
 }
 
 func retryable(method string, o Options) bool {
@@ -108,10 +119,10 @@ func (c *Client) Do(ctx context.Context, method, url string, o Options, in, out 
 			select {
 			case <-ctx.Done():
 				return Response{}, dependency.Wrap(ctx.Err())
-			case <-time.After(c.cfg.RetryDelay):
+			case <-time.After(backoff(c.cfg.RetryDelay, i)):
 			}
 		}
-		res, again, err := c.once(ctx, method, url, o, payload, out)
+		res, again, err := c.guarded(ctx, method, url, o, payload, out)
 		if err == nil {
 			return res, nil
 		}

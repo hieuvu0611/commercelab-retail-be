@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/domain"
 	"github.com/hieuvu0611/commercelab-retail-be/services/ledger-reconciliation-service/internal/repository"
 )
@@ -56,10 +57,6 @@ func TestPaymentHandlerPostsEveryMoneyEventOnce(t *testing.T) {
 			events:  []events.DomainEvent{moneyEvent("e7", events.EventPaymentUnknown30m, "PREPAID", 660000)},
 			entries: 0, balances: map[string]int64{"1120": 0},
 		},
-		"no amount": {
-			events:  []events.DomainEvent{moneyEvent("e8", events.EventPaymentCaptured, "PREPAID", 0)},
-			entries: 0, balances: map[string]int64{"1120": 0},
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -95,5 +92,16 @@ func TestPaymentHandlerKeepsCashRefundsOffTheGateway(t *testing.T) {
 	movement, stored := repo.Movement("e11")
 	if !stored || movement.Channel != domain.ChannelTill || movement.Kind != domain.KindRefund {
 		t.Fatalf("movement = %+v stored=%v", movement, stored)
+	}
+}
+
+func TestPaymentHandlerParksAMoneyEventItCannotPost(t *testing.T) {
+	repo := repository.NewLedgerRepository(nil)
+	err := (&PaymentHandler{Repo: repo}).Handle(context.Background(), moneyEvent("e8", events.EventPaymentCaptured, "PREPAID", 0))
+	if !eventconsumer.IsPermanent(err) {
+		t.Fatalf("err = %v, want a permanent failure", err)
+	}
+	if _, total, listErr := repo.ListJournalEntries(context.Background(), "", 50, 0); listErr != nil || total != 0 {
+		t.Fatalf("entries = %d, %v", total, listErr)
 	}
 }

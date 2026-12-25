@@ -3,7 +3,7 @@ package checkout
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/ids"
@@ -346,6 +346,11 @@ func refundSettled(paymentStatus string) bool {
 	return paymentStatus == PayRefunded || paymentStatus == PayPartiallyRefunded
 }
 
+var (
+	ErrRefundUnknownOrder = errors.New("refund report names an unknown order")
+	ErrRefundOutOfRange   = errors.New("refund report does not fit the captured amount")
+)
+
 // ApplyRefund stores a payout on the order: REFUNDED when nothing is owed any more, PARTIALLY_REFUNDED while some
 // is. A report that would refund more than was captured, or is negative, is dropped (it can never become valid,
 // and retrying it would block the event stream); an unknown order is skipped. Only retryable errors are returned.
@@ -353,16 +358,14 @@ func (s *Service) ApplyRefund(ctx context.Context, orderID string, r RefundRepor
 	defer s.locks.lock(orderID)()
 	o, err := s.Orders.Get(ctx, orderID)
 	if errors.Is(err, orders.ErrNotFound) {
-		log.Printf("[order] refund report names unknown order %q; skipped", orderID)
-		return nil
+		return fmt.Errorf("%w: %s", ErrRefundUnknownOrder, orderID)
 	}
 	if err != nil {
 		return err
 	}
 	ceiling := max(o.CapturedVND, r.CapturedVND)
 	if r.RefundedVND < 0 || r.PendingVND < 0 || r.RefundedVND+r.PendingVND > ceiling {
-		log.Printf("[order] refund report for order %s is above the captured amount; ignored", orderID)
-		return nil
+		return fmt.Errorf("%w: order %s", ErrRefundOutOfRange, orderID)
 	}
 	status := o.PaymentStatus
 	switch {

@@ -16,6 +16,7 @@ import { resolveInternalServiceToken } from '../../common/guards/jwt-auth.guard'
 import { PoolClient } from 'pg';
 import { priceDecision } from './refund-math';
 import { lockOrder, refreshCeilings, reserveCeiling } from './return-ceiling';
+import { outboundSignal } from '../../common/http/outbound-timeout';
 
 export interface OrderLineCeiling {
   orderId: string;
@@ -276,9 +277,10 @@ export class ReturnsRmaService implements OnModuleInit {
     }
 
     const [orderRes, trackingRes] = await Promise.all([
-      fetch(`${orderUrl}/api/v1/orders/${encodeURIComponent(orderId)}`, { headers }),
+      fetch(`${orderUrl}/api/v1/orders/${encodeURIComponent(orderId)}`, { headers, signal: outboundSignal() }),
       fetch(`${fulfillmentUrl}/api/v1/shipments/internal/orders/${encodeURIComponent(orderId)}`, {
         headers: { 'X-Internal-Token': resolveInternalServiceToken(false) },
+        signal: outboundSignal(),
       }),
     ]);
 
@@ -781,6 +783,7 @@ export class ReturnsRmaService implements OnModuleInit {
         'Idempotency-Key': encodeURIComponent(JSON.stringify([returnId, path, skuId])),
       },
       body: JSON.stringify({ warehouseId, skuId, quantity }),
+      signal: outboundSignal(),
     });
     if (!res.ok) {
       const json = (await res.json().catch(() => ({}))) as { message?: string };

@@ -3,9 +3,10 @@ package possync
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/attempt"
 )
 
@@ -25,8 +26,7 @@ func (h *Handler) Handle(ctx context.Context, e events.DomainEvent) error {
 		OrderID: orderID, CashierID: cashierID, PaymentMethod: method, AmountVND: int64(amount), SoldAt: e.OccurredAt,
 	})
 	if errors.Is(err, attempt.ErrInvalidOutcome) {
-		log.Printf("[payment] skipping invalid %s event %s for order %q", e.EventType, e.EventID, orderID)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("invalid %s of order %q: %w", e.EventType, orderID, err))
 	}
 	return err
 }

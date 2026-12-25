@@ -4,11 +4,13 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
 	"github.com/hieuvu0611/commercelab-retail-be/services/fulfillment-shipping-service/internal/shipment"
 	"github.com/hieuvu0611/commercelab-retail-be/services/fulfillment-shipping-service/internal/timeline"
@@ -55,12 +57,12 @@ func (i *Intake) Handle(ctx context.Context, e events.DomainEvent) error {
 		err = json.Unmarshal(raw, &p)
 	}
 	if err != nil {
-		log.Printf("[fulfillment] skipping %s of order %s: unreadable payload", e.EventType, e.AggregateID)
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("%s of order %s has an unreadable payload: %w", e.EventType, e.AggregateID, err))
 	}
 
 	if len(p.Parcels) > 1 {
 		total := len(p.Parcels)
+		var invalid []error
 		for idx, spec := range p.Parcels {
 			seq := spec.ParcelSeq
 			if seq <= 0 {
@@ -68,14 +70,14 @@ func (i *Intake) Handle(ctx context.Context, e events.DomainEvent) error {
 			}
 			s, err := shipment.NewParcel(p.OrderID, p.UserID, spec.WarehouseID, p.PaymentMethod, spec.CodAmountToCollect, seq, total, spec.Items, i.Now())
 			if err != nil {
-				log.Printf("[fulfillment] skipping %s parcel %d of order %s: %v", e.EventType, seq, p.OrderID, err)
+				invalid = append(invalid, fmt.Errorf("%s parcel %d of order %s: %w", e.EventType, seq, p.OrderID, err))
 				continue
 			}
 			if err := i.createOne(ctx, s.DueWithin(i.Promise), fmt.Sprintf("%s#%d", e.EventID, seq)); err != nil {
 				return err
 			}
 		}
-		return nil
+		return eventconsumer.Permanent(errors.Join(invalid...))
 	}
 
 	codAmount := p.CodAmountToCollect
@@ -84,8 +86,7 @@ func (i *Intake) Handle(ctx context.Context, e events.DomainEvent) error {
 	}
 	s, err := shipment.NewWithCOD(p.OrderID, p.UserID, p.WarehouseID, p.PaymentMethod, codAmount, p.Items, i.Now())
 	if err != nil {
-		log.Printf("[fulfillment] skipping %s of order %s: %v (warehouse %q, %d lines)", e.EventType, p.OrderID, err, p.WarehouseID, len(p.Items))
-		return nil
+		return eventconsumer.Permanent(fmt.Errorf("%s of order %s (warehouse %q, %d lines): %w", e.EventType, p.OrderID, p.WarehouseID, len(p.Items), err))
 	}
 	return i.createOne(ctx, s.DueWithin(i.Promise), e.EventID)
 }

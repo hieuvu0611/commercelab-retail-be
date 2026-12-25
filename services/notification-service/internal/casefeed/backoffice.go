@@ -33,10 +33,19 @@ func NewBackoffice(baseURL string) *Backoffice {
 	return &Backoffice{http: svcclient.New(svcclient.Config{}), baseURL: strings.TrimRight(baseURL, "/")}
 }
 
-func (b *Backoffice) Post(ctx context.Context, c Case) error {
+func (b *Backoffice) send(ctx context.Context, c Case) error {
 	_, err := b.http.Do(ctx, http.MethodPost, b.baseURL+casesPath, svcclient.Options{Internal: true}, c, nil)
+	return err
+}
+
+func refused(err error) bool {
 	var apiErr *svcclient.APIError
-	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusBadRequest || apiErr.Status == http.StatusUnprocessableEntity) {
+	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusBadRequest || apiErr.Status == http.StatusUnprocessableEntity)
+}
+
+func (b *Backoffice) Post(ctx context.Context, c Case) error {
+	err := b.send(ctx, c)
+	if refused(err) {
 		log.Printf("[notification-service] the backoffice refused case %s: %v", c.CaseID, err)
 		return nil
 	}

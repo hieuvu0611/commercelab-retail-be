@@ -1,6 +1,7 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { DatabaseService } from '../../database/database.service';
+import { maxConnections } from '../../database/pool-size';
 
 export const SERVICE_NAME = 'backoffice-support-service';
 
@@ -179,7 +180,23 @@ export class ObservabilityService {
     const overdueCases = await this.countCases(
       "SELECT COUNT(*) AS count FROM support.exception_cases WHERE status = 'OPEN_UNASSIGNED' AND sla_first_assign_due_at < now()",
     );
-    return defaultObservabilityRegistry.render(openCases, overdueCases);
+    return defaultObservabilityRegistry.render(openCases, overdueCases) + this.renderPoolMetrics();
+  }
+
+  private renderPoolMetrics(): string {
+    const pool = this.db?.getPool?.();
+    if (!pool) return '';
+    const max = maxConnections();
+    const gauges: Array<[string, string, number]> = [
+      ['commercelab_db_pool_max_connections', 'Largest number of connections the pool may open.', max],
+      ['commercelab_db_pool_acquired_connections', 'Connections in use.', pool.totalCount - pool.idleCount],
+      ['commercelab_db_pool_idle_connections', 'Open connections waiting for work.', pool.idleCount],
+      ['commercelab_db_pool_saturation', 'Share of the pool in use, from 0 to 1.', (pool.totalCount - pool.idleCount) / max],
+      ['commercelab_db_pool_waiting_requests', 'Requests waiting for a connection.', pool.waitingCount],
+    ];
+    return gauges
+      .map(([name, help, value]) => `# HELP ${name} ${help}\n# TYPE ${name} gauge\n${name}{schema="support"} ${value}\n`)
+      .join('');
   }
 
   private async countCases(query: string): Promise<number | undefined> {

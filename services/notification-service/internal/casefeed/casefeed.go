@@ -2,10 +2,11 @@ package casefeed
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/eventconsumer"
 )
 
 var paymentReasons = map[string]bool{"PAYMENT_UNKNOWN_EXPIRED": true, "PAYMENT_AMOUNT_MISMATCH": true}
@@ -47,11 +48,14 @@ func (h *Handler) Inventory(ctx context.Context, e events.DomainEvent) error {
 
 func (h *Handler) post(ctx context.Context, e events.DomainEvent, c Case, complete bool, reason string) error {
 	if !complete {
-		log.Printf("[notification-service] skipping case event %s: missing ids", e.EventID)
-		return nil
+		return eventconsumer.Permanent(errors.New("case event is missing ids"))
 	}
 	c.Summary = fmt.Sprintf("%s for %s: %s", c.Category, c.ReferenceID, reason)
-	return h.backoffice.Post(ctx, c)
+	err := h.backoffice.send(ctx, c)
+	if refused(err) {
+		return eventconsumer.Permanent(err)
+	}
+	return err
 }
 
 func text(e events.DomainEvent, key string) string {

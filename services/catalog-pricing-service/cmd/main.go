@@ -145,6 +145,7 @@ func main() {
 	}
 	if pgPool != nil {
 		defer pgPool.Close()
+		httpserver.RequireReady("postgres", pgPool.Ping)
 	}
 
 	_, mongoStore, mongoErr := db.ConnectMongo(ctx, mongoURI, mongoDB)
@@ -153,6 +154,7 @@ func main() {
 	}
 	if mongoStore != nil {
 		defer func() { _ = mongoStore.Close(context.Background()) }()
+		httpserver.RequireReady("mongodb", mongoStore.Ping)
 	}
 
 	deps := Deps{}

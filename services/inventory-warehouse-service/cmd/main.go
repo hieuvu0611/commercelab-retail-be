@@ -454,6 +454,7 @@ func main() {
 	}
 	if pgPool != nil {
 		defer pgPool.Close()
+		httpserver.RequireReady("postgres", pgPool.Ping)
 	}
 
 	repo := repository.NewInventoryRepository(pgPool)
