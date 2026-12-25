@@ -49,6 +49,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -145,6 +151,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -155,6 +167,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
@@ -241,6 +259,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -251,6 +275,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
@@ -342,6 +372,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -352,6 +388,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
@@ -438,6 +480,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -448,11 +496,23 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
             - name: PAYMENT_WEBHOOK_SECRET
               valueFrom:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: PAYMENT_WEBHOOK_SECRET
+            - name: PAYMENT_WEBHOOK_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: PAYMENT_WEBHOOK_SECRET_PREVIOUS
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
@@ -544,6 +604,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -554,11 +620,23 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
             - name: CARRIER_WEBHOOK_SECRET
               valueFrom:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: CARRIER_WEBHOOK_SECRET
+            - name: CARRIER_WEBHOOK_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: CARRIER_WEBHOOK_SECRET_PREVIOUS
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
@@ -645,6 +723,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -655,6 +739,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
           livenessProbe:
             httpGet:
               path: /health
@@ -741,11 +831,23 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
             - name: MFA_ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: MFA_ENCRYPTION_KEY
+            - name: MFA_ENCRYPTION_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: MFA_ENCRYPTION_KEY_PREVIOUS
+                  optional: true
             - name: MFA_REQUIRED
               valueFrom:
                 secretKeyRef:
@@ -769,6 +871,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -882,11 +990,23 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: INTERNAL_SERVICE_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -979,6 +1099,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: JWT_ACCESS_SECRET
+            - name: JWT_ACCESS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: JWT_ACCESS_SECRET_PREVIOUS
+                  optional: true
             - name: JWT_REFRESH_SECRET
               valueFrom:
                 secretKeyRef:
@@ -989,6 +1115,12 @@ spec:
                 secretKeyRef:
                   name: commercelab-secrets
                   key: INTERNAL_SERVICE_TOKEN
+            - name: INTERNAL_SERVICE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: commercelab-secrets
+                  key: INTERNAL_SERVICE_TOKEN_PREVIOUS
+                  optional: true
             - name: SMTP_USERNAME
               valueFrom:
                 secretKeyRef:
