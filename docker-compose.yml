@@ -294,7 +294,7 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -324,7 +324,7 @@ services:
       MIGRATE_ON_START: "false"
     depends_on: *infra-healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8081/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -350,7 +350,7 @@ services:
       redpanda:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8082/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -377,7 +377,7 @@ services:
       MIGRATE_ON_START: "false"
     depends_on: *infra-healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8083/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -406,7 +406,7 @@ services:
       LOCAL_PAYMENT_DELAY_MS: ${LOCAL_PAYMENT_DELAY_MS:-2500}
     depends_on: *infra-healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8084/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8084/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -432,7 +432,7 @@ services:
       MIGRATE_ON_START: "false"
     depends_on: *infra-healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8085/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8085/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -459,7 +459,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${S3_DEV_SECRET_KEY:-devstorage-secret}
     depends_on: *infra-healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8086/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8086/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -498,7 +498,7 @@ services:
       redpanda:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8087/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8087/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -540,7 +540,7 @@ services:
       - "${BACKOFFICE_SUPPORT_HOST_PORT:-8088}:8088"
     depends_on: *infra-healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8088/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8088/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -579,7 +579,7 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8089/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8089/ready"]
       interval: 5s
       timeout: 3s
       retries: 10

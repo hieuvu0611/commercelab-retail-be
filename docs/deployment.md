@@ -309,6 +309,20 @@ scripts/rotate-secret.sh JWT_ACCESS_SECRET finish
 
 Database role and root passwords are applied only when a data volume is first created. Editing the env file later does not change them. Change the password inside the database first (`ALTER ROLE ... PASSWORD`, `db.changeUserPassword`), then edit the file and deploy.
 
+## 13. Failure scenarios and the admin page
+
+1. Set `RELIABILITY_RUNS_ENABLED=true` in `.env.production` and deploy again.
+2. Copy `benchmarks/.env.example` to `benchmarks/.env.production` and set `RELIABILITY_URL=https://$API_DOMAIN` and `RELIABILITY_REPORT_URL=https://$BACKOFFICE_DOMAIN/api/v1`.
+3. Export `INTERNAL_SERVICE_TOKEN` and `PAYMENT_WEBHOOK_SECRET` with the values of `.env.production`.
+4. Run a one-off selection, or keep a watcher running so the buttons on `/admin/reliability` work:
+
+```bash
+benchmarks/run-scenarios.sh production
+benchmarks/run-scenarios.sh production --watch
+```
+
+The production profile runs only checks that do not stop or change anything. Outage, load and release drills need the local lab or a staging copy.
+
 ## Known limits
 
 - One server: a release restarts containers, so there are a few seconds of errors.

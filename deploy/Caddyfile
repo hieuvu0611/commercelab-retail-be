@@ -6,7 +6,7 @@
 }
 
 (hardening) {
-	@private path /metrics /metrics/* /internal/* */internal/*
+	@private path /metrics /metrics/* /ready /internal/* */internal/*
 	respond @private 404
 	header Strict-Transport-Security "max-age=31536000"
 }
