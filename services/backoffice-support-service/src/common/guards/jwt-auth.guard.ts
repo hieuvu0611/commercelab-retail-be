@@ -49,9 +49,31 @@ export function resolveInternalServiceToken(strictLength = false): string {
   return token;
 }
 
+export function resolvePreviousSecret(name: string): string {
+  const secret = process.env[name] || '';
+  if (secret && secret.length < MIN_SECRET_BYTES && !isDevEnv()) {
+    throw new Error(`${name} must be at least ${MIN_SECRET_BYTES} bytes`);
+  }
+  return secret;
+}
+
 export function validateAuthSecrets(): void {
   resolveJwtAccessSecret(true);
   resolveInternalServiceToken(true);
+  resolvePreviousSecret('JWT_ACCESS_SECRET_PREVIOUS');
+  resolvePreviousSecret('INTERNAL_SERVICE_TOKEN_PREVIOUS');
+}
+
+function verifyAccessToken(token: string, secret: string): jwt.JwtPayload {
+  try {
+    return jwt.verify(token, secret) as jwt.JwtPayload;
+  } catch (err) {
+    const previous = resolvePreviousSecret('JWT_ACCESS_SECRET_PREVIOUS');
+    if (previous && err instanceof jwt.JsonWebTokenError && err.message === 'invalid signature') {
+      return jwt.verify(token, previous) as jwt.JwtPayload;
+    }
+    throw err;
+  }
 }
 
 @Injectable()
@@ -80,7 +102,8 @@ export class JwtAuthGuard implements CanActivate {
           message: 'Internal authentication is not configured',
         });
       }
-      if (internalHeader === expectedInternal) {
+      const previousInternal = resolvePreviousSecret('INTERNAL_SERVICE_TOKEN_PREVIOUS');
+      if (internalHeader === expectedInternal || (previousInternal && internalHeader === previousInternal)) {
         req.user = {
           userId: 'system:internal',
           roles: ['ADMIN', 'INTERNAL_SERVICE'],
@@ -118,7 +141,7 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     try {
-      const decoded = jwt.verify(token, secret) as jwt.JwtPayload;
+      const decoded = verifyAccessToken(token, secret);
       const roles: string[] = Array.isArray(decoded.roles)
         ? decoded.roles
         : typeof decoded.role === 'string'

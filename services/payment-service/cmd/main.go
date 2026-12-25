@@ -180,6 +180,10 @@ func main() {
 	auth.LoadSecrets(secrets)
 	internalauth.LoadToken(secrets)
 	webhookSecret := secrets.Secret("PAYMENT_WEBHOOK_SECRET", minWebhookSecretBytes)
+	previousWebhookSecret := ""
+	if os.Getenv("PAYMENT_WEBHOOK_SECRET_PREVIOUS") != "" {
+		previousWebhookSecret = secrets.Secret("PAYMENT_WEBHOOK_SECRET_PREVIOUS", minWebhookSecretBytes)
+	}
 	if err := secrets.Err(); err != nil {
 		log.Fatalf("[payment-service] %v", err)
 	}
@@ -249,7 +253,7 @@ func main() {
 		}
 	}()
 	log.Printf("[payment-service] listening on :%s (schema: payments, simulator: %v)", port, simulator)
-	if err := httpserver.ListenAndServe(":"+port, NewServer(domain.NewPaymentEngine(), store, Options{SimulatorEnabled: simulator, Local: local, WebhookSecret: webhookSecret, Orders: orders})); err != nil {
+	if err := httpserver.ListenAndServe(":"+port, NewServer(domain.NewPaymentEngine(), store, Options{SimulatorEnabled: simulator, Local: local, WebhookSecret: webhookSecret, PreviousWebhookSecret: previousWebhookSecret, Orders: orders})); err != nil {
 		log.Fatal(err)
 	}
 }

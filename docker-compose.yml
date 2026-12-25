@@ -43,6 +43,7 @@ x-go-env: &go-env
 # a service that needs them exits with a clear message when they are missing or shorter than 32 bytes.
 x-jwt-env: &jwt-env
   JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
+  JWT_ACCESS_SECRET_PREVIOUS: ${JWT_ACCESS_SECRET_PREVIOUS:-}
   JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-}
   JWT_REFRESH_SECRET_PREVIOUS: ${JWT_REFRESH_SECRET_PREVIOUS:-}
   DB_ACQUIRE_TIMEOUT: ${DB_ACQUIRE_TIMEOUT:-5s}
@@ -52,6 +53,7 @@ x-jwt-env: &jwt-env
 # Shared secret for service-to-service calls (stock reservation, payment attempts). Mandatory like the JWT secrets.
 x-internal-env: &internal-env
   INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
+  INTERNAL_SERVICE_TOKEN_PREVIOUS: ${INTERNAL_SERVICE_TOKEN_PREVIOUS:-}
 
 x-store-env: &store-env
   MONGO_URI: mongodb://mongo_admin:mongo_password@mongodb:27017/commerce_lab_doc?authSource=admin
@@ -397,6 +399,7 @@ services:
       DATABASE_URL_PAYMENTS: postgres://payment_svc_user:${PAYMENT_DB_PASSWORD:-payment_secret}@postgres:5432/commerce_lab?sslmode=disable&search_path=payments
       MIGRATE_ON_START: "false"
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
+      PAYMENT_WEBHOOK_SECRET_PREVIOUS: ${PAYMENT_WEBHOOK_SECRET_PREVIOUS:-}
       PAYMENT_SIMULATOR_ENABLED: ${PAYMENT_SIMULATOR_ENABLED:-false}
       LOCAL_PAYMENT_ENABLED: ${LOCAL_PAYMENT_ENABLED:-false}
       LOCAL_PAYMENT_FAILURE_PERCENT: ${LOCAL_PAYMENT_FAILURE_PERCENT:-30}
@@ -423,6 +426,7 @@ services:
       DELIVERY_PROMISE_DAYS: ${DELIVERY_PROMISE_DAYS:-3}
       INVENTORY_SERVICE_URL: http://inventory-warehouse-service:8082
       CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET:-}
+      CARRIER_WEBHOOK_SECRET_PREVIOUS: ${CARRIER_WEBHOOK_SECRET_PREVIOUS:-}
       REDPANDA_BROKERS: redpanda:9092
       DATABASE_URL_FULFILLMENT: postgres://fulfillment_svc_user:${FULFILLMENT_DB_PASSWORD:-fulfillment_secret}@postgres:5432/commerce_lab?sslmode=disable&search_path=fulfillment
       MIGRATE_ON_START: "false"
@@ -476,6 +480,7 @@ services:
       IAM_AUTH_PORT: 8087
       DATABASE_URL_IAM: postgres://iam_svc_user:${IAM_DB_PASSWORD:-iam_secret}@postgres:5432/commerce_lab?sslmode=disable&search_path=iam
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
+      MFA_ENCRYPTION_KEY_PREVIOUS: ${MFA_ENCRYPTION_KEY_PREVIOUS:-}
       MFA_REQUIRED: ${MFA_REQUIRED:-}
       AUTH_REGISTER_LIMIT: ${AUTH_REGISTER_LIMIT:-20}
       AUTH_LOGIN_ADDRESS_LIMIT: ${AUTH_LOGIN_ADDRESS_LIMIT:-0}
@@ -527,7 +532,9 @@ services:
       LEDGER_SERVICE_URL: "http://ledger-reconciliation-service:8086"
       NOTIFICATION_SERVICE_URL: "http://notification-service:8089"
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
+      JWT_ACCESS_SECRET_PREVIOUS: ${JWT_ACCESS_SECRET_PREVIOUS:-}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
+      INTERNAL_SERVICE_TOKEN_PREVIOUS: ${INTERNAL_SERVICE_TOKEN_PREVIOUS:-}
       RELIABILITY_RUNS_ENABLED: ${RELIABILITY_RUNS_ENABLED:-false}
     ports:
       - "${BACKOFFICE_SUPPORT_HOST_PORT:-8088}:8088"

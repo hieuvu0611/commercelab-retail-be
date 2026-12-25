@@ -38,8 +38,9 @@ type Options struct {
 	// SimulatorEnabled turns the customer-facing outcome simulator on (development only).
 	SimulatorEnabled bool
 	// WebhookSecret signs webhook bodies (HMAC-SHA256, hex, X-Signature header).
-	WebhookSecret string
-	Local         LocalPayment
+	WebhookSecret         string
+	PreviousWebhookSecret string
+	Local                 LocalPayment
 	// Orders is told about every outcome so the order saga can confirm or close the order; nil disables it.
 	Orders OrderNotifier
 }
@@ -198,7 +199,8 @@ func (a *attemptAPI) webhook(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Request body is too large", nil)
 		return
 	}
-	if !validSignature(a.opts.WebhookSecret, raw, r.Header.Get(signatureHeader)) {
+	signature := r.Header.Get(signatureHeader)
+	if !validSignature(a.opts.WebhookSecret, raw, signature) && !validSignature(a.opts.PreviousWebhookSecret, raw, signature) {
 		response.Error(w, r, http.StatusUnauthorized, "INVALID_SIGNATURE", "The webhook signature is missing or invalid", nil)
 		return
 	}

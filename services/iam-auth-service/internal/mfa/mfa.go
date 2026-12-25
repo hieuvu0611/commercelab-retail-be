@@ -26,19 +26,35 @@ const (
 
 var errMalformedSecret = errors.New("stored MFA secret is unreadable")
 
-type Vault struct{ aead cipher.AEAD }
+type Vault struct {
+	aead     cipher.AEAD
+	previous cipher.AEAD
+}
 
-func NewVault(key string) (*Vault, error) {
+func NewVault(key string, previousKeys ...string) (*Vault, error) {
+	aead, err := newAEAD(key)
+	if err != nil {
+		return nil, err
+	}
+	vault := &Vault{aead: aead}
+	for _, previous := range previousKeys {
+		if previous == "" {
+			continue
+		}
+		if vault.previous, err = newAEAD(previous); err != nil {
+			return nil, err
+		}
+	}
+	return vault, nil
+}
+
+func newAEAD(key string) (cipher.AEAD, error) {
 	sum := sha256.Sum256([]byte(key))
 	block, err := aes.NewCipher(sum[:])
 	if err != nil {
 		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	return &Vault{aead: aead}, nil
+	return cipher.NewGCM(block)
 }
 
 func (v *Vault) Seal(plain, userID string) (string, error) {
@@ -50,11 +66,34 @@ func (v *Vault) Seal(plain, userID string) (string, error) {
 }
 
 func (v *Vault) Open(sealed, userID string) (string, error) {
+	plain, err := open(v.aead, sealed, userID)
+	if err != nil && v.previous != nil {
+		return open(v.previous, sealed, userID)
+	}
+	return plain, err
+}
+
+func (v *Vault) Reseal(sealed, userID string) (string, bool, error) {
+	if _, err := open(v.aead, sealed, userID); err == nil {
+		return sealed, false, nil
+	}
+	plain, err := v.Open(sealed, userID)
+	if err != nil {
+		return "", false, err
+	}
+	resealed, err := v.Seal(plain, userID)
+	if err != nil {
+		return "", false, err
+	}
+	return resealed, true, nil
+}
+
+func open(aead cipher.AEAD, sealed, userID string) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(sealed)
-	if err != nil || len(raw) < v.aead.NonceSize() {
+	if err != nil || len(raw) < aead.NonceSize() {
 		return "", errMalformedSecret
 	}
-	plain, err := v.aead.Open(nil, raw[:v.aead.NonceSize()], raw[v.aead.NonceSize():], []byte(userID))
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(userID))
 	if err != nil {
 		return "", errMalformedSecret
 	}

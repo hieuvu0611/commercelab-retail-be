@@ -73,7 +73,8 @@ func carrierWebhook(d Deps) http.HandlerFunc {
 			response.Error(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Request body is too large", nil)
 			return
 		}
-		if !validSignature(d.WebhookSecret, raw, r.Header.Get(signatureHeader)) {
+		signature := r.Header.Get(signatureHeader)
+		if !validSignature(d.WebhookSecret, raw, signature) && !validSignature(d.PreviousWebhookSecret, raw, signature) {
 			response.Error(w, r, http.StatusUnauthorized, "INVALID_SIGNATURE", "The webhook signature is missing or invalid", nil)
 			return
 		}
