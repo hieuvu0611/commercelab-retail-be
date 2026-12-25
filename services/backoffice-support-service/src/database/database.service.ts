@@ -1,5 +1,6 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Pool, PoolClient, QueryResult } from 'pg';
+import { queryLimits } from './query-limits';
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
@@ -15,6 +16,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       max: 10,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
+      ...queryLimits(),
     });
 
     this.pool.on('error', (err) => {

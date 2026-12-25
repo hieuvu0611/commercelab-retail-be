@@ -30,7 +30,13 @@ func registerPromotionRoutes(mux *http.ServeMux, store promotion.Store) {
 			writePromoError(w, r, err)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Active promotions", items, nil)
+		offered := make([]promotion.Campaign, 0, len(items))
+		for _, c := range items {
+			if promotion.SupportedSegment(c.CustomerSegment) {
+				offered = append(offered, c)
+			}
+		}
+		response.JSON(w, http.StatusOK, "Active promotions", offered, nil)
 	})
 
 	mux.Handle("POST /api/v1/promotions/evaluate", auth.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +145,8 @@ func writePromoError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case dependency.IsUnavailable(err):
 		dependency.WriteUnavailable(w, r, err)
+	case errors.Is(err, promotion.ErrUnsupportedSegment):
+		response.Error(w, r, http.StatusBadRequest, "UNSUPPORTED_CUSTOMER_SEGMENT", err.Error(), nil)
 	case errors.Is(err, promotion.ErrNotFound):
 		response.Error(w, r, http.StatusNotFound, "CAMPAIGN_NOT_FOUND", err.Error(), nil)
 	case errors.Is(err, promotion.ErrCodeExists):

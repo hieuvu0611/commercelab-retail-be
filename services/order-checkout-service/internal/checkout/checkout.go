@@ -436,6 +436,8 @@ func failureOf(err error) string {
 		return refusal.Reason
 	case errors.Is(err, promotion.ErrQuotaExhausted), errors.Is(err, promotion.ErrBudgetExceeded), errors.Is(err, promotion.ErrCustomerLimitHit):
 		return "PROMOTION_EXHAUSTED"
+	case errors.Is(err, promotion.ErrUnsupportedSegment):
+		return "PROMOTION_NOT_ELIGIBLE"
 	case errors.Is(err, ErrOutOfStock):
 		return FailureOutOfStock
 	}

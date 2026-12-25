@@ -121,18 +121,14 @@ func (s *PostgresStore) Update(ctx context.Context, campaignID string, f Fields)
 	}
 	catJSON, _ := json.Marshal(f.EligibleCategoryIDs)
 	skuJSON, _ := json.Marshal(f.EligibleSkuIDs)
-	seg := f.CustomerSegment
-	if seg == "" {
-		seg = SegmentAll
-	}
 	c, err := scanCampaign(s.pool.QueryRow(ctx, `UPDATE orders.promotion_campaigns SET
 		name = $2, discount_type = $3, discount_value = $4, max_discount_vnd = $5, min_order_vnd = $6,
-		eligible_category_ids = $7, eligible_sku_ids = $8, customer_segment = $9, auto_apply = $10,
+		eligible_category_ids = $7, eligible_sku_ids = $8, customer_segment = COALESCE(NULLIF($9, ''), customer_segment), auto_apply = $10,
 		stackable = $11, priority = $12, total_quota = $13, budget_vnd = $14, per_customer_limit = $15,
 		starts_at = $16, ends_at = $17, status = $18, version = version + 1, updated_at = NOW()
 		WHERE campaign_id = $1 RETURNING `+promoColumns,
 		campaignID, strings.TrimSpace(f.Name), f.DiscountType, f.DiscountValue, f.MaxDiscountVND, f.MinOrderVND,
-		string(catJSON), string(skuJSON), seg, f.AutoApply, f.Stackable, f.Priority,
+		string(catJSON), string(skuJSON), f.CustomerSegment, f.AutoApply, f.Stackable, f.Priority,
 		f.TotalQuota, f.BudgetVND, f.PerCustomerLimit, f.StartsAt, f.EndsAt, f.Status))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Campaign{}, ErrNotFound
@@ -191,6 +187,9 @@ func (s *PostgresStore) Reserve(ctx context.Context, campaignID, userID, orderID
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return dependency.Wrap(err)
+	}
+	if !SupportedSegment(c.CustomerSegment) {
+		return ErrUnsupportedSegment
 	}
 
 	var uses int64

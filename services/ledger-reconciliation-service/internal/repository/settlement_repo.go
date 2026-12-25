@@ -359,7 +359,12 @@ func (r *SettlementRepository) MatchBatch(
 	return summary, nil
 }
 
+const matchingTimeLimit = "2min"
+
 func lockMatching(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, matchingTimeLimit); err != nil {
+		return dependency.Wrap(err)
+	}
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('ledger.match'))`)
 	return dependency.Wrap(err)
 }

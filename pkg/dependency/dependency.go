@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 )
 
@@ -35,7 +37,17 @@ func Wrap(err error) error {
 
 // IsUnavailable reports whether err was caused by a store failure.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || cancelledByTimeLimit(err)
+}
+
+const (
+	sqlStateQueryCanceled    = "57014"
+	sqlStateLockNotAvailable = "55P03"
+)
+
+func cancelledByTimeLimit(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == sqlStateQueryCanceled || pgErr.Code == sqlStateLockNotAvailable)
 }
 
 // CheckStartup decides what a service does when a required store cannot be reached at start-up.
