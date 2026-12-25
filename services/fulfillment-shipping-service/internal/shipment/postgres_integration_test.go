@@ -35,6 +35,7 @@ func TestPostgresStoreContract(t *testing.T) {
 		_, _ = pool.Exec(bg, `DELETE FROM fulfillment.processed_events WHERE event_id LIKE '%'||$1||'%'`, run)
 		_, _ = pool.Exec(bg, `DELETE FROM fulfillment.shipments WHERE order_id LIKE '%'||$1||'%'`, run)
 	})
+	runDeliveryMetricsContract(t, NewPostgresStore(pool), uniq)
 	runStoreContract(t, NewPostgresStore(pool), uniq, func(shipmentID string) []string {
 		rows, err := pool.Query(ctx, `SELECT event_type FROM fulfillment.outbox_events WHERE aggregate_id = $1 ORDER BY id`, shipmentID)
 		if err != nil {

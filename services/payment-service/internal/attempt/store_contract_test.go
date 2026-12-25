@@ -292,6 +292,7 @@ func TestMemoryStoreContract(t *testing.T) {
 	var n atomic.Int64
 	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, n.Add(1)) }
 	runStoreContract(t, NewMemoryStore(), uniq)
+	runMetricsContract(t, NewMemoryStore(), uniq)
 }
 
 func TestMemoryStoreLateCapture_SC05(t *testing.T) {

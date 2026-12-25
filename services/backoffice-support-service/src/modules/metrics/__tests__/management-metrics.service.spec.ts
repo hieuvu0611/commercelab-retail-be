@@ -51,9 +51,9 @@ describe('ManagementMetricsService (P11-T05, SC12)', () => {
     const upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
       const address = new URL(String(url));
       const data = {
-        orders: [{ orderId: 'O-1', status: 'CONFIRMED', createdAt: new Date().toISOString() }],
-        payments: { grossCollectedVnd: 0, totalRefundedVnd: 0 },
-        fulfillment: [],
+        orders: { totalOrders: 0, confirmedOrders: 0 },
+        payments: { grossCollectedVnd: 0, totalRefundedVnd: 0, pendingRefundsVnd: 0, pendingRefundOrderCount: 0 },
+        fulfillment: { dueCount: 0, onTimeCount: 0 },
         inventory: [{ availableQty: 15, reservedQty: 2 }],
       }[address.hostname];
       return new Response(JSON.stringify({ data }));
@@ -73,11 +73,8 @@ describe('ManagementMetricsService (P11-T05, SC12)', () => {
     }
   });
 
-  describe('on-time delivery rate', () => {
-    const day = 24 * 3600 * 1000;
-    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
-
-    async function rateOf(shipments: unknown[], period: string): Promise<number | null> {
+  describe('figures from the owning services', () => {
+    async function metricsFrom(upstreams: Record<string, unknown>, period: string) {
       const environment = jest.replaceProperty(process, 'env', {
         ...process.env,
         ORDER_SERVICE_URL: 'http://orders',
@@ -86,39 +83,101 @@ describe('ManagementMetricsService (P11-T05, SC12)', () => {
         INVENTORY_SERVICE_URL: '',
         INTERNAL_SERVICE_TOKEN: 'test-token',
       });
+      const requested: string[] = [];
       const upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
         const address = new URL(String(url));
-        const data = {
-          orders: [],
-          payments: { grossCollectedVnd: 690_000, totalRefundedVnd: 270_000 },
-          fulfillment: shipments,
-        }[address.hostname];
-        return new Response(JSON.stringify({ data }));
+        requested.push(`${address.hostname}${address.pathname}${address.search}`);
+        return new Response(JSON.stringify({ data: upstreams[address.hostname] }));
       });
       try {
-        return (await service.getMetrics(period)).overview.onTimeDeliveryRate;
+        return { metrics: await service.getMetrics(period), requested };
       } finally {
         upstream.mockRestore();
         environment.restore();
       }
     }
 
-    it('counts parcels delivered by their due date against all parcels due in the period', async () => {
-      const onTime = { status: 'DELIVERED', dueAt: at(-2 * day), deliveredAt: at(-3 * day) };
-      const late = { status: 'DELIVERED', dueAt: at(-2 * day), deliveredAt: at(-day) };
-      const undelivered = { status: 'IN_TRANSIT', dueAt: at(-day) };
-      const notYetDue = { status: 'DELIVERED', dueAt: at(day), deliveredAt: at(-day) };
-      const stopped = { status: 'STOPPED_FOR_CANCEL', dueAt: at(-day) };
-      const longAgo = { status: 'IN_TRANSIT', dueAt: at(-60 * day) };
+    const upstreams = {
+      orders: { totalOrders: 25_000, confirmedOrders: 20_000 },
+      payments: {
+        grossCollectedVnd: 690_000,
+        totalRefundedVnd: 270_000,
+        pendingRefundsVnd: 120_000,
+        pendingRefundOrderCount: 2,
+      },
+      fulfillment: { dueCount: 12_000, onTimeCount: 4_000 },
+    };
 
-      expect(await rateOf([onTime, late, undelivered, notYetDue, stopped, longAgo], '7D')).toBe(33.3);
-      expect(await rateOf([onTime, late, undelivered, notYetDue, stopped, longAgo], 'ALL')).toBe(25);
+    it('reads one aggregate per source so no row cap can cut the totals', async () => {
+      const { metrics, requested } = await metricsFrom(upstreams, '7D');
+
+      expect(requested.sort()).toEqual([
+        'fulfillment/api/v1/shipments/internal/metrics?period=7D',
+        'orders/api/v1/orders/internal/metrics?period=7D',
+        'payments/api/v1/payments/internal/metrics?period=7D',
+      ]);
+      expect(metrics.overview).toMatchObject({
+        totalOrders: 25_000,
+        confirmedOrders: 20_000,
+        confirmationRate: 80,
+        pendingRefundsVnd: 120_000,
+        pendingRefundOrderCount: 2,
+        netCollectionVnd: 420_000,
+        onTimeDeliveryRate: 33.3,
+      });
+      expect(metrics.metadata.timeZone).toBe('Asia/Ho_Chi_Minh');
     });
 
-    it('has no figure when no parcel is due', async () => {
-      expect(await rateOf([{ status: 'PENDING_PICK', dueAt: at(day) }], '7D')).toBeNull();
-      expect(await rateOf([], 'ALL')).toBeNull();
+    it('has no rate when there is no order and no parcel due', async () => {
+      const { metrics } = await metricsFrom(
+        {
+          ...upstreams,
+          orders: { totalOrders: 0, confirmedOrders: 0 },
+          fulfillment: { dueCount: 0, onTimeCount: 0 },
+        },
+        'TODAY',
+      );
+
+      expect(metrics.overview.confirmationRate).toBeNull();
+      expect(metrics.overview.onTimeDeliveryRate).toBeNull();
     });
+
+    it('refuses to report zero when an owning service answers without figures', async () => {
+      await expect(metricsFrom({ ...upstreams, orders: [] }, 'TODAY')).rejects.toThrow(
+        'Upstream order metrics unavailable',
+      );
+    });
+  });
+
+  it('counts open cases by owner, including unassigned, with overdue for both', async () => {
+    const hour = 3600 * 1000;
+    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+    const open = (ownerId: string | null, slaOffset: number, actionOffset: number) => ({
+      status: ownerId ? 'ASSIGNED_IN_PROGRESS' : 'OPEN_UNASSIGNED',
+      ownerId,
+      createdAt: at(-hour),
+      slaFirstAssignDueAt: at(slaOffset),
+      nextActionDeadline: at(actionOffset),
+    });
+    jest.spyOn(exceptionCases, 'listCases').mockResolvedValue([
+      open(null, -hour, hour),
+      open(null, hour, hour),
+      open('finance-an', -hour, -hour),
+      open('finance-an', -hour, hour),
+      open('ops-binh', -hour, hour),
+      { ...open('ops-binh', -hour, -hour), status: 'RESOLVED_WITH_EVIDENCE' },
+    ] as Awaited<ReturnType<ExceptionCasesService['listCases']>>);
+
+    const { caseAging } = await service.getMetrics('TODAY');
+
+    expect(caseAging.totalOpenCases).toBe(5);
+    expect(caseAging.overdueSlaCount).toBe(1);
+    expect(caseAging.assignedOverdueCount).toBe(1);
+    expect(caseAging.byOwner).toEqual([
+      { ownerId: null, openCount: 2, overdueCount: 1 },
+      { ownerId: 'finance-an', openCount: 2, overdueCount: 1 },
+      { ownerId: 'ops-binh', openCount: 1, overdueCount: 0 },
+    ]);
   });
 
   it('rejects missing service URLs with 503 instead of querying orders/payments schemas directly', async () => {

@@ -55,5 +55,10 @@ func TestPostgresStoreContract(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM orders.outbox_events WHERE aggregate_id LIKE '%'||$1||'%'`, run)
 	})
 	runQueryContract(t, func(*testing.T) Store { return NewPostgresStore(pool) }, uniq)
+	runMetricsContract(t, func(*testing.T) Store { return NewPostgresStore(pool) }, uniq, func(t *testing.T, _ Store, orderID string, at time.Time) {
+		if _, err := pool.Exec(ctx, `UPDATE orders.orders SET created_at = $2 WHERE order_id = $1`, orderID, at); err != nil {
+			t.Fatal(err)
+		}
+	})
 	runPOSChannelContract(t, func(*testing.T) Store { return NewPostgresStore(pool) }, uniq)
 }

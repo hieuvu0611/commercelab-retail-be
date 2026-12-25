@@ -484,7 +484,7 @@ func (s *PostgresStore) CompleteRefundReservation(ctx context.Context, orderID, 
 	return sum, dependency.Wrap(tx.Commit(ctx))
 }
 
-func (s *PostgresStore) Metrics(ctx context.Context, since *time.Time) (int64, int64, error) {
+func (s *PostgresStore) Metrics(ctx context.Context, since *time.Time) (Totals, error) {
 	var collected, obligationsRefunded, rmaRefunded int64
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(COALESCE(NULLIF(captured_amount_vnd, 0), amount_vnd)), 0)
@@ -492,21 +492,29 @@ func (s *PostgresStore) Metrics(ctx context.Context, since *time.Time) (int64, i
 		WHERE status IN ('CAPTURED', 'COLLECTED')
 		  AND ($1::timestamptz IS NULL OR COALESCE(outcome_at, created_at) >= $1)
 	`, since).Scan(&collected); err != nil {
-		return 0, 0, dependency.Wrap(err)
+		return Totals{}, dependency.Wrap(err)
 	}
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(amount_vnd), 0)
 		FROM payments.refund_obligations
 		WHERE status = 'DONE' AND ($1::timestamptz IS NULL OR COALESCE(refunded_at, created_at) >= $1)
 	`, since).Scan(&obligationsRefunded); err != nil {
-		return 0, 0, dependency.Wrap(err)
+		return Totals{}, dependency.Wrap(err)
 	}
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(amount_vnd), 0)
 		FROM payments.refund_reservations
 		WHERE status = 'DONE' AND ($1::timestamptz IS NULL OR COALESCE(completed_at, created_at) >= $1)
 	`, since).Scan(&rmaRefunded); err != nil {
-		return 0, 0, dependency.Wrap(err)
+		return Totals{}, dependency.Wrap(err)
 	}
-	return collected, obligationsRefunded + rmaRefunded, nil
+	totals := Totals{GrossCollectedVND: collected, TotalRefundedVND: obligationsRefunded + rmaRefunded}
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(refund_pending), 0), COUNT(*)
+		FROM payments.order_payment_summary
+		WHERE refund_pending > 0
+	`).Scan(&totals.PendingRefundsVND, &totals.PendingRefundOrderCount); err != nil {
+		return Totals{}, dependency.Wrap(err)
+	}
+	return totals, nil
 }

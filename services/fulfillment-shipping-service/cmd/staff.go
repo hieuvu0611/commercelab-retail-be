@@ -11,6 +11,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/period"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/request"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/fulfillment-shipping-service/internal/shipment"
@@ -91,6 +92,7 @@ func registerStaffRoutes(mux *http.ServeMux, d Deps) {
 	}
 	mux.Handle("GET /api/v1/admin/shipments", shipmentReader(listShipments(d)))
 	mux.Handle("GET /api/v1/shipments/internal", internalauth.Require(listShipments(d)))
+	mux.Handle("GET /api/v1/shipments/internal/metrics", internalauth.Require(deliveryMetrics(d)))
 	registerInternalCaseRoutes(mux, d.Shipments)
 	registerReturnRoutes(mux, d)
 	mux.Handle("GET /api/v1/shipments/internal/orders/{orderId}", internalauth.Require(listOrderShipments(d)))
@@ -120,6 +122,18 @@ func registerStaffRoutes(mux *http.ServeMux, d Deps) {
 }
 
 var deliveryCrossRoles = []string{"DELIVERY_COORD", "OPS_MGR"}
+
+func deliveryMetrics(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		metrics, err := d.Shipments.DeliveryMetrics(r.Context(), period.Since(r.URL.Query().Get("period"), now), now)
+		if err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
+		response.JSON(w, http.StatusOK, "Delivery metrics", metrics, nil)
+	}
+}
 
 func listShipments(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

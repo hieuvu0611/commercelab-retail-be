@@ -5,11 +5,13 @@ import { resolveInternalServiceToken } from '../../common/guards/jwt-auth.guard'
 
 export interface ManagementMetricsResponse {
   overview: {
-    confirmationRate: number;
+    confirmationRate: number | null;
     totalOrders: number;
     confirmedOrders: number;
     grossCollectedVnd: number;
     totalRefundedVnd: number;
+    pendingRefundsVnd: number;
+    pendingRefundOrderCount: number;
     netCollectionVnd: number;
     availableInventoryUnits: number;
     reservedInventoryUnits: number;
@@ -21,19 +23,48 @@ export interface ManagementMetricsResponse {
     open2to24h: number;
     openOver24h: number;
     overdueSlaCount: number;
+    assignedOverdueCount: number;
+    byOwner: CaseOwnerLoad[];
   };
   metadata: {
     source: string;
     period: string;
     asOf: string;
+    timeZone: string;
     policyNotice: string;
   };
 }
 
-interface ShipmentDelivery {
-  status: string;
-  dueAt: string;
-  deliveredAt?: string;
+export interface CaseOwnerLoad {
+  ownerId: string | null;
+  openCount: number;
+  overdueCount: number;
+}
+
+interface StockRow {
+  available?: number;
+  availableQty?: number;
+  reserved?: number;
+  reservedQty?: number;
+}
+
+interface PaymentTotals {
+  grossCollectedVnd: number;
+  totalRefundedVnd: number;
+  pendingRefundsVnd: number;
+  pendingRefundOrderCount: number;
+}
+
+const BUSINESS_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+
+function percentage(part: number, whole: number): number | null {
+  return whole > 0 ? Math.round((part / whole) * 1000) / 10 : null;
+}
+
+function byOwnerOrder(left: CaseOwnerLoad, right: CaseOwnerLoad): number {
+  if (left.ownerId === null) return -1;
+  if (right.ownerId === null) return 1;
+  return left.ownerId.localeCompare(right.ownerId);
 }
 
 @Injectable()
@@ -44,17 +75,6 @@ export class ManagementMetricsService {
     private readonly db?: DatabaseService,
     private readonly exceptionCases?: ExceptionCasesService,
   ) {}
-
-  private periodStart(period: string, now: Date): Date | null {
-    const normalized = (period || 'TODAY').toUpperCase();
-    if (normalized === 'ALL') return null;
-    if (normalized === '7D') return new Date(now.getTime() - 7 * 24 * 3600 * 1000);
-    if (normalized === '30D') return new Date(now.getTime() - 30 * 24 * 3600 * 1000);
-    // TODAY: past 24 hours / current UTC day
-    const start = new Date(now);
-    start.setUTCHours(0, 0, 0, 0);
-    return start;
-  }
 
   private async fetchJson(url: string, headers: Record<string, string>, label: string): Promise<any> {
     let res: Response;
@@ -80,56 +100,46 @@ export class ManagementMetricsService {
     return res.json();
   }
 
-  private async fetchAllInternalPages(
-    baseUrl: string,
-    path: string,
-    token: string,
-    label: string,
-  ): Promise<any[]> {
-    const out: any[] = [];
-    let page = 1;
-    let pageCount = 1;
-    do {
-      const sep = path.includes('?') ? '&' : '?';
-      const json = (await this.fetchJson(
-        `${baseUrl}${path}${sep}limit=100&page=${page}`,
-        { 'X-Internal-Token': token },
-        label,
-      )) as {
-        data?: any[];
-        metadata?: { pageCount?: number };
-      };
-      const rows = Array.isArray(json?.data) ? json.data : [];
-      out.push(...rows);
-      pageCount = Math.max(1, Number(json?.metadata?.pageCount || 1));
-      page++;
-    } while (page <= pageCount && page <= 100);
-    return out;
+  private noFigures(label: string): ServiceUnavailableException {
+    this.logger.warn(`Upstream ${label} returned no figures`);
+    return new ServiceUnavailableException({
+      message: `Upstream ${label} unavailable`,
+      code: 'SERVICE_UNAVAILABLE',
+      expose: true,
+    });
   }
 
-  private onTimeRate(shipments: ShipmentDelivery[], since: Date | null, now: Date): number | null {
-    const due = shipments.filter((shipment) => {
-      const dueAt = new Date(shipment.dueAt);
-      return shipment.status !== 'STOPPED_FOR_CANCEL' && dueAt <= now && (!since || dueAt >= since);
-    });
-    if (due.length === 0) return null;
-    const onTime = due.filter(
-      (shipment) =>
-        shipment.status === 'DELIVERED' &&
-        shipment.deliveredAt !== undefined &&
-        new Date(shipment.deliveredAt) <= new Date(shipment.dueAt),
-    ).length;
-    return Math.round((onTime / due.length) * 1000) / 10;
+  private async fetchStock(url: string, token: string): Promise<StockRow[]> {
+    const label = 'inventory metrics';
+    const body = (await this.fetchJson(url, { 'X-Internal-Token': token }, label)) as { data?: StockRow[] };
+    if (!Array.isArray(body?.data)) throw this.noFigures(label);
+    return body.data;
+  }
+
+  private async fetchFigures<T extends object>(
+    url: string,
+    token: string,
+    label: string,
+    fields: (keyof T & string)[],
+  ): Promise<T> {
+    const body = (await this.fetchJson(url, { 'X-Internal-Token': token }, label)) as { data?: T };
+    const data = body?.data;
+    if (!data || fields.some((field) => !Number.isFinite(data[field]))) {
+      throw this.noFigures(label);
+    }
+    return data;
   }
 
   async getMetrics(period: string = 'TODAY'): Promise<ManagementMetricsResponse> {
     const now = new Date();
-    const since = this.periodStart(period, now);
+    const query = `?period=${encodeURIComponent(period || 'TODAY')}`;
 
     let totalOrders = 0;
     let confirmedOrders = 0;
     let grossCollected = 0;
     let totalRefunded = 0;
+    let pendingRefunds = 0;
+    let pendingRefundOrders = 0;
     let availableUnits = 0;
     let reservedUnits = 0;
     let onTimeDeliveryRate: number | null = null;
@@ -155,38 +165,46 @@ export class ManagementMetricsService {
         });
       }
 
-      const [orders, payJson, shipments, stock] = await Promise.all([
-        this.fetchAllInternalPages(orderUrl, '/api/v1/orders/internal', token, 'order metrics'),
-        this.fetchJson(
-          `${paymentUrl}/api/v1/payments/internal/metrics?period=${encodeURIComponent(period || 'TODAY')}`,
-          { 'X-Internal-Token': token },
+      const [orders, payments, delivery, stock] = await Promise.all([
+        this.fetchFigures<{ totalOrders: number; confirmedOrders: number }>(
+          `${orderUrl}/api/v1/orders/internal/metrics${query}`,
+          token,
+          'order metrics',
+          ['totalOrders', 'confirmedOrders'],
+        ),
+        this.fetchFigures<PaymentTotals>(
+          `${paymentUrl}/api/v1/payments/internal/metrics${query}`,
+          token,
           'payment metrics',
-        ) as Promise<{ data?: { grossCollectedVnd?: number; totalRefundedVnd?: number } }>,
+          ['grossCollectedVnd', 'totalRefundedVnd', 'pendingRefundsVnd', 'pendingRefundOrderCount'],
+        ),
         fulfillmentUrl
-          ? this.fetchAllInternalPages(fulfillmentUrl, '/api/v1/shipments/internal', token, 'fulfillment metrics')
-          : Promise.resolve([]),
+          ? this.fetchFigures<{ dueCount: number; onTimeCount: number }>(
+              `${fulfillmentUrl}/api/v1/shipments/internal/metrics${query}`,
+              token,
+              'fulfillment metrics',
+              ['dueCount', 'onTimeCount'],
+            )
+          : Promise.resolve(null),
         inventoryUrl
-          ? this.fetchAllInternalPages(inventoryUrl, '/api/v1/inventory/internal/stock', token, 'inventory metrics')
-          : Promise.resolve([]),
+          ? this.fetchStock(`${inventoryUrl}/api/v1/inventory/internal/stock`, token)
+          : Promise.resolve<StockRow[]>([]),
       ]);
 
-      const filteredOrders = since
-        ? orders.filter((o) => !o.createdAt || new Date(o.createdAt) >= since)
-        : orders;
-      totalOrders = filteredOrders.length;
-      confirmedOrders = filteredOrders.filter((o) =>
-        ['CONFIRMED', 'IN_FULFILLMENT', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(o.status),
-      ).length;
+      totalOrders = orders.totalOrders;
+      confirmedOrders = orders.confirmedOrders;
 
-      grossCollected = Number(payJson.data?.grossCollectedVnd ?? 0);
-      totalRefunded = Number(payJson.data?.totalRefundedVnd ?? 0);
+      grossCollected = payments.grossCollectedVnd;
+      totalRefunded = payments.totalRefundedVnd;
+      pendingRefunds = payments.pendingRefundsVnd;
+      pendingRefundOrders = payments.pendingRefundOrderCount;
 
       for (const st of stock) {
         availableUnits += Number(st.availableQty ?? st.available ?? 0);
         reservedUnits += Number(st.reservedQty ?? st.reserved ?? 0);
       }
 
-      onTimeDeliveryRate = this.onTimeRate(shipments as ShipmentDelivery[], since, now);
+      onTimeDeliveryRate = delivery ? percentage(delivery.onTimeCount, delivery.dueCount) : null;
     } else if (this.db || process.env.DATABASE_URL_SUPPORT?.trim()) {
       // Cross-schema SQL queries from backoffice into orders/payments are disallowed (docs/04 §4.1); fail explicitly.
       this.logger.warn(
@@ -203,6 +221,8 @@ export class ManagementMetricsService {
       confirmedOrders = 111;
       grossCollected = 79200000;
       totalRefunded = 2700000;
+      pendingRefunds = 540000;
+      pendingRefundOrders = 2;
       availableUnits = 1450;
       reservedUnits = 45;
       onTimeDeliveryRate = 96.5;
@@ -216,6 +236,8 @@ export class ManagementMetricsService {
     let open2to24h = 0;
     let openOver24h = 0;
     let overdueSlaCount = 0;
+    let assignedOverdueCount = 0;
+    const owners = new Map<string | null, CaseOwnerLoad>();
 
     if (this.exceptionCases) {
       const openCases = (await this.exceptionCases.listCases()).filter(
@@ -234,25 +256,31 @@ export class ManagementMetricsService {
           openOver24h++;
         }
 
-        if (
-          c.status === 'OPEN_UNASSIGNED' &&
-          nowMs > new Date(c.slaFirstAssignDueAt).getTime()
-        ) {
-          overdueSlaCount++;
-        }
+        const unassigned = c.status === 'OPEN_UNASSIGNED';
+        const dueAt = unassigned ? c.slaFirstAssignDueAt : c.nextActionDeadline;
+        const overdue = nowMs > new Date(dueAt).getTime();
+        if (overdue && unassigned) overdueSlaCount++;
+        if (overdue && !unassigned) assignedOverdueCount++;
+
+        const ownerId = c.ownerId ?? null;
+        const load = owners.get(ownerId) ?? { ownerId, openCount: 0, overdueCount: 0 };
+        owners.set(ownerId, {
+          ownerId,
+          openCount: load.openCount + 1,
+          overdueCount: load.overdueCount + (overdue ? 1 : 0),
+        });
       }
     }
 
-    const confirmationRate =
-      totalOrders > 0 ? Math.round((confirmedOrders / totalOrders) * 1000) / 10 : 100;
-
     return {
       overview: {
-        confirmationRate,
+        confirmationRate: percentage(confirmedOrders, totalOrders),
         totalOrders,
         confirmedOrders,
         grossCollectedVnd: grossCollected,
         totalRefundedVnd: totalRefunded,
+        pendingRefundsVnd: pendingRefunds,
+        pendingRefundOrderCount: pendingRefundOrders,
         netCollectionVnd: netCollection,
         availableInventoryUnits: availableUnits,
         reservedInventoryUnits: reservedUnits,
@@ -264,11 +292,14 @@ export class ManagementMetricsService {
         open2to24h,
         openOver24h,
         overdueSlaCount,
+        assignedOverdueCount,
+        byOwner: Array.from(owners.values()).sort(byOwnerOrder),
       },
       metadata: {
         source: 'commerce_lab PostgreSQL (Authoritative Transactional Tables)',
         period,
         asOf: now.toISOString(),
+        timeZone: BUSINESS_TIME_ZONE,
         policyNotice:
           'Critical Rule SC12: Reporting views are for business visibility only. Never use reporting data to drive transactional stock allocation or refund ceiling decisions.',
       },

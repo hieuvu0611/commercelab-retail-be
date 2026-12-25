@@ -21,6 +21,7 @@ import (
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/migrate"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/outbox"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/period"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/redact"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/svcclient"
@@ -152,33 +153,15 @@ func NewServer(engine *domain.PaymentEngine, store attempt.Store, opts Options) 
 	mux.Handle("GET /api/v1/payments/internal/metrics", internalauth.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ms, ok := store.(attempt.MetricsStore)
 		if !ok {
-			response.JSON(w, http.StatusOK, "Payment metrics", map[string]int64{"grossCollectedVnd": 0, "totalRefundedVnd": 0}, nil)
+			response.JSON(w, http.StatusOK, "Payment metrics", attempt.Totals{}, nil)
 			return
 		}
-		var since *time.Time
-		now := time.Now().UTC()
-		switch strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("period"))) {
-		case "ALL":
-			since = nil
-		case "7D":
-			t := now.Add(-7 * 24 * time.Hour)
-			since = &t
-		case "30D":
-			t := now.Add(-30 * 24 * time.Hour)
-			since = &t
-		default:
-			t := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-			since = &t
-		}
-		collected, refunded, err := ms.Metrics(r.Context(), since)
+		totals, err := ms.Metrics(r.Context(), period.Since(r.URL.Query().Get("period"), time.Now()))
 		if err != nil {
 			writeStoreError(w, r, err)
 			return
 		}
-		response.JSON(w, http.StatusOK, "Payment metrics", map[string]int64{
-			"grossCollectedVnd": collected,
-			"totalRefundedVnd":  refunded,
-		}, nil)
+		response.JSON(w, http.StatusOK, "Payment metrics", totals, nil)
 	})))
 
 	registerAttemptRoutes(mux, store, opts)

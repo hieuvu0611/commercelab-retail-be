@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 )
@@ -106,6 +107,22 @@ func (m *MemoryStore) List(_ context.Context, f Filter) ([]Shipment, int, error)
 	}
 	from := min(max(f.Offset, 0), total)
 	return all[from:min(from+limit, total)], total, nil
+}
+
+func (m *MemoryStore) DeliveryMetrics(_ context.Context, since *time.Time, asOf time.Time) (DeliveryMetrics, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out DeliveryMetrics
+	for _, s := range m.byID {
+		if s.Status == StatusStoppedForCancel || s.DueAt.After(asOf) || (since != nil && s.DueAt.Before(*since)) {
+			continue
+		}
+		out.DueCount++
+		if s.Status == StatusDelivered && s.DeliveredAt != nil && !s.DeliveredAt.After(s.DueAt) {
+			out.OnTimeCount++
+		}
+	}
+	return out, nil
 }
 
 func (m *MemoryStore) Save(ctx context.Context, s Shipment, expectedVersion int64, ev ...events.DomainEvent) error {
