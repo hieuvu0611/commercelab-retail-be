@@ -585,3 +585,43 @@ func TestEveryDatabaseRoleHasItsOwnSettablePassword(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryAutoscaledServiceHasADisruptionBudgetThatStillAllowsADrain(t *testing.T) {
+	kust, err := os.ReadFile("kustomization.yaml")
+	if err != nil {
+		t.Fatalf("read kustomization.yaml: %v", err)
+	}
+	if !strings.Contains(string(kust), "- pdb.yaml") {
+		t.Fatalf("kustomization.yaml missing resource pdb.yaml")
+	}
+	budgets := splitYAMLDocs(t, "pdb.yaml")
+	targetRe := regexp.MustCompile(`scaleTargetRef:(?:\n\s+\w+:[^\n]+)*?\n\s+name:\s*(\S+)`)
+	for _, autoscaler := range splitYAMLDocs(t, "hpa.yaml") {
+		target := targetRe.FindStringSubmatch(autoscaler.raw)[1]
+		covered := false
+		for _, budget := range budgets {
+			if budget.kind == "PodDisruptionBudget" && strings.Contains(budget.raw, "app: "+target) {
+				covered = strings.Contains(budget.raw, "maxUnavailable: 1") && !strings.Contains(budget.raw, "minAvailable")
+			}
+		}
+		if !covered {
+			t.Errorf("%s has no PodDisruptionBudget with maxUnavailable: 1", target)
+		}
+	}
+}
+
+func TestNodePortServicesAcceptTrafficFromOtherNodes(t *testing.T) {
+	open := map[string]string{"api-gateway": "8080", "backoffice-support-service": "8088"}
+	for app, port := range open {
+		allowed := false
+		for _, doc := range splitYAMLDocs(t, "network-policies.yaml") {
+			selector, rules, found := strings.Cut(doc.raw, "\n  ingress:")
+			if found && selectorMatches(selector+"\n", app, nil) && strings.Contains(selector, "app: "+app) {
+				allowed = allowed || !strings.Contains(rules, "from:") && listedPorts(rules)[port]
+			}
+		}
+		if !allowed {
+			t.Errorf("%s:%s is only reachable from inside the namespace", app, port)
+		}
+	}
+}

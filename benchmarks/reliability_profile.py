@@ -21,9 +21,12 @@ SERVICES = {
     "opensearch": "opensearch",
     "redis": "redis",
     "redpanda": "redpanda",
+    "gateway": "api-gateway",
+    "iam": "iam-auth-service",
+    "fulfillment": "fulfillment-shipping-service",
 }
 
-PORTS = {"catalog": 8081, "order": 8083, "payment": 8084}
+PORTS = {"catalog": 8081, "order": 8083, "payment": 8084, "fulfillment": 8085, "ledger": 8086, "iam": 8087}
 
 
 def setting(name: str, default: str) -> str:
