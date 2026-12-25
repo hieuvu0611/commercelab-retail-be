@@ -55,6 +55,8 @@ type InventoryRepository struct {
 	adjustments     map[string]*domain.StockAdjustment
 	transfers       map[string]*domain.WarehouseTransfer
 	returnSteps     map[string]returnStockChange
+	reorderLevels   map[reorderKey]int64
+	replenishments  map[string]domain.ReplenishmentRequest
 	events          []events.DomainEvent
 	pickIntakeSince time.Time
 	now             func() time.Time
@@ -82,6 +84,8 @@ func NewInventoryRepository(pool *pgxpool.Pool) *InventoryRepository {
 		adjustments:     make(map[string]*domain.StockAdjustment),
 		transfers:       make(map[string]*domain.WarehouseTransfer),
 		returnSteps:     make(map[string]returnStockChange),
+		reorderLevels:   make(map[reorderKey]int64),
+		replenishments:  make(map[string]domain.ReplenishmentRequest),
 		now:             time.Now,
 		pickIntakeSince: time.Now(),
 	}

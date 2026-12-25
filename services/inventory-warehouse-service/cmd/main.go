@@ -388,6 +388,7 @@ func NewServer(repo *repository.InventoryRepository, pgConnected bool, opts ...S
 	registerAdminRoutes(mux, repo)
 	registerProcurementRoutes(mux, repo)
 	registerTransferRoutes(mux, repo)
+	registerReplenishmentRoutes(mux, repo, options.lowStockThreshold)
 
 	return middleware.Chain(mux)
 }
