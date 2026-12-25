@@ -131,9 +131,9 @@ func TestSplitCODSettlesActualCashAcrossOutOfOrderNotices(t *testing.T) {
 		if err != nil || got.Status != attempt.StatusCOLLECTED || got.CapturedAmountVND != 270685 {
 			t.Fatalf("failureFirst=%t: got %+v, %v", failureFirst, got, err)
 		}
-		gross, _, err := store.Metrics(ctx, nil)
-		if err != nil || gross != 270685 {
-			t.Fatalf("gross=%d, err=%v", gross, err)
+		totals, err := store.Metrics(ctx, nil)
+		if err != nil || totals.GrossCollectedVND != 270685 {
+			t.Fatalf("totals=%+v, err=%v", totals, err)
 		}
 	}
 }

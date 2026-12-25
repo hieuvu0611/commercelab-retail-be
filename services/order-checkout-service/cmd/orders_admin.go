@@ -9,6 +9,7 @@ import (
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/period"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/checkout"
 	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/orders"
@@ -30,6 +31,7 @@ func registerOrderAdminRoutes(mux *http.ServeMux, svc *checkout.Service) {
 	}
 	mux.Handle("GET /api/v1/admin/orders", staff(listStaffOrders(svc)))
 	mux.Handle("GET /api/v1/orders/internal", internalauth.Require(listStaffOrders(svc)))
+	mux.Handle("GET /api/v1/orders/internal/metrics", internalauth.Require(orderMetrics(svc)))
 	mux.Handle("GET /api/v1/orders/internal/{orderId}/owner", internalauth.Require(getOrderOwner(svc)))
 	mux.Handle("GET /api/v1/admin/orders/{orderId}", staff(getStaffOrder(svc)))
 	registerStaffCancelRoutes(mux, svc)
@@ -99,6 +101,17 @@ func warehouseScope(c *auth.Claims) (ids []string, limited bool) {
 		}
 	}
 	return c.WarehouseScopes, true
+}
+
+func orderMetrics(svc *checkout.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		metrics, err := svc.Orders.Metrics(r.Context(), period.Since(r.URL.Query().Get("period"), time.Now()))
+		if err != nil {
+			writeReadError(w, r, err)
+			return
+		}
+		response.JSON(w, http.StatusOK, "Order metrics", metrics, nil)
+	}
 }
 
 func listStaffOrders(svc *checkout.Service) http.HandlerFunc {

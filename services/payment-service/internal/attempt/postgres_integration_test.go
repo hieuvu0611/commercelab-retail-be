@@ -36,7 +36,11 @@ func TestPostgresStoreContractAndLateCapture(t *testing.T) {
 		_, _ = pool.Exec(bg, `DELETE FROM payments.payment_attempts WHERE order_id LIKE '%'||$1||'%'`, run)
 		_, _ = pool.Exec(bg, `DELETE FROM payments.order_payment_summary WHERE order_id LIKE '%'||$1||'%'`, run)
 	})
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM payments.refund_reservations WHERE order_id LIKE '%'||$1||'%'`, run)
+	})
 	store := NewPostgresStore(pool)
+	runMetricsContract(t, store, uniq)
 	runStoreContract(t, store, uniq)
 	runOutboxContract(t, store, uniq, func(orderID string) []string {
 		rows, err := pool.Query(ctx, `SELECT event_type FROM payments.outbox_events WHERE aggregate_id = $1 ORDER BY id`, orderID)

@@ -3,6 +3,7 @@ package shipment
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
@@ -182,6 +183,15 @@ func (p *PostgresStore) List(ctx context.Context, f Filter) ([]Shipment, int, er
 		out = append(out, s)
 	}
 	return out, total, nil
+}
+
+func (p *PostgresStore) DeliveryMetrics(ctx context.Context, since *time.Time, asOf time.Time) (DeliveryMetrics, error) {
+	var m DeliveryMetrics
+	err := p.pool.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE status = $3 AND delivered_at <= due_at)
+		FROM fulfillment.shipments
+		WHERE status <> $4 AND due_at <= $2 AND ($1::timestamptz IS NULL OR due_at >= $1)`,
+		since, asOf, string(StatusDelivered), string(StatusStoppedForCancel)).Scan(&m.DueCount, &m.OnTimeCount)
+	return m, dependency.Wrap(err)
 }
 
 func (p *PostgresStore) Save(ctx context.Context, s Shipment, expectedVersion int64, ev ...events.DomainEvent) error {

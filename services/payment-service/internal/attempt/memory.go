@@ -13,6 +13,8 @@ type memReservation struct {
 	orderID   string
 	amountVND int64
 	status    string
+
+	completedAt time.Time
 }
 
 // MemoryStore is the dev/test store used when Postgres is absent (ALLOW_MEMORY_FALLBACK=true).
@@ -321,7 +323,7 @@ func (s *MemoryStore) CompleteRefundReservation(_ context.Context, orderID, rese
 	sum.RefundPending -= amountVND
 	sum.RefundedVND += amountVND
 	if reservationID != "" {
-		s.reservations[reservationID] = &memReservation{orderID: orderID, amountVND: amountVND, status: ObligationDone}
+		s.reservations[reservationID] = &memReservation{orderID: orderID, amountVND: amountVND, status: ObligationDone, completedAt: s.now()}
 	}
 	at := s.now()
 	o := Obligation{OrderID: orderID, AttemptID: "PAY-" + orderID, AmountVND: amountVND, Reason: reason, Status: ObligationDone, ProviderRef: providerRef, RefundedAt: &at}
@@ -329,7 +331,7 @@ func (s *MemoryStore) CompleteRefundReservation(_ context.Context, orderID, rese
 	return *sum, nil
 }
 
-func (s *MemoryStore) Metrics(_ context.Context, since *time.Time) (int64, int64, error) {
+func (s *MemoryStore) Metrics(_ context.Context, since *time.Time) (Totals, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var collected, refunded int64
@@ -358,9 +360,16 @@ func (s *MemoryStore) Metrics(_ context.Context, since *time.Time) (int64, int64
 		}
 	}
 	for _, r := range s.reservations {
-		if r.status == ObligationDone {
+		if r.status == ObligationDone && (since == nil || !r.completedAt.Before(*since)) {
 			refunded += r.amountVND
 		}
 	}
-	return collected, refunded, nil
+	totals := Totals{GrossCollectedVND: collected, TotalRefundedVND: refunded}
+	for _, sum := range s.summaries {
+		if sum.RefundPending > 0 {
+			totals.PendingRefundsVND += sum.RefundPending
+			totals.PendingRefundOrderCount++
+		}
+	}
+	return totals, nil
 }

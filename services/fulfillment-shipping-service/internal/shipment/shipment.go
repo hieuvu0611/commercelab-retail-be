@@ -160,6 +160,11 @@ type Filter struct {
 	Offset, Limit int
 }
 
+type DeliveryMetrics struct {
+	DueCount    int `json:"dueCount"`
+	OnTimeCount int `json:"onTimeCount"`
+}
+
 // Store persists shipments. Implementations must be safe for concurrent use.
 type Store interface {
 	// Create stores s, the lines and ev in one step, and records eventID as processed. When the event was already
@@ -172,6 +177,7 @@ type Store interface {
 	GetByOrder(ctx context.Context, orderID string) (Shipment, error)
 	// List returns shipments oldest first and the number of matches ignoring paging.
 	List(ctx context.Context, f Filter) ([]Shipment, int, error)
+	DeliveryMetrics(ctx context.Context, since *time.Time, asOf time.Time) (DeliveryMetrics, error)
 	// Save stores s (status, version and line quantities) when the stored version is expectedVersion, together
 	// with ev in one step; ErrStaleVersion when it is not, ErrNotFound when the shipment does not exist.
 	Save(ctx context.Context, s Shipment, expectedVersion int64, ev ...events.DomainEvent) error

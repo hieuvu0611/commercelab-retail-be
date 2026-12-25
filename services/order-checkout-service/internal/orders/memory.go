@@ -24,6 +24,8 @@ type MemoryStore struct {
 	seq      uint64
 	outbox   []events.DomainEvent
 	now      func() time.Time
+
+	confirmed map[string]bool
 }
 
 // Outbox returns the events written so far, oldest first (tests).
@@ -35,10 +37,11 @@ func (s *MemoryStore) Outbox() []events.DomainEvent {
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		keys:     map[memKey]memEntry{},
-		orders:   map[string]Order{},
-		orderSeq: map[string]uint64{},
-		now:      func() time.Time { return time.Now().UTC() },
+		keys:      map[memKey]memEntry{},
+		orders:    map[string]Order{},
+		orderSeq:  map[string]uint64{},
+		confirmed: map[string]bool{},
+		now:       func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -277,6 +280,9 @@ func (s *MemoryStore) Transition(_ context.Context, orderID, from, to, paymentSt
 	o.Version++
 	o.UpdatedAt = s.now()
 	s.orders[orderID] = o
+	if confirms(to) {
+		s.confirmed[orderID] = true
+	}
 	s.outbox = append(s.outbox, ev...)
 	return clone(o), nil
 }
@@ -319,4 +325,20 @@ func (s *MemoryStore) RecordStaffCancel(_ context.Context, orderID, actorID, rea
 	o.CancelledBy, o.CancelReason = actorID, reason
 	s.orders[orderID] = o
 	return nil
+}
+
+func (s *MemoryStore) Metrics(_ context.Context, since *time.Time) (Metrics, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var m Metrics
+	for id, o := range s.orders {
+		if since != nil && o.CreatedAt.Before(*since) {
+			continue
+		}
+		m.TotalOrders++
+		if s.confirmed[id] {
+			m.ConfirmedOrders++
+		}
+	}
+	return m, nil
 }

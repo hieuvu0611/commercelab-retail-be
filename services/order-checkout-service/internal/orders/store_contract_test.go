@@ -344,6 +344,12 @@ func TestMemoryStoreClaim(t *testing.T) {
 func TestMemoryStoreContract(t *testing.T) {
 	var n int
 	var mu sync.Mutex
+	runMetricsContract(t, func(*testing.T) Store { return NewMemoryStore() }, sequence(), func(_ *testing.T, s Store, orderID string, at time.Time) {
+		memory := s.(*MemoryStore)
+		order := memory.orders[orderID]
+		order.CreatedAt = at
+		memory.orders[orderID] = order
+	})
 	runStoreContract(t, func(*testing.T) Store { return NewMemoryStore() }, func(p string) string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -391,4 +397,12 @@ func runPOSChannelContract(t *testing.T, newStore func(t *testing.T) Store, uniq
 func TestMemoryStorePOSChannel(t *testing.T) {
 	var n int
 	runPOSChannelContract(t, func(*testing.T) Store { return NewMemoryStore() }, func(p string) string { n++; return fmt.Sprintf("%s-%d", p, n) })
+}
+
+func sequence() func(string) string {
+	n := 0
+	return func(p string) string {
+		n++
+		return fmt.Sprintf("%s-%d", p, n)
+	}
 }

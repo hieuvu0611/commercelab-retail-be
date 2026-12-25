@@ -269,6 +269,13 @@ func (s *PostgresStore) Query(ctx context.Context, f Filter) ([]Order, int, erro
 	return out, total, dependency.Wrap(rows.Err())
 }
 
+func (s *PostgresStore) Metrics(ctx context.Context, since *time.Time) (Metrics, error) {
+	var m Metrics
+	err := s.pool.QueryRow(ctx, `SELECT COUNT(*), COUNT(confirmed_at) FROM orders.orders
+		WHERE $1::timestamptz IS NULL OR created_at >= $1`, since).Scan(&m.TotalOrders, &m.ConfirmedOrders)
+	return m, dependency.Wrap(err)
+}
+
 func (s *PostgresStore) RecordCapture(ctx context.Context, orderID string, capturedVND, refundPendingVND int64) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE orders.orders SET captured_amount_vnd = $2, refund_pending_vnd = LEAST($3::bigint, $2::bigint - refunded_amount_vnd), updated_at = $4 WHERE order_id = $1`,
 		orderID, capturedVND, refundPendingVND, time.Now().UTC())
@@ -326,11 +333,17 @@ func (s *PostgresStore) Transition(ctx context.Context, orderID, from, to, payme
 		return Order{}, dependency.Wrap(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	now := time.Now().UTC()
+	var confirmedAt *time.Time
+	if confirms(to) {
+		confirmedAt = &now
+	}
 	tag, err := tx.Exec(ctx, `UPDATE orders.orders SET status = $3,
 		payment_status = CASE WHEN payment_status IN ('REFUNDED', 'PARTIALLY_REFUNDED') THEN payment_status ELSE $4 END,
-		failure_code = $5, settling_to = '', version = version + 1, updated_at = $6
+		failure_code = $5, settling_to = '', version = version + 1, updated_at = $6,
+		confirmed_at = COALESCE(confirmed_at, $7::timestamptz)
 		WHERE order_id = $1 AND status = $2 AND settling_to IN ('', $3)`,
-		orderID, from, to, paymentStatus, failureCode, time.Now().UTC())
+		orderID, from, to, paymentStatus, failureCode, now, confirmedAt)
 	if err != nil {
 		return Order{}, dependency.Wrap(err)
 	}

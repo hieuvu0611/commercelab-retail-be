@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/contracts/events"
+	"github.com/hieuvu0611/commercelab-retail-be/services/order-checkout-service/internal/saga"
 )
 
 // Initial states of a new order. Later states belong to the saga (P5-T02).
@@ -100,6 +101,15 @@ type Order struct {
 	UpdatedAt         time.Time          `json:"updatedAt"`
 }
 
+type Metrics struct {
+	TotalOrders     int64 `json:"totalOrders"`
+	ConfirmedOrders int64 `json:"confirmedOrders"`
+}
+
+func confirms(status string) bool {
+	return status == string(saga.StateConfirmed) || status == StatusDeliveryComplete
+}
+
 // Filter selects orders for Query. Zero values mean "any".
 type Filter struct {
 	UserID        string
@@ -143,6 +153,7 @@ type Store interface {
 	Get(ctx context.Context, orderID string) (Order, error)
 	// Query lists orders newest first (without their items) and the total number of matches ignoring paging.
 	Query(ctx context.Context, f Filter) (list []Order, total int, err error)
+	Metrics(ctx context.Context, since *time.Time) (Metrics, error)
 	// RecordCapture stores how much money the payment captured and how much of it is owed back (absolute values,
 	// so repeating it changes nothing); ErrNotFound when the order does not exist.
 	RecordCapture(ctx context.Context, orderID string, capturedVND, refundPendingVND int64) error
