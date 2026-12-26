@@ -43,8 +43,7 @@ FAILURES_BEFORE_ALERT="$(setting ALERT_CONSECUTIVE_FAILURES 2)"
 STUCK_MINUTES="$(setting ALERT_STUCK_MINUTES 10)"
 HOST_NAME="$(env_value ALERT_HOST_NAME)"
 HOST_NAME="${HOST_NAME:-$(hostname)}"
-PROJECT="$(env_value COMPOSE_PROJECT_NAME)"
-PROJECT="${PROJECT:-commercelab-prod}"
+PROJECT="$(project_name)"
 ALERT_DIR="${STATE_DIR}/alerts"
 DELIVERY_FAILED="false"
 
@@ -150,7 +149,7 @@ check_restarts() {
 
 check_containers() {
   local service id state status count health
-  for service in ${INFRA_SERVICES} ${APP_SERVICES} frontend caddy; do
+  for service in ${INFRA_SERVICES} ${APP_SERVICES} caddy; do
     id="$(service_container "${service}")" || return 1
     if [[ -z "${id}" ]]; then
       debounced "container:${service}" false "${service} has no container"
@@ -259,7 +258,7 @@ check_memory() {
 check_certificates() {
   local name domain certificate address
   address="$(env_value ALERT_CERT_ADDRESS)"
-  for name in SHOP_DOMAIN API_DOMAIN BACKOFFICE_DOMAIN NOTIFY_DOMAIN FILES_DOMAIN; do
+  for name in API_DOMAIN BACKOFFICE_DOMAIN NOTIFY_DOMAIN FILES_DOMAIN; do
     domain="$(env_value "${name}")"
     [[ -n "${domain}" ]] || continue
     certificate="$(openssl s_client -servername "${domain}" -connect "${address:-127.0.0.1:443}" </dev/null 2>/dev/null |

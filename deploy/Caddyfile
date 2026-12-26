@@ -1,28 +1,12 @@
 {
 	email {$ACME_EMAIL}
-	servers {
-		trusted_proxies static 172.30.0.3/32
-	}
+	import certificates/{$CADDY_CERTIFICATES:public}.caddy
 }
 
 (hardening) {
 	@private path /metrics /metrics/* /ready /instance /internal/* */internal/*
 	respond @private 404
 	header Strict-Transport-Security "max-age=31536000"
-}
-
-{$SHOP_DOMAIN} {
-	import hardening
-	encode zstd gzip
-	reverse_proxy {
-		dynamic a {
-			name frontend
-			port 3000
-			refresh 2s
-		}
-		lb_policy round_robin
-		lb_try_duration 10s
-	}
 }
 
 {$API_DOMAIN} {

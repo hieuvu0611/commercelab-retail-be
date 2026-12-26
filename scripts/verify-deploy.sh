@@ -26,7 +26,7 @@ from_env() {
   domain="$(env_value "$1")"
   [[ "${FROM_ENV}" == "true" && -n "${domain}" ]] && printf 'https://%s' "${domain}"
 }
-WEB="${WEB:-$(from_env SHOP_DOMAIN)}"
+SHOP_ORIGIN="${WEB:-$(from_env SHOP_DOMAIN)}"
 BACKOFFICE="${BACKOFFICE:-$(from_env BACKOFFICE_DOMAIN)}"
 NOTIFICATION="${NOTIFICATION:-$(from_env NOTIFY_DOMAIN)}"
 FILES="${FILES:-$(from_env FILES_DOMAIN)}"
@@ -79,12 +79,14 @@ else
   row PASS "CORS refuses unknown origins" "no allow header"
 fi
 
-if [[ -n "${WEB}" ]]; then
-  if grep -q -i -x "access-control-allow-origin: ${WEB}" <<<"$(headers -H "Origin: ${WEB}" "${API}/health")"; then
-    row PASS "CORS allows the shop origin" "${WEB}"
+if [[ -n "${SHOP_ORIGIN}" ]]; then
+  if grep -q -i -x "access-control-allow-origin: ${SHOP_ORIGIN}" <<<"$(headers -H "Origin: ${SHOP_ORIGIN}" "${API}/health")"; then
+    row PASS "CORS allows the shop origin" "${SHOP_ORIGIN}"
   else
-    row FAIL "CORS allows the shop origin" "${WEB} is not allowed"
+    row FAIL "CORS allows the shop origin" "${SHOP_ORIGIN} is not allowed"
   fi
+fi
+if [[ -n "${WEB}" ]]; then
   expect_status "storefront page" "200" "${WEB}/"
   expect_status "storefront sign-in service" "200" "${WEB}/api/auth/providers"
   if grep -q -i '^x-content-type-options: nosniff' <<<"$(headers "${WEB}/")"; then
@@ -93,7 +95,7 @@ if [[ -n "${WEB}" ]]; then
     row FAIL "storefront security headers" "X-Content-Type-Options missing"
   fi
 else
-  row SKIP "storefront" "no --web URL"
+  row SKIP "storefront pages" "no --web URL"
 fi
 
 if [[ -n "${BACKOFFICE}" ]]; then

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
@@ -16,7 +17,7 @@ const minBootstrapPasswordLength = 12
 var (
 	requiredSecrets = []string{
 		"JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET", "INTERNAL_SERVICE_TOKEN", "PAYMENT_WEBHOOK_SECRET",
-		"CARRIER_WEBHOOK_SECRET", "MFA_ENCRYPTION_KEY", "NEXTAUTH_SECRET",
+		"CARRIER_WEBHOOK_SECRET", "MFA_ENCRYPTION_KEY",
 		"POSTGRES_PASSWORD", "MONGO_PASSWORD", "CLICKHOUSE_PASSWORD", "S3_SECRET_KEY",
 		"IAM_DB_PASSWORD", "PRICING_DB_PASSWORD", "INVENTORY_DB_PASSWORD", "ORDER_DB_PASSWORD",
 		"PAYMENT_DB_PASSWORD", "FULFILLMENT_DB_PASSWORD", "LEDGER_DB_PASSWORD", "SUPPORT_DB_PASSWORD",
@@ -24,7 +25,13 @@ var (
 	}
 	requiredDomains  = []string{"SHOP_DOMAIN", "API_DOMAIN", "BACKOFFICE_DOMAIN", "NOTIFY_DOMAIN", "FILES_DOMAIN"}
 	requiredSettings = []string{"ACME_EMAIL", "S3_ACCESS_KEY", "IMAGE_REGISTRY"}
-	reservedSuffixes = []string{"localhost", "example.com", "example.org", "example.net", ".local", ".test", ".invalid"}
+	reservedSuffixes = []string{"localhost", "example.com", "example.org", "example.net", ".local", ".invalid"}
+	certificateModes = []string{"public", "local"}
+)
+
+const (
+	rehearsalSuffix   = ".test"
+	localCertificates = "local"
 )
 
 func check(values map[string]string) []string {
@@ -42,7 +49,7 @@ func check(values map[string]string) []string {
 		if domain == "" {
 			continue
 		}
-		if !isPublicHostname(domain) {
+		if !isPublicHostname(domain, values["CADDY_CERTIFICATES"] == localCertificates) {
 			problems = append(problems, name+" must be a real public hostname such as shop.your-domain.com, without scheme or path")
 		}
 		if owner, taken := owners[domain]; taken {
@@ -55,12 +62,19 @@ func check(values map[string]string) []string {
 		problems = append(problems, fmt.Sprintf("BOOTSTRAP_ADMIN_PASSWORD must be at least %d characters", minBootstrapPasswordLength))
 	}
 
+	if !slices.Contains(certificateModes, values["CADDY_CERTIFICATES"]) {
+		problems = append(problems, "CADDY_CERTIFICATES must be one of "+strings.Join(certificateModes, ", "))
+	}
+
 	return append(problems, config.ProductionProblems(values)...)
 }
 
-func isPublicHostname(domain string) bool {
+func isPublicHostname(domain string, rehearsal bool) bool {
 	if !strings.Contains(domain, ".") || strings.ContainsAny(domain, "/: _*") || strings.HasPrefix(domain, "127.") {
 		return false
+	}
+	if strings.HasSuffix(domain, rehearsalSuffix) {
+		return rehearsal
 	}
 	for _, suffix := range reservedSuffixes {
 		if strings.HasSuffix(domain, suffix) {

@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [master]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -35,11 +36,14 @@ jobs:
         run: make build
 
       - name: Check the reverse proxy configuration
-        run: >-
-          docker run --rm -e ACME_EMAIL=ops@example.com -e SHOP_DOMAIN=shop.example.com -e API_DOMAIN=api.example.com
-          -e BACKOFFICE_DOMAIN=admin.example.com -e NOTIFY_DOMAIN=notify.example.com -e FILES_DOMAIN=files.example.com
-          -v "${PWD}/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.10-alpine
-          caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+        run: |
+          for certificates in public local; do
+            docker run --rm -e ACME_EMAIL=ops@example.com -e API_DOMAIN=api.example.com \
+              -e BACKOFFICE_DOMAIN=admin.example.com -e NOTIFY_DOMAIN=notify.example.com -e FILES_DOMAIN=files.example.com \
+              -e "CADDY_CERTIFICATES=${certificates}" \
+              -v "${PWD}/deploy:/etc/caddy:ro" caddy:2.10-alpine \
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          done
 
       - name: Check alert rules
         run: |
@@ -127,7 +131,7 @@ jobs:
   publish:
     name: Push images
     needs: [go, backoffice, integration, images]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -149,11 +153,13 @@ jobs:
 
       - name: Build and push
         if: steps.registry.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
         run: |
           echo "${REGISTRY_PASSWORD}" | docker login "${REGISTRY%%/*}" --username "${REGISTRY_USERNAME}" --password-stdin
           push() {
-            docker build -f "$2" --build-arg "SERVICE_NAME=$1" --build-arg "VERSION=${GITHUB_SHA}" -t "${REGISTRY}/$1:${GITHUB_SHA}" "$3"
-            docker push "${REGISTRY}/$1:${GITHUB_SHA}"
+            docker build -f "$2" --build-arg "SERVICE_NAME=$1" --build-arg "VERSION=${VERSION}" -t "${REGISTRY}/$1:${VERSION}" "$3"
+            docker push "${REGISTRY}/$1:${VERSION}"
           }
           for service in api-gateway catalog-pricing-service inventory-warehouse-service order-checkout-service payment-service fulfillment-shipping-service ledger-reconciliation-service iam-auth-service notification-service; do
             push "${service}" Dockerfile .

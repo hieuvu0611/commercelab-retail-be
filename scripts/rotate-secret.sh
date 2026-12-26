@@ -85,11 +85,10 @@ write_pair() {
 }
 
 restart_services() {
-  local tag frontend service
+  local tag service
   tag="$(release_value current IMAGE_TAG)"
-  frontend="$(release_value current FRONTEND_TAG)"
   [[ -n "${tag}" ]] || die "no release is recorded in ${STATE_DIR}; deploy before rotating"
-  export IMAGE_TAG="${tag}" FRONTEND_TAG="${frontend}"
+  export IMAGE_TAG="${tag}"
   "${PREFLIGHT_COMMAND:-${REPO_DIR}/scripts/preflight.sh}" --env-file "${ENV_FILE}" --skip-network || return 1
   for service in ${SERVICES}; do
     echo "==> Restarting ${service}"

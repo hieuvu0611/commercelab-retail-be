@@ -11,7 +11,7 @@ func validEnvironment() map[string]string {
 	values := map[string]string{
 		"SHOP_DOMAIN": "shop.acme.io", "API_DOMAIN": "api.acme.io", "BACKOFFICE_DOMAIN": "ops.acme.io",
 		"NOTIFY_DOMAIN": "events.acme.io", "FILES_DOMAIN": "files.acme.io", "ACME_EMAIL": "owner@acme.io",
-		"S3_ACCESS_KEY": "shopstorage", "IMAGE_REGISTRY": "ghcr.io/acme",
+		"S3_ACCESS_KEY": "shopstorage", "IMAGE_REGISTRY": "ghcr.io/acme", "CADDY_CERTIFICATES": "public",
 	}
 	for i, name := range requiredSecrets {
 		values[name] = fmt.Sprintf("%02d-0123456789abcdefghijklmnopqrstuvwxyz", i)
@@ -46,6 +46,32 @@ func TestCheckRejectsIncompleteOrUnsafeEnvironments(t *testing.T) {
 				t.Fatalf("problems %q do not mention %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLocalCertificatesAllowRehearsalHostnames(t *testing.T) {
+	values := validEnvironment()
+	values["API_DOMAIN"] = "api.shop.test"
+	if got := strings.Join(check(values), "; "); !strings.Contains(got, "API_DOMAIN must be a real public hostname") {
+		t.Fatalf("public certificates must refuse a .test hostname, got %q", got)
+	}
+	values["CADDY_CERTIFICATES"] = "local"
+	if got := check(values); len(got) != 0 {
+		t.Fatalf("unexpected problems: %v", got)
+	}
+	values["API_DOMAIN"] = "localhost"
+	if got := strings.Join(check(values), "; "); !strings.Contains(got, "API_DOMAIN must be a real public hostname") {
+		t.Fatalf("local certificates must still refuse localhost, got %q", got)
+	}
+}
+
+func TestCheckRejectsUnknownCertificateModes(t *testing.T) {
+	for _, mode := range []string{"", "selfsigned"} {
+		values := validEnvironment()
+		values["CADDY_CERTIFICATES"] = mode
+		if got := strings.Join(check(values), "; "); !strings.Contains(got, "CADDY_CERTIFICATES must be one of") {
+			t.Fatalf("mode %q: problems %q", mode, got)
+		}
 	}
 }
 

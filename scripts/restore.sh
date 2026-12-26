@@ -15,8 +15,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "${BACKUP}" ]] || die "usage: restore.sh <backup-dir> --yes-replace-all-data"
 [[ "${CONFIRMED}" == "true" ]] || die "this permanently replaces all current data; repeat with --yes-replace-all-data"
-PROJECT="$(env_value COMPOSE_PROJECT_NAME)"
-PROJECT="${PROJECT:-commercelab-prod}"
+PROJECT="$(project_name)"
 PASSPHRASE_FILE="$(env_value BACKUP_PASSPHRASE_FILE)"
 HELPER_IMAGE="${BACKUP_HELPER_IMAGE:-postgres:16-alpine}"
 
@@ -29,7 +28,7 @@ mongo="$(container mongodb)"
 storage="$(container object-storage)"
 
 writers=""
-for service in ${APP_SERVICES} frontend; do
+for service in ${APP_SERVICES}; do
   id="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT}" --filter "label=com.docker.compose.service=${service}")"
   writers="${writers} ${id}"
 done
@@ -55,7 +54,7 @@ docker start "${storage}" >/dev/null
 release="$(release_value current IMAGE_TAG)"
 if [[ -n "${release}" ]]; then
   echo "==> Applying the migrations of release ${release}"
-  export IMAGE_TAG="${release}" FRONTEND_TAG="$(release_value current FRONTEND_TAG)"
+  export IMAGE_TAG="${release}"
   compose run --rm --no-deps migrate || die "migration failed; the application containers stay stopped"
 fi
 

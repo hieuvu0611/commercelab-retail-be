@@ -1,51 +1,31 @@
 # Deploying to one Linux server with Docker Compose
 
-Kubernetes stays the local kind lab (`scripts/k8s-lab.sh`). Production is one server running `docker-compose.yml` plus `docker-compose.prod.yml`.
+This is the operations reference for the backend on one server running `docker-compose.prod.yml`. The rollout plan and the exact steps of a first installation are in the [README](../README.md). The storefront is not part of this stack; it is hosted elsewhere (Vercel).
 
 ## What runs where
 
 | Public hostname (variable) | Goes to |
 |---|---|
-| `SHOP_DOMAIN` | Next.js storefront and backoffice portal (`frontend:3000`) |
 | `API_DOMAIN` | API gateway (`api-gateway:8080`) |
 | `BACKOFFICE_DOMAIN` | backoffice BFF (`backoffice-support-service:8088`) |
 | `NOTIFY_DOMAIN` | notification stream (`notification-service:8089`) |
 | `FILES_DOMAIN` | object storage, used by signed upload and download links |
 
-Only Caddy publishes ports (80 and 443). It obtains and renews TLS certificates from Let's Encrypt, adds HSTS and answers 404 to `/metrics` and `/internal/` paths. Data stores are reachable only inside the Compose network.
+`SHOP_DOMAIN` is the storefront's host name. It is not served here; it is the only origin allowed by CORS and the address used in mail links.
 
-The Compose network is `172.30.0.0/24`. Caddy is `172.30.0.2` and the frontend `172.30.0.3`. The gateway trusts `X-Forwarded-For` from those two addresses only, and Caddy accepts it from the frontend only, so sign-in rate limits see the visitor's address. If that subnet collides with your host network, change it in `docker-compose.prod.yml`, `deploy/Caddyfile` and `TRUSTED_PROXY_CIDRS` together.
+Only Caddy publishes ports (80 and 443). It obtains and renews TLS certificates from Let's Encrypt, adds HSTS and answers 404 to `/metrics`, `/ready`, `/instance` and `/internal/` paths. Data stores are reachable only inside the Compose network.
+
+`docker-compose.prod.yml` is complete on its own and written with literal values: change a limit, a replica count or a timeout there. Only secrets, host names, the image registry and tag and three server switches (`CADDY_CERTIFICATES`, `ALLOW_SIMULATED_PAYMENTS`, `RELIABILITY_RUNS_ENABLED`) come from `.env.production`. `docker-compose.yml` is the local lab.
+
+`CADDY_CERTIFICATES=local` makes Caddy sign certificates with its own authority and accepts `.test` host names. It is for rehearsals; browsers do not trust those certificates.
+
+The Compose network is `172.30.0.0/24` and Caddy is `172.30.0.2`, the only address whose `X-Forwarded-For` the gateway trusts. If that subnet collides with your host network, change it in `docker-compose.prod.yml` together with `TRUSTED_PROXY_CIDRS`.
 
 ## 1. Prepare the server (once)
 
-- Linux x86-64, at least 8 GB RAM, 4 vCPU and 40 GB disk.
-- Docker Engine with Compose 2.24 or newer, plus `git`, `curl` and `openssl`.
-- Firewall or cloud security group: allow 22, 80 and 443 only. Docker bypasses `ufw` for published ports, so use the provider firewall too.
-- DNS: five `A` records, one per hostname above, pointing to the server.
+Follow the [README](../README.md), stage 1.
 
-```bash
-sudo mkdir -p /opt/commercelab /var/backups/commercelab
-sudo chown "$USER" /opt/commercelab /var/backups/commercelab
-git clone https://github.com/hieuvu0611/commercelab-retail-be.git /opt/commercelab/be
-git clone https://github.com/hieuvu0611/commercelab-retail-fe.git /opt/commercelab/fe
-cd /opt/commercelab/be
-```
-
-## 2. Create `.env.production` (once)
-
-This command copies the example and fills every random secret and password:
-
-```bash
-umask 077
-while IFS= read -r line; do
-  case "$line" in
-    *=REPLACE_WITH_RANDOM_*) printf '%s=%s\n' "${line%%=*}" "$(openssl rand -hex 32)" ;;
-    *) printf '%s\n' "$line" ;;
-  esac
-done < .env.production.example > .env.production
-```
-
-Then edit `.env.production`:
+## 2. `.env.production`
 
 | Variable | Value |
 |---|---|
@@ -53,39 +33,27 @@ Then edit `.env.production`:
 | `*_DOMAIN`, `ACME_EMAIL` | your hostnames and the address Let's Encrypt may mail |
 | `SERVER_IP` | optional; preflight then checks that DNS points there |
 | `S3_ACCESS_KEY` | any name, for example `shopstorage` |
-| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | the first administrator; remove the password after the first sign-in |
+| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | the first administrator; empty both after the first sign-in, because the identity service refuses to start when only one is set |
 | `SMTP_*`, `MAIL_FROM` | needed for order mail and password recovery; empty turns them off |
+| `ALLOW_SIMULATED_PAYMENTS` | `true` only on a server that takes no real money; orders are then paid by a simulation that collects nothing |
 
 Store a copy of `.env.production` somewhere safe and off the server. Without `MFA_ENCRYPTION_KEY` a restored database cannot verify anyone's second factor.
 
 Every value is checked by the preflight, and again by each Go service at start-up because `APP_ENV=production`: placeholders, example and default passwords, secrets shorter than 32 characters, repetitive or reused values, non-public CORS origins and test switches are refused. Database passwords are placed inside URLs, so keep them to letters, digits and `. _ ~ -`.
 
-Payments: no real payment provider is integrated. To exercise checkout on a server that takes no real money, set `ALLOW_SIMULATED_PAYMENTS=true` and `LOCAL_PAYMENT_ENABLED=true`. Orders are then paid by a simulation that collects nothing, so never do this on a shop that ships goods. `PAYMENT_SIMULATOR_ENABLED`, which lets the shopper choose the outcome, is always refused in production.
-
-## 3. First deployment
+## 3. Releases
 
 A tag names one release. Use a version or a commit hash; `latest` is refused.
 
 ### Option A: build on the server
 
 ```bash
-TAG=$(git rev-parse --short HEAD)
-scripts/build-frontend.sh /opt/commercelab/fe "$TAG"
-scripts/deploy.sh "$TAG" --build
+scripts/deploy.sh "$(git rev-parse --short HEAD)" --build
 ```
 
 ### Option B: pull from a registry
 
-The CI job `Push images` pushes the backend images, tagged with the full commit hash, on every push to `master` when the repository has the secrets `REGISTRY`, `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`. `REGISTRY` is the same value as `IMAGE_REGISTRY`. CI does not build the frontend: run this on any machine with Docker and a filled env file.
-
-```bash
-docker login <registry-host>
-scripts/build-frontend.sh ../fe <tag> --push
-```
-
-`NEXT_PUBLIC_*` values are compiled into the frontend image, so rebuild it after changing a hostname. The default platform is `linux/amd64`; set `BUILD_PLATFORM=linux/arm64` for an ARM server.
-
-On the server:
+The CI job `Push images` pushes every backend image on each push to `master` (tagged with the full commit hash) and on each `v*` git tag (tagged with its name), when the repository has the secrets `REGISTRY`, `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`. `REGISTRY` is the same value as `IMAGE_REGISTRY`.
 
 ```bash
 docker login <registry-host>
@@ -99,7 +67,7 @@ scripts/deploy.sh <tag>
 3. Starts the data stores and waits until they are healthy.
 4. Takes a backup (not on the first deployment).
 5. Runs the database migrations.
-6. Switches the application containers, waits for their health checks, reloads Caddy and runs `scripts/verify-deploy.sh`.
+6. Replaces the application containers one service at a time, reloads Caddy and runs `scripts/verify-deploy.sh`.
 7. If step 6 fails, switches back to the previous tag.
 
 `--dry-run` prints the commands without running them. The released tags are recorded in `.deploy/current` and `.deploy/previous`.
@@ -113,12 +81,12 @@ scripts/verify-deploy.sh https://api.your-domain.com --env-file .env.production
 It sends only read requests and one empty sign-in request, prints PASS, FAIL or SKIP per check and exits non-zero on any FAIL. Run it from your own computer as well: the closed-port check is only meaningful from outside the server.
 
 ```bash
-scripts/verify-deploy.sh https://api.your-domain.com --web https://shop.your-domain.com \
+scripts/verify-deploy.sh https://api.your-domain.com --web https://myshop.vercel.app \
   --backoffice https://ops.your-domain.com --notification https://events.your-domain.com \
   --files https://files.your-domain.com
 ```
 
-A new installation has an empty catalogue. The demo seed commands refuse to run in production. Unless `MFA_REQUIRED=false`, staff set up a second factor at first sign-in.
+A new installation has an empty catalogue. On a server with `ALLOW_SIMULATED_PAYMENTS=true`, `scripts/load-demo-catalogue.sh` loads demo products and stock; it creates no account. The demo account and voucher seeds refuse to run in production. Staff set up a second factor at first sign-in.
 
 Day-to-day commands go through the wrapper, which selects the released tags:
 
@@ -132,13 +100,10 @@ scripts/prod-compose.sh logs -f --tail 100 api-gateway
 ```bash
 cd /opt/commercelab/be
 git pull
-git -C ../fe pull
-TAG=$(git rev-parse --short HEAD)
-scripts/build-frontend.sh ../fe "$TAG"
-scripts/deploy.sh "$TAG" --build --frontend-tag "$TAG"
+scripts/deploy.sh "$(git rev-parse --short HEAD)" --build
 ```
 
-With a registry: `scripts/deploy.sh <tag> --frontend-tag <tag>`. Without `--frontend-tag` the running frontend is kept.
+With a registry: `scripts/deploy.sh <tag>`.
 
 ## 6. Roll back
 
@@ -327,7 +292,7 @@ The production profile runs only checks that do not stop or change anything. Out
 
 Every service answers `GET /instance` inside the server network with its name, container, `IP:port`, version and start time. The version is baked into the image at build time.
 
-With `EXPOSE_INSTANCE_HEADERS=true` every response also carries one `X-Served-By` header per hop. It discloses internal addresses, so switch it off on a shop with real customers.
+With `EXPOSE_INSTANCE_HEADERS: "true"` (the value in `docker-compose.prod.yml`) every response also carries one `X-Served-By` header per hop. It discloses internal addresses, so switch it off on a shop with real customers.
 
 ```bash
 curl -sD - -o /dev/null https://api.your-domain.com/api/v1/products | grep -i x-served-by
@@ -339,7 +304,7 @@ On the server, list every container with its address, version and health, then c
 scripts/topology.py --project commercelab-prod --url https://api.your-domain.com --expect-version v1.2.3
 ```
 
-`API_GATEWAY_REPLICAS`, `CATALOG_REPLICAS` and `ORDER_REPLICAS` set how many instances run. Caddy rotates over the gateway instances and every service rotates over the instances behind a name. Rate limits and the order admission cap are counted per gateway instance, so they grow with the number of instances. A deploy and a rollback replace one service at a time: the new instances start next to the old ones and the old ones stop only after the new ones are ready. If they never become ready they are removed and the running ones stay. Both versions run side by side for a moment, so a migration must keep the previous version working.
+The `deploy.replicas` values in `docker-compose.prod.yml` set how many instances run (two of the gateway, catalogue and order services). Caddy rotates over the gateway instances and every service rotates over the instances behind a name. Rate limits and the order admission cap are counted in Redis, so they do not change with the number of instances. A deploy and a rollback replace one service at a time: the new instances start next to the old ones and the old ones stop only after the new ones are ready. If they never become ready they are removed and the running ones stay. Both versions run side by side for a moment, so a migration must keep the previous version working.
 
 In the local lab:
 
@@ -351,6 +316,6 @@ scripts/local-lab.sh roll
 
 ## Known limits
 
-- One server: a release restarts containers, so there are a few seconds of errors.
+- One server: there is no spare machine, so a failure of the server is a full outage.
 - Server-rendered catalogue pages call the gateway without the visitor's address, so their rate limit is shared.
 - Health checks and `verify-deploy.sh` do not place an order. Walk through a purchase in a browser after the first release.

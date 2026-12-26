@@ -32,10 +32,16 @@ run() {
   "$@"
 }
 
+project_name() {
+  local name
+  name="$(env_value COMPOSE_PROJECT_NAME)"
+  printf '%s' "${name:-commercelab-prod}"
+}
+
 compose() {
-  run docker compose --project-directory "${REPO_DIR}" \
-    -f "${REPO_DIR}/docker-compose.yml" -f "${REPO_DIR}/docker-compose.prod.yml" \
-    --env-file "${ENV_FILE}" --profile app "$@"
+  local -x IMAGE_TAG="${IMAGE_TAG:-unreleased}"
+  run docker compose --project-directory "${REPO_DIR}" -f "${REPO_DIR}/docker-compose.prod.yml" \
+    --env-file "${ENV_FILE}" "$@"
 }
 
 release_value() {
@@ -47,13 +53,13 @@ release_value() {
 write_release() {
   [[ "${DRY_RUN}" == "true" ]] && return 0
   mkdir -p "${STATE_DIR}"
-  printf 'IMAGE_TAG=%s\nFRONTEND_TAG=%s\n' "$2" "$3" > "${STATE_DIR}/$1.tmp"
+  printf 'IMAGE_TAG=%s\n' "$2" > "${STATE_DIR}/$1.tmp"
   mv "${STATE_DIR}/$1.tmp" "${STATE_DIR}/$1"
 }
 
 switch_release() {
-  export IMAGE_TAG="$1" FRONTEND_TAG="$2"
-  roll_services ${APP_SERVICES/api-gateway /} api-gateway frontend &&
+  export IMAGE_TAG="$1"
+  roll_services ${APP_SERVICES/api-gateway /} api-gateway &&
     compose up -d --no-build --no-deps --wait --wait-timeout 600 caddy &&
     compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
 }

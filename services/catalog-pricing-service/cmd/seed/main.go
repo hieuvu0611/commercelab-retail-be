@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"log"
+	"os"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
@@ -13,6 +14,9 @@ import (
 )
 
 func main() {
+	if err := seed.CheckAllowed(os.Getenv); err != nil {
+		log.Fatalf("[seed] %v", err)
+	}
 	pgURL := config.EnvOrDefault("DATABASE_URL_PRICING", "postgres://pricing_svc_user:pricing_secret@localhost:5432/commerce_lab?sslmode=disable&search_path=pricing")
 	mongoURI := config.EnvOrDefault("MONGO_URI", "mongodb://mongo_admin:mongo_password@localhost:27017/commerce_lab_doc?authSource=admin")
 	mongoDB := config.EnvOrDefault("MONGO_DATABASE", "commerce_lab_doc")

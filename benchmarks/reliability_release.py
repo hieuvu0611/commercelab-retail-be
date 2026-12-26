@@ -63,7 +63,7 @@ def restore_release(run: Run, current: dict[str, str], previous_record: str) -> 
         if released("current").get("IMAGE_TAG") != tag and released("previous").get("IMAGE_TAG") == tag:
             done = script(run, "rollback.sh")
         else:
-            done = script(run, "deploy.sh", tag, "--frontend-tag", current["FRONTEND_TAG"])
+            done = script(run, "deploy.sh", tag)
         if done.returncode:
             raise RuntimeError(f"could not restore release {tag}, restore it by hand now: {done.stderr.strip()[-400:]}")
     record_path("previous").write_text(previous_record)

@@ -12,15 +12,13 @@ done
 [[ -f "${ENV_FILE}" ]] || die "missing ${ENV_FILE}"
 
 TAG="$(release_value previous IMAGE_TAG)"
-FRONTEND="$(release_value previous FRONTEND_TAG)"
 CURRENT_TAG="$(release_value current IMAGE_TAG)"
-CURRENT_FRONTEND="$(release_value current FRONTEND_TAG)"
 [[ -n "${TAG}" ]] || die "no previous release is recorded in ${STATE_DIR}"
 
-echo "==> Rolling back from ${CURRENT_TAG} to ${TAG} (frontend ${FRONTEND}); database migrations are not reverted"
-if switch_release "${TAG}" "${FRONTEND}" && verify_release; then
-  write_release current "${TAG}" "${FRONTEND}"
-  write_release previous "${CURRENT_TAG}" "${CURRENT_FRONTEND}"
+echo "==> Rolling back from ${CURRENT_TAG} to ${TAG}; database migrations are not reverted"
+if switch_release "${TAG}" && verify_release; then
+  write_release current "${TAG}"
+  write_release previous "${CURRENT_TAG}"
   echo "==> Running ${TAG}"
   exit 0
 fi

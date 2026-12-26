@@ -128,16 +128,16 @@ func TestDeployMigratesBeforeSwitchingAndRecordsReleases(t *testing.T) {
 	}
 	assertOrder(t, h.dockerCalls(), " pull migrate api-gateway", "up -d --no-build --wait --wait-timeout 300 postgres",
 		"run --rm --no-deps migrate", "up -d --no-build --no-deps --wait --wait-timeout 600 api-gateway", "caddy reload")
-	if got := h.release("current"); got != "IMAGE_TAG=v1\nFRONTEND_TAG=v1\n" {
+	if got := h.release("current"); got != "IMAGE_TAG=v1\n" {
 		t.Fatalf("current = %q", got)
 	}
-	if output, err := h.run("deploy.sh", "v2", "--frontend-tag", "web7"); err != nil {
+	if output, err := h.run("deploy.sh", "v2"); err != nil {
 		t.Fatalf("second deploy: %v\n%s", err, output)
 	}
-	if got := h.release("previous"); got != "IMAGE_TAG=v1\nFRONTEND_TAG=v1\n" {
+	if got := h.release("previous"); got != "IMAGE_TAG=v1\n" {
 		t.Fatalf("previous = %q", got)
 	}
-	if got := h.release("current"); got != "IMAGE_TAG=v2\nFRONTEND_TAG=web7\n" {
+	if got := h.release("current"); got != "IMAGE_TAG=v2\n" {
 		t.Fatalf("current = %q", got)
 	}
 }
@@ -155,7 +155,7 @@ func TestDeployRollsBackAnUnhealthyRelease(t *testing.T) {
 	if !strings.Contains(output, "v1 is running again") {
 		t.Fatalf("output:\n%s", output)
 	}
-	if got := h.release("current"); got != "IMAGE_TAG=v1\nFRONTEND_TAG=v1\n" {
+	if got := h.release("current"); got != "IMAGE_TAG=v1\n" {
 		t.Fatalf("current = %q", got)
 	}
 }
@@ -190,13 +190,37 @@ func TestDeployStopsBeforeSwitching(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected failure:\n%s", output)
 			}
-			if strings.Contains(h.dockerCalls(), "tag=v2 compose --project-directory "+h.root+" -f "+h.root+"/docker-compose.yml -f "+h.root+"/docker-compose.prod.yml --env-file "+h.dir+"/prod.env --profile app up -d --no-build --no-deps") {
+			if strings.Contains(h.dockerCalls(), "tag=v2 compose --project-directory "+h.root+" -f "+h.root+"/docker-compose.prod.yml --env-file "+h.dir+"/prod.env up -d --no-build --no-deps") {
 				t.Fatalf("the application was switched:\n%s", h.dockerCalls())
 			}
-			if got := h.release("current"); got != "IMAGE_TAG=v1\nFRONTEND_TAG=v1\n" {
+			if got := h.release("current"); got != "IMAGE_TAG=v1\n" {
 				t.Fatalf("current = %q", got)
 			}
 		})
+	}
+}
+
+func TestDemoCatalogueNeedsSimulatedPayments(t *testing.T) {
+	h := newHarness(t)
+	if output, err := h.run("deploy.sh", "v1"); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	if output, err := h.run("load-demo-catalogue.sh"); err == nil || strings.Contains(h.dockerCalls(), "/app/seed") {
+		t.Fatalf("a real shop must be refused: %v\n%s", err, output)
+	}
+	h.env = append(h.env, "ALLOW_SIMULATED_PAYMENTS=true")
+	if output, err := h.run("load-demo-catalogue.sh"); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	assertOrder(t, h.dockerCalls(), "--entrypoint /app/seed migrate", "--entrypoint /app/seed-stock migrate", "catalog-pricing-service")
+}
+
+func TestVerifyDeployChecksTheShopOriginFromTheEnvFile(t *testing.T) {
+	good := stack(t, false, false)
+	h := newHarness(t, "SHOP_DOMAIN=shop.acme.io")
+	output, err := h.run("verify-deploy.sh", good.URL, "--env-file", filepath.Join(h.dir, "prod.env"))
+	if err != nil || !strings.Contains(output, "PASS   CORS allows the shop origin") || !strings.Contains(output, "SKIP   storefront pages") {
+		t.Fatalf("err=%v\n%s", err, output)
 	}
 }
 
@@ -234,7 +258,7 @@ func TestRollbackSwapsReleases(t *testing.T) {
 	if output, err := h.run("rollback.sh"); err != nil {
 		t.Fatalf("%v\n%s", err, output)
 	}
-	if h.release("current") != "IMAGE_TAG=v1\nFRONTEND_TAG=v1\n" || h.release("previous") != "IMAGE_TAG=v2\nFRONTEND_TAG=v1\n" {
+	if h.release("current") != "IMAGE_TAG=v1\n" || h.release("previous") != "IMAGE_TAG=v2\n" {
 		t.Fatalf("current=%q previous=%q", h.release("current"), h.release("previous"))
 	}
 }
@@ -275,7 +299,7 @@ func stack(t *testing.T, exposeMetrics, anyOrigin bool) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if anyOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		} else if origin := r.Header.Get("Origin"); origin == "http://"+r.Host {
+		} else if origin := r.Header.Get("Origin"); origin == "http://"+r.Host || origin == "https://shop.acme.io" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -354,8 +378,8 @@ func TestProductionComposeExposesOnlyTheProxy(t *testing.T) {
 		t.Skip("docker is not installed")
 	}
 	names := []string{"SHOP_DOMAIN", "API_DOMAIN", "BACKOFFICE_DOMAIN", "NOTIFY_DOMAIN", "FILES_DOMAIN", "ACME_EMAIL",
-		"NEXTAUTH_SECRET", "JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET",
-		"INTERNAL_SERVICE_TOKEN", "PAYMENT_WEBHOOK_SECRET", "CARRIER_WEBHOOK_SECRET", "MFA_ENCRYPTION_KEY", "S3_ACCESS_KEY", "S3_SECRET_KEY", "POSTGRES_PASSWORD", "MONGO_PASSWORD", "CLICKHOUSE_PASSWORD"}
+		"JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET",
+		"INTERNAL_SERVICE_TOKEN", "PAYMENT_WEBHOOK_SECRET", "CARRIER_WEBHOOK_SECRET", "MFA_ENCRYPTION_KEY", "S3_ACCESS_KEY", "S3_SECRET_KEY", "IMAGE_REGISTRY", "CADDY_CERTIFICATES", "ALLOW_SIMULATED_PAYMENTS", "RELIABILITY_RUNS_ENABLED", "POSTGRES_PASSWORD", "MONGO_PASSWORD", "CLICKHOUSE_PASSWORD"}
 	for _, service := range []string{"IAM", "PRICING", "INVENTORY", "ORDER", "PAYMENT", "FULFILLMENT", "LEDGER", "SUPPORT", "NOTIFY"} {
 		names = append(names, service+"_DB_PASSWORD")
 	}
@@ -363,10 +387,10 @@ func TestProductionComposeExposesOnlyTheProxy(t *testing.T) {
 	for i, name := range names {
 		lines[i] = name + "=" + strconv.Itoa(i) + "-0123456789abcdefghijklmnop.acme.io"
 	}
+	lines = append(lines, "IMAGE_TAG=v1", "CADDY_CERTIFICATES=public", "ALLOW_SIMULATED_PAYMENTS=false", "RELIABILITY_RUNS_ENABLED=false")
 	envFile := filepath.Join(t.TempDir(), "prod.env")
 	write(t, envFile, strings.Join(lines, "\n")+"\n", 0o600)
-	command := exec.Command("docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.prod.yml",
-		"--env-file", envFile, "--profile", "app", "config", "--format", "json")
+	command := exec.Command("docker", "compose", "-f", "docker-compose.prod.yml", "--env-file", envFile, "config", "--format", "json")
 	command.Dir = "../.."
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
 	raw, err := command.Output()
@@ -386,6 +410,9 @@ func TestProductionComposeExposesOnlyTheProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, service := range config.Services {
+		if name == "frontend" {
+			t.Error("the storefront is not part of this stack")
+		}
 		if name != "caddy" && len(service.Ports) != 0 {
 			t.Errorf("%s publishes ports", name)
 		}

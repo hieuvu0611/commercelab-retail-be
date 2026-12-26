@@ -1,0 +1,167 @@
+name: Deploy rehearsal
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/deploy-rehearsal.yml"
+      - ".env.production.example"
+      - "Dockerfile*"
+      - "docker-compose*.yml"
+      - "cmd/preflight/**"
+      - "deploy/**"
+      - "README.md"
+      - "scripts/**"
+      - "test/rehearsal/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearsal:
+    name: First server, from empty to restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DOMAIN_SUFFIX: rehearsal.test
+      SHOP_HOST: shop-rehearsal.vercel.test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space used by tools this job does not need
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Point the hostnames at this machine
+        run: |
+          address="$(hostname -I | awk '{print $1}')"
+          echo "SERVER_ADDRESS=${address}" >> "${GITHUB_ENV}"
+          echo "${address} api.${DOMAIN_SUFFIX} admin.${DOMAIN_SUFFIX} events.${DOMAIN_SUFFIX} files.${DOMAIN_SUFFIX}" |
+            sudo tee -a /etc/hosts
+          sudo mkdir -p /var/backups/commercelab
+          sudo chown "$(id -u)" /var/backups/commercelab
+
+      - name: Create .env.production with the command in the runbook
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess
+          blocks = re.findall(r"```bash\n(.*?)```", pathlib.Path("README.md").read_text(), re.S)
+          [command] = [block for block in blocks if "REPLACE_WITH_RANDOM_" in block]
+          subprocess.run(["bash", "-euo", "pipefail", "-c", command], check=True)
+          PY
+          set_value() {
+            grep -q "^$1=" .env.production || echo "$1=" >> .env.production
+            sed -i "s|^$1=.*|$1=$2|" .env.production
+          }
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          set_value IMAGE_REGISTRY commercelab
+          set_value SHOP_DOMAIN "${SHOP_HOST}"
+          set_value API_DOMAIN "api.${DOMAIN_SUFFIX}"
+          set_value BACKOFFICE_DOMAIN "admin.${DOMAIN_SUFFIX}"
+          set_value NOTIFY_DOMAIN "events.${DOMAIN_SUFFIX}"
+          set_value FILES_DOMAIN "files.${DOMAIN_SUFFIX}"
+          set_value ACME_EMAIL "ops@${DOMAIN_SUFFIX}"
+          set_value SERVER_IP "${SERVER_ADDRESS}"
+          set_value S3_ACCESS_KEY shopstorage
+          set_value BOOTSTRAP_ADMIN_EMAIL "admin@${DOMAIN_SUFFIX}"
+          set_value BOOTSTRAP_ADMIN_PASSWORD "${password}"
+          set_value CADDY_CERTIFICATES local
+          set_value ALLOW_SIMULATED_PAYMENTS true
+          {
+            echo "REHEARSAL_ADMIN_EMAIL=admin@${DOMAIN_SUFFIX}"
+            echo "REHEARSAL_ADMIN_PASSWORD=${password}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Trust the local certificate authority
+        run: |
+          scripts/prod-compose.sh up -d --no-deps --wait caddy
+          root=/data/caddy/pki/authorities/local/root.crt
+          timeout 60 sh -c "until scripts/prod-compose.sh exec -T caddy test -s ${root}; do sleep 2; done"
+          scripts/prod-compose.sh exec -T caddy cat "${root}" | sudo tee /usr/local/share/ca-certificates/rehearsal.crt >/dev/null
+          sudo update-ca-certificates
+
+      - name: First deployment
+        run: scripts/deploy.sh v1 --build
+
+      - name: Verify from the outside
+        run: >-
+          scripts/verify-deploy.sh "https://api.${DOMAIN_SUFFIX}" --env-file .env.production
+
+      - name: The bootstrap administrator can sign in
+        run: test/rehearsal/journey.py admin-sign-in --api "https://api.${DOMAIN_SUFFIX}"
+
+      - name: Remove the bootstrap credentials as the runbook says
+        run: sed -i 's|^BOOTSTRAP_ADMIN_EMAIL=.*|BOOTSTRAP_ADMIN_EMAIL=|; s|^BOOTSTRAP_ADMIN_PASSWORD=.*|BOOTSTRAP_ADMIN_PASSWORD=|' .env.production
+
+      - name: Load the demo catalogue and pay for one order
+        run: |
+          scripts/load-demo-catalogue.sh
+          test/rehearsal/journey.py order --api "https://api.${DOMAIN_SUFFIX}"
+
+      - name: Second release while requests run
+        run: |
+          test/rehearsal/journey.py traffic --api "https://api.${DOMAIN_SUFFIX}" --health "https://admin.${DOMAIN_SUFFIX}" \
+            --health "https://events.${DOMAIN_SUFFIX}" --report upgrade.json &
+          load=$!
+          sleep 5
+          status=0
+          scripts/deploy.sh v2 --build || status=$?
+          sleep 5
+          kill -TERM "${load}"
+          wait "${load}"
+          test "${status}" -eq 0
+          test/rehearsal/journey.py assert-traffic --report upgrade.json --answered v1 --answered v2
+          test/rehearsal/journey.py check-order --api "https://api.${DOMAIN_SUFFIX}"
+
+      - name: Two replicas answer
+        run: |
+          scripts/topology.py --project commercelab-prod --url "https://api.${DOMAIN_SUFFIX}" --expect-version v2 | tee topology.txt
+          for service in api-gateway catalog-pricing-service; do
+            answering="$(awk -v service="${service}" '$1 == service && $2 ~ /^[0-9.]+:[0-9]+$/' topology.txt | wc -l)"
+            echo "${service}: ${answering} instance(s) answered"
+            test "${answering}" -ge 2
+          done
+
+      - name: A broken release rolls back
+        run: |
+          sed -i 's|^ENTRYPOINT .*|ENTRYPOINT ["/bin/sh", "-c", "test \\"$SERVICE_NAME\\" != api-gateway \&\& exec /app/service"]|' Dockerfile
+          grep '^ENTRYPOINT' Dockerfile
+          test/rehearsal/journey.py traffic --api "https://api.${DOMAIN_SUFFIX}" --health "https://admin.${DOMAIN_SUFFIX}" \
+            --health "https://events.${DOMAIN_SUFFIX}" --report rollback.json &
+          load=$!
+          sleep 5
+          status=0
+          ROLL_WAIT_SECONDS=120 scripts/deploy.sh v3 --build > broken.log 2>&1 || status=$?
+          sleep 5
+          kill -TERM "${load}"
+          wait "${load}"
+          cat broken.log
+          git checkout Dockerfile
+          test "${status}" -ne 0
+          grep -q "v2 is running again" broken.log
+          grep -qx "IMAGE_TAG=v2" .deploy/current
+          scripts/topology.py --project commercelab-prod --expect-version v2
+          test/rehearsal/journey.py assert-traffic --report rollback.json --answered v2
+          test/rehearsal/journey.py check-order --api "https://api.${DOMAIN_SUFFIX}"
+
+      - name: Back up and restore into throwaway databases
+        run: |
+          scripts/backup.sh
+          scripts/restore-drill.sh "$(ls -1d /var/backups/commercelab/*Z | tail -n 1)"
+
+      - name: Show the state of the machine
+        if: always()
+        run: |
+          df -h /
+          free -h
+          sudo ss -lntup
+          docker stats --no-stream || true
+          test ! -f .env.production || scripts/prod-compose.sh ps -a
+
+      - name: Show service logs
+        if: failure()
+        run: scripts/prod-compose.sh logs --no-color --tail 150

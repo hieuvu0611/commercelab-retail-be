@@ -71,7 +71,7 @@ resolve() {
   fi
 }
 
-for name in SHOP_DOMAIN API_DOMAIN BACKOFFICE_DOMAIN NOTIFY_DOMAIN FILES_DOMAIN; do
+for name in API_DOMAIN BACKOFFICE_DOMAIN NOTIFY_DOMAIN FILES_DOMAIN; do
   domain="$(env_value "${name}")"
   [[ -n "${domain}" ]] || continue
   if [[ "${NETWORK}" != "true" ]]; then
