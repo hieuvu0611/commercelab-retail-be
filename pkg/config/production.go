@@ -13,6 +13,8 @@ import (
 const (
 	ProductionEnv = "production"
 
+	SimulatedPaymentsSwitch = "ALLOW_SIMULATED_PAYMENTS"
+
 	minProductionSecretLength   = 32
 	minProductionPasswordLength = 16
 	minDistinctCharacters       = 8
@@ -76,6 +78,8 @@ func ProductionProblems(values map[string]string) []string {
 			checkConnectionURL(report, name, value)
 		case name == "CORS_ALLOWED_ORIGINS":
 			checkOrigins(report, value)
+		case name == "LOCAL_PAYMENT_ENABLED" && values[SimulatedPaymentsSwitch] == "true":
+			continue
 		case slices.Contains(forbiddenSwitches, name) && value == "true":
 			report("%s must not be true in production", name)
 		}
