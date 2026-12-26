@@ -20,6 +20,8 @@ import (
 const fakeDocker = `#!/bin/sh
 echo "tag=${IMAGE_TAG:-none} $*" >> "$FAKE_LOG"
 case "$*" in
+  *" ps -q "*) echo "$FAKE_OLD" ;;
+  *" up "*"--scale ${FAKE_UNHEALTHY:-none}="*) exit 1 ;;
   *" up "*caddy*) [ "$IMAGE_TAG" != "$FAKE_BROKEN_TAG" ] || exit 1 ;;
   *" run --rm --no-deps migrate"*) [ "$IMAGE_TAG" != "$FAKE_BROKEN_MIGRATION" ] || exit 1 ;;
   *" config"*) printf '%s\n' "$FAKE_CONFIG" ;;
@@ -451,5 +453,29 @@ func TestRestoreBringsTheSchemaUpToTheRunningReleaseBeforeStartingWriters(t *tes
 	assertOrder(t, h.dockerCalls(), "stop cid-api-gateway", "pg_restore", "mongorestore", "run --rm --no-deps migrate", "start cid-api-gateway")
 	if !strings.Contains(h.dockerCalls(), "tag=v3 compose") {
 		t.Fatalf("migrations must use the running release:\n%s", h.dockerCalls())
+	}
+}
+
+func TestDeployStartsNewInstancesBeforeStoppingTheOldOnes(t *testing.T) {
+	h := newHarness(t, "FAKE_OLD=old1")
+	if output, err := h.run("deploy.sh", "v1"); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	log := h.dockerCalls()
+	assertOrder(t, log, "--no-recreate --wait --wait-timeout 600 --scale catalog-pricing-service=2 catalog-pricing-service",
+		"stop -t 30 old1", "rm old1")
+	assertOrder(t, log, "--scale catalog-pricing-service=2", "--scale api-gateway=2")
+}
+
+func TestAnUnhealthyNewInstanceLeavesTheOldOnesRunning(t *testing.T) {
+	h := newHarness(t, "FAKE_OLD=old1", "FAKE_UNHEALTHY=inventory-warehouse-service")
+	output, err := h.run("deploy.sh", "v1")
+	if err == nil {
+		t.Fatalf("the deploy must fail:\n%s", output)
+	}
+	log := h.dockerCalls()
+	after := log[strings.Index(log, "--scale inventory-warehouse-service=2"):]
+	if strings.Contains(after, "stop -t 30") {
+		t.Fatalf("old instances were stopped although the new ones never became healthy:\n%s", after)
 	}
 }

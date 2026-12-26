@@ -14,7 +14,15 @@
 {$SHOP_DOMAIN} {
 	import hardening
 	encode zstd gzip
-	reverse_proxy frontend:3000
+	reverse_proxy {
+		dynamic a {
+			name frontend
+			port 3000
+			refresh 2s
+		}
+		lb_policy round_robin
+		lb_try_duration 10s
+	}
 }
 
 {$API_DOMAIN} {
@@ -24,27 +32,50 @@
 		dynamic a {
 			name api-gateway
 			port 8080
-			refresh 5s
+			refresh 2s
 		}
 		lb_policy round_robin
-		lb_try_duration 5s
+		lb_try_duration 10s
 	}
 }
 
 {$BACKOFFICE_DOMAIN} {
 	import hardening
 	encode zstd gzip
-	reverse_proxy backoffice-support-service:8088
+	reverse_proxy {
+		dynamic a {
+			name backoffice-support-service
+			port 8088
+			refresh 2s
+		}
+		lb_policy round_robin
+		lb_try_duration 10s
+	}
 }
 
 {$NOTIFY_DOMAIN} {
 	import hardening
-	reverse_proxy notification-service:8089 {
+	reverse_proxy {
+		dynamic a {
+			name notification-service
+			port 8089
+			refresh 2s
+		}
+		lb_policy round_robin
+		lb_try_duration 10s
 		flush_interval -1
 	}
 }
 
 {$FILES_DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy object-storage:9000
+	reverse_proxy {
+		dynamic a {
+			name object-storage
+			port 9000
+			refresh 2s
+		}
+		lb_policy round_robin
+		lb_try_duration 10s
+	}
 }

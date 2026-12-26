@@ -2,6 +2,8 @@ package balance
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -38,19 +40,42 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "http" || port == "" || net.ParseIP(host) != nil {
 		return t.next.RoundTrip(req)
 	}
-	address := t.pick(req.Context(), host)
-	if address == "" {
-		return t.next.RoundTrip(req)
+	var lastError error
+	for attempt, attempts := 0, 1; attempt < attempts; attempt++ {
+		address, known := t.pick(req.Context(), host)
+		if address == "" {
+			break
+		}
+		attempts = max(attempts, known)
+		response, err := t.next.RoundTrip(routedTo(req, net.JoinHostPort(address, port)))
+		if failure := (*net.OpError)(nil); !errors.As(err, &failure) || failure.Op != "dial" {
+			return response, err
+		}
+		lastError = err
 	}
+	if lastError != nil {
+		return nil, lastError
+	}
+	return t.next.RoundTrip(req)
+}
+
+type reusableBody struct{ io.ReadCloser }
+
+func (reusableBody) Close() error { return nil }
+
+func routedTo(req *http.Request, address string) *http.Request {
 	routed := req.Clone(req.Context())
 	if routed.Host == "" {
 		routed.Host = req.URL.Host
 	}
-	routed.URL.Host = net.JoinHostPort(address, port)
-	return t.next.RoundTrip(routed)
+	routed.URL.Host = address
+	if req.Body != nil && req.Body != http.NoBody {
+		routed.Body = reusableBody{req.Body}
+	}
+	return routed
 }
 
-func (t *transport) pick(ctx context.Context, host string) string {
+func (t *transport) pick(ctx context.Context, host string) (string, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	current := t.entries[host]
@@ -58,7 +83,7 @@ func (t *transport) pick(ctx context.Context, host string) string {
 		addresses, err := t.lookup(ctx, host)
 		if err != nil || len(addresses) == 0 {
 			delete(t.entries, host)
-			return ""
+			return "", 0
 		}
 		slices.Sort(addresses)
 		turn := 0
@@ -70,5 +95,5 @@ func (t *transport) pick(ctx context.Context, host string) string {
 	}
 	address := current.addresses[current.next%len(current.addresses)]
 	current.next++
-	return address
+	return address, len(current.addresses)
 }

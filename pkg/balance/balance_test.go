@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,5 +52,45 @@ func TestANameThatCannotBeResolvedIsLeftToTheTransport(t *testing.T) {
 
 	if next.hosts[0] != "catalog:8081" {
 		t.Fatalf("hosts = %v", next.hosts)
+	}
+}
+
+type refusingTransport struct {
+	recordingTransport
+	refused string
+	bodies  []string
+}
+
+func (r *refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == r.refused {
+		r.hosts = append(r.hosts, req.URL.Host)
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+	}
+	if req.Body != nil {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		r.bodies = append(r.bodies, string(body))
+	}
+	return r.recordingTransport.RoundTrip(req)
+}
+
+func TestAReplicaThatRefusesConnectionsIsSkippedWithoutLosingTheBody(t *testing.T) {
+	next := &refusingTransport{refused: "10.0.0.1:8081"}
+	transport := New(next, func(context.Context, string) ([]string, error) { return []string{"10.0.0.1", "10.0.0.2"}, nil })
+	request := httptest.NewRequest(http.MethodPost, "http://catalog:8081/x", strings.NewReader("payload"))
+
+	res, err := transport.RoundTrip(request)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if strings.Join(next.bodies, "|") != "payload" || next.hosts[len(next.hosts)-1] != "10.0.0.2:8081" {
+		t.Fatalf("hosts = %v bodies = %q", next.hosts, next.bodies)
 	}
 }
