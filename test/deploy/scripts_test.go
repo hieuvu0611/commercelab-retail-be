@@ -246,7 +246,7 @@ func TestVerifyDeployChecksOnlyCorsForAnExternalShop(t *testing.T) {
 	good := stack(t, false, false)
 	h := newHarness(t, "FRONTEND_HOSTING=external", "SHOP_DOMAIN=shop.acme.io")
 	output, err := h.run("verify-deploy.sh", good.URL, "--env-file", filepath.Join(h.dir, "prod.env"))
-	if !strings.Contains(output, "CORS allows the shop origin") || !strings.Contains(output, "SKIP   storefront pages") {
+	if err != nil || !strings.Contains(output, "PASS   CORS allows the shop origin") || !strings.Contains(output, "SKIP   storefront pages") {
 		t.Fatalf("err=%v\n%s", err, output)
 	}
 }
@@ -326,7 +326,7 @@ func stack(t *testing.T, exposeMetrics, anyOrigin bool) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if anyOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		} else if origin := r.Header.Get("Origin"); origin == "http://"+r.Host {
+		} else if origin := r.Header.Get("Origin"); origin == "http://"+r.Host || origin == "https://shop.acme.io" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -483,6 +483,9 @@ func assertCaddyAliases(t *testing.T, envFile string, want int, overrides ...str
 	}
 	if err := json.Unmarshal(raw, &config); err != nil {
 		t.Fatal(err)
+	}
+	if _, present := config.Services["frontend"]; present != (len(overrides) == 0) {
+		t.Fatalf("frontend present = %v with %v", present, overrides)
 	}
 	network := config.Services["caddy"].Networks["default"]
 	if len(network.Aliases) != want || network.Address != "172.30.0.2" {

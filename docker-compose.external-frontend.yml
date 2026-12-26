@@ -1,4 +1,6 @@
 services:
+  frontend:
+    profiles: !override ["server-frontend"]
   caddy:
     networks:
       default:

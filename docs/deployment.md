@@ -57,7 +57,7 @@ Then edit `.env.production`:
 | `*_DOMAIN`, `ACME_EMAIL` | your hostnames and the address Let's Encrypt may mail |
 | `SERVER_IP` | optional; preflight then checks that DNS points there |
 | `S3_ACCESS_KEY` | any name, for example `shopstorage` |
-| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | the first administrator; remove the password after the first sign-in |
+| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | the first administrator; empty both after the first sign-in, because the identity service refuses to start when only one is set |
 | `SMTP_*`, `MAIL_FROM` | needed for order mail and password recovery; empty turns them off |
 
 Store a copy of `.env.production` somewhere safe and off the server. Without `MFA_ENCRYPTION_KEY` a restored database cannot verify anyone's second factor.

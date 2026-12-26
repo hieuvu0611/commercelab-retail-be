@@ -59,7 +59,7 @@ def totp(secret):
 
 
 def admin_sign_in(options):
-    credentials = {"email": os.environ["BOOTSTRAP_ADMIN_EMAIL"], "password": os.environ["BOOTSTRAP_ADMIN_PASSWORD"]}
+    credentials = {"email": os.environ["REHEARSAL_ADMIN_EMAIL"], "password": os.environ["REHEARSAL_ADMIN_PASSWORD"]}
     challenge = call(options.api, "POST", "/auth/login", credentials)
     if not challenge.get("mfaRequired") or challenge.get("mfaEnrolled"):
         raise SystemExit("a new administrator must be asked to enrol a second factor")

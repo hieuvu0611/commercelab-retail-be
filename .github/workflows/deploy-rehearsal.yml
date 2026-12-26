@@ -75,8 +75,8 @@ jobs:
           set_value LOCAL_PAYMENT_ENABLED true
           set_value LOCAL_PAYMENT_FAILURE_PERCENT 0
           {
-            echo "BOOTSTRAP_ADMIN_EMAIL=admin@${DOMAIN_SUFFIX}"
-            echo "BOOTSTRAP_ADMIN_PASSWORD=${password}"
+            echo "REHEARSAL_ADMIN_EMAIL=admin@${DOMAIN_SUFFIX}"
+            echo "REHEARSAL_ADMIN_PASSWORD=${password}"
           } >> "${GITHUB_ENV}"
 
       - name: Trust the local certificate authority
@@ -96,6 +96,9 @@ jobs:
 
       - name: The bootstrap administrator can sign in
         run: test/rehearsal/journey.py admin-sign-in --api "https://api.${DOMAIN_SUFFIX}"
+
+      - name: Remove the bootstrap credentials as the runbook says
+        run: sed -i 's|^BOOTSTRAP_ADMIN_EMAIL=.*|BOOTSTRAP_ADMIN_EMAIL=|; s|^BOOTSTRAP_ADMIN_PASSWORD=.*|BOOTSTRAP_ADMIN_PASSWORD=|' .env.production
 
       - name: Load the demo catalogue and pay for one order
         run: |

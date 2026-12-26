@@ -108,12 +108,13 @@ SERVER_IP=203.0.113.10
 FRONTEND_HOSTING=external
 S3_ACCESS_KEY=shopstorage
 BOOTSTRAP_ADMIN_EMAIL=you@your-domain.com
-BOOTSTRAP_ADMIN_PASSWORD=choose-a-long-password
+BOOTSTRAP_ADMIN_PASSWORD=REPLACE_WITH_ADMIN_PASSWORD
 ALLOW_SIMULATED_PAYMENTS=true
 LOCAL_PAYMENT_ENABLED=true
 LOCAL_PAYMENT_FAILURE_PERCENT=0
 ```
 
+- Replace `REPLACE_WITH_ADMIN_PASSWORD` with your own password of at least 12 characters; preflight refuses the placeholder.
 - The last three lines are for a server that takes no real money: orders are paid by a simulation. Without `LOCAL_PAYMENT_FAILURE_PERCENT=0`, 30 percent of the simulated payments fail.
 - Leave `CADDY_CERTIFICATES=public`. Certificates then come from Let's Encrypt.
 - Copy the finished file to a safe place off the server.
@@ -160,9 +161,15 @@ Import the `commercelab-retail-fe` repository as a Next.js project with the name
 
 Preview deployments have other host names, which the backend refuses. Test on the production URL.
 
+Check the storefront from your computer:
+
+```bash
+scripts/verify-deploy.sh https://api.your-domain.com --web https://myshop.vercel.app
+```
+
 ## 10. First sign-in
 
-Open `https://myshop.vercel.app/admin/login`, sign in with the bootstrap administrator and set up the second factor with an authenticator app. Keep the recovery codes. Then remove the value of `BOOTSTRAP_ADMIN_PASSWORD` from `.env.production`.
+Open `https://myshop.vercel.app/admin/login`, sign in with the bootstrap administrator and set up the second factor with an authenticator app. Keep the recovery codes. Then empty both `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` in `.env.production`. The identity service refuses to start when only one of them is set, so the next release would fail.
 
 Register a customer account in the shop and place one order.
 
