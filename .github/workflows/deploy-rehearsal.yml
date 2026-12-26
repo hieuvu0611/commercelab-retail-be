@@ -161,6 +161,7 @@ jobs:
         run: |
           df -h /
           free -h
+          sudo ss -lntup
           docker stats --no-stream || true
           test ! -f .env.production || scripts/prod-compose.sh ps -a
 
