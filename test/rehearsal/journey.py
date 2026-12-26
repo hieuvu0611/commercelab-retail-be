@@ -18,6 +18,7 @@ import urllib.request
 import uuid
 
 SKU = "SKU-BALO-BLACK-20L"
+PAID_ORDER_STATUSES = ("CONFIRMED", "IN_FULFILLMENT")
 ADDRESS = {"recipient": "Rehearsal Buyer", "phone": "0901234567", "line1": "12 Nguyen Hue", "ward": "Ben Nghe",
            "district": "District 1", "province": "Ho Chi Minh City", "isDefault": True}
 
@@ -90,15 +91,15 @@ def place_order(options):
     eventually("the payment attempt exists",
                lambda: send("GET", f"{api}/api/v1/payments/attempts/{attempt}", headers=headers)[0] == 200)
     call(api, "POST", f"/payments/local/{attempt}/process", {}, token)
-    paid = eventually("the order is confirmed and paid", lambda: confirmed(api, order["orderId"], token))
+    paid = eventually("the order is confirmed and paid", lambda: paid_order(api, order["orderId"], token))
     state = {"email": email, "password": password, "orderId": order["orderId"]}
     pathlib.Path(options.state).write_text(json.dumps(state))
     print(f"PASS order {paid['orderId']} is {paid['status']} with payment {paid['paymentStatus']}")
 
 
-def confirmed(api, order_id, token):
+def paid_order(api, order_id, token):
     order = call(api, "GET", f"/orders/{order_id}", token=token)
-    return order if (order["status"], order["paymentStatus"]) == ("CONFIRMED", "CAPTURED") else None
+    return order if order["status"] in PAID_ORDER_STATUSES and order["paymentStatus"] == "CAPTURED" else None
 
 
 def sign_in_buyer(options):
@@ -109,9 +110,10 @@ def sign_in_buyer(options):
 
 def check_order(options):
     state, token = sign_in_buyer(options)
-    if not confirmed(options.api, state["orderId"], token):
-        raise SystemExit("the order placed earlier is no longer confirmed and paid")
-    print(f"PASS order {state['orderId']} is still confirmed and paid")
+    order = call(options.api, "GET", f"/orders/{state['orderId']}", token=token)
+    if order["status"] not in PAID_ORDER_STATUSES or order["paymentStatus"] != "CAPTURED":
+        raise SystemExit(f"the order placed earlier is {order['status']} with payment {order['paymentStatus']}")
+    print(f"PASS order {state['orderId']} is still {order['status']} and paid")
 
 
 def traffic(options):
