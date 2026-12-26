@@ -126,6 +126,47 @@ jobs:
             test "${answering}" -ge 2
           done
 
+      - name: One catalogue instance dies and the other one takes over
+        run: |
+          dashboard() {
+            test/rehearsal/journey.py dashboard --api "https://api.${DOMAIN_SUFFIX}" --backoffice "https://admin.${DOMAIN_SUFFIX}" "$@"
+          }
+          dashboard --expect steady
+          victim="$(scripts/prod-compose.sh ps -q catalog-pricing-service | head -n 1)"
+          test/rehearsal/journey.py traffic --api "https://api.${DOMAIN_SUFFIX}" --report killed.json &
+          load=$!
+          sleep 5
+          docker kill -s SIGKILL "${victim}"
+          status=0
+          dashboard --expect replica-down || status=$?
+          sleep 5
+          docker start "${victim}"
+          dashboard --expect steady || status=$?
+          kill -TERM "${load}"
+          wait "${load}"
+          test "${status}" -eq 0
+          test/rehearsal/journey.py assert-traffic --report killed.json
+
+      - name: One catalogue instance freezes and stops getting requests
+        run: |
+          dashboard() {
+            test/rehearsal/journey.py dashboard --api "https://api.${DOMAIN_SUFFIX}" --backoffice "https://admin.${DOMAIN_SUFFIX}" "$@"
+          }
+          victim="$(scripts/prod-compose.sh ps -q catalog-pricing-service | head -n 1)"
+          test/rehearsal/journey.py traffic --api "https://api.${DOMAIN_SUFFIX}" --report frozen.json &
+          load=$!
+          sleep 5
+          docker pause "${victim}"
+          status=0
+          dashboard --expect replica-down || status=$?
+          sleep 75
+          docker unpause "${victim}"
+          dashboard --expect steady || status=$?
+          kill -TERM "${load}"
+          wait "${load}"
+          test "${status}" -eq 0
+          test/rehearsal/journey.py assert-traffic --report frozen.json --minimum 100 --allowed-failures 2
+
       - name: A broken release rolls back
         run: |
           sed -i 's|^ENTRYPOINT .*|ENTRYPOINT ["/bin/sh", "-c", "test \\"$SERVICE_NAME\\" != api-gateway \&\& exec /app/service"]|' Dockerfile
