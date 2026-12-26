@@ -65,6 +65,8 @@ if switch_release "${TAG}" "${FRONTEND}" && verify_release; then
   fi
   write_release current "${TAG}" "${FRONTEND}"
   echo "==> Deployed ${TAG} (frontend ${FRONTEND})"
+  run "${TOPOLOGY_COMMAND:-${REPO_DIR}/scripts/topology.py}" --project "$(env_value COMPOSE_PROJECT_NAME)" --expect-version "${TAG}" ||
+    echo "WARNING: the instances above do not all match ${TAG}" >&2
   exit 0
 fi
 

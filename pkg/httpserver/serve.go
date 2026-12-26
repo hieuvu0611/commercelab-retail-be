@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/faultinject"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/instance"
 )
 
 const (
@@ -34,6 +35,7 @@ func ListenAndServe(addr string, handler http.Handler) error {
 	if err != nil {
 		return err
 	}
+	handler = instance.Wrap(handler, instance.Address(listener.Addr().String()), os.Getenv)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	return Serve(ctx, listener, handler, drainDelay(os.Getenv(drainDelayEnv)))

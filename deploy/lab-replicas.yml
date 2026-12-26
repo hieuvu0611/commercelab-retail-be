@@ -1,0 +1,9 @@
+services:
+  catalog-pricing-service:
+    ports: !reset []
+    deploy:
+      replicas: ${LAB_REPLICAS:-2}
+  order-checkout-service:
+    ports: !reset []
+    deploy:
+      replicas: ${LAB_REPLICAS:-2}

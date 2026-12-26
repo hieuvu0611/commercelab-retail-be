@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/balance"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/db"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
@@ -121,7 +122,7 @@ func main() {
 	}
 
 	proxyRouter := proxy.NewRouter(proxy.DefaultTargetsFromEnv())
-	proxyRouter.Transport = proxy.NewTransport(cfg.UpstreamTimeout)
+	proxyRouter.Transport = balance.New(proxy.NewTransport(cfg.UpstreamTimeout), nil)
 
 	log.Printf("[api-gateway] listening on :%s (redisConnected: %v)", port, redisClient != nil)
 	if err := httpserver.ListenAndServe(":"+port, withClientAddress(cfg.TrustedProxies, NewServer(proxyRouter, redisClient != nil,

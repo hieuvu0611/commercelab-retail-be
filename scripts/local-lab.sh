@@ -11,6 +11,8 @@ FE_HOST="localhost"
 ENV_FILE="${STATE_DIR}/.env"
 
 export MFA_REQUIRED=true
+export EXPOSE_INSTANCE_HEADERS=true
+export APP_VERSION="$(git -C "${BE_DIR}" rev-parse --short HEAD)"
 export LOCAL_PAYMENT_ENABLED=true
 export RELIABILITY_RUNS_ENABLED=true
 export FAULT_INJECTION_ENABLED=true
@@ -60,6 +62,15 @@ start_runner() {
   echo $! >"${STATE_DIR}/runner.pid"
 }
 
+scale() {
+  set -a
+  source "${ENV_FILE}"
+  set +a
+  LAB_REPLICAS="$1" docker compose --project-directory "${BE_DIR}" -p "${PROJECT}" -f "${BE_DIR}/docker-compose.yml" \
+    -f "${BE_DIR}/deploy/lab-replicas.yml" --env-file "${ENV_FILE}" --profile app up -d --no-build --no-deps --wait \
+    catalog-pricing-service order-checkout-service
+}
+
 run_scenarios() {
   runner_environment
   bash "${BE_DIR}/benchmarks/run-scenarios.sh" local "$@"
@@ -105,9 +116,16 @@ case "${1:-}" in
     bash "${SCRIPT_DIR}/staging-stack.sh" down --project "${PROJECT}" --state-dir "${STATE_DIR}"
     rm -rf "${STATE_DIR}"
     ;;
+  scale)
+    [[ "${2:-}" =~ ^[1-3]$ ]] || { echo "Usage: $0 scale {1|2|3}" >&2; exit 2; }
+    scale "$2"
+    ;;
+  topology)
+    python3 "${SCRIPT_DIR}/topology.py" --project "${PROJECT}" --url "$(endpoint gatewayUrl)"
+    ;;
   contention-target) contention_target ;;
   *)
-    echo "Usage: $0 {up|down|runner|frontend|scenarios [id...]}" >&2
+    echo "Usage: $0 {up|down|runner|frontend|topology|scale N|scenarios [id...]}" >&2
     exit 2
     ;;
 esac

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { NextFunction, Request, Response } from 'express';
 import { ApiExceptionFilter } from './api-exception.filter';
 import { ApiResponseInterceptor } from './api-response.interceptor';
+import { instanceIdentity } from './instance';
 import { redactText } from '../privacy/pii-redactor';
 import {
   defaultObservabilityRegistry,
@@ -20,6 +21,7 @@ function collectErrors(errors: ValidationError[], prefix = ''): Record<string, s
 }
 
 export function configureHttpFoundation(app: INestApplication): void {
+  app.use(instanceIdentity());
   app.use((req: Request, res: Response, next: NextFunction) => {
     const supplied = req.header('X-Correlation-ID') || '';
     const id = /^[A-Za-z0-9._-]{1,128}$/.test(supplied) ? supplied : `req-${randomBytes(8).toString('hex')}`;

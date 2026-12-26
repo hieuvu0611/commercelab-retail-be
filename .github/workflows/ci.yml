@@ -152,7 +152,7 @@ jobs:
         run: |
           echo "${REGISTRY_PASSWORD}" | docker login "${REGISTRY%%/*}" --username "${REGISTRY_USERNAME}" --password-stdin
           push() {
-            docker build -f "$2" --build-arg "SERVICE_NAME=$1" -t "${REGISTRY}/$1:${GITHUB_SHA}" "$3"
+            docker build -f "$2" --build-arg "SERVICE_NAME=$1" --build-arg "VERSION=${GITHUB_SHA}" -t "${REGISTRY}/$1:${GITHUB_SHA}" "$3"
             docker push "${REGISTRY}/$1:${GITHUB_SHA}"
           }
           for service in api-gateway catalog-pricing-service inventory-warehouse-service order-checkout-service payment-service fulfillment-shipping-service ledger-reconciliation-service iam-auth-service notification-service; do
