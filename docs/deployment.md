@@ -339,13 +339,14 @@ On the server, list every container with its address, version and health, then c
 scripts/topology.py --project commercelab-prod --url https://api.your-domain.com --expect-version v1.2.3
 ```
 
-`API_GATEWAY_REPLICAS`, `CATALOG_REPLICAS` and `ORDER_REPLICAS` set how many instances run. Caddy rotates over the gateway instances and every service rotates over the instances behind a name. Rate limits and the order admission cap are counted per gateway instance, so they grow with the number of instances. A deploy replaces all instances of a service at once, so expect a short interruption.
+`API_GATEWAY_REPLICAS`, `CATALOG_REPLICAS` and `ORDER_REPLICAS` set how many instances run. Caddy rotates over the gateway instances and every service rotates over the instances behind a name. Rate limits and the order admission cap are counted per gateway instance, so they grow with the number of instances. A deploy and a rollback replace one service at a time: the new instances start next to the old ones and the old ones stop only after the new ones are ready. If they never become ready they are removed and the running ones stay. Both versions run side by side for a moment, so a migration must keep the previous version working.
 
 In the local lab:
 
 ```bash
 scripts/local-lab.sh scale 2
 scripts/local-lab.sh topology
+scripts/local-lab.sh roll
 ```
 
 ## Known limits

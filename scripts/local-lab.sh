@@ -53,6 +53,7 @@ runner_environment() {
   export RELIABILITY_COMPOSE="${compose} --profile app"
   export RELIABILITY_MIGRATE_COMMAND="bash ${SCRIPT_DIR}/staging-stack.sh migrate --project ${PROJECT} --state-dir ${STATE_DIR}"
   export RELIABILITY_DISK_COMMAND="df -Pk /"
+  export RELIABILITY_DEPLOY_COMMAND="bash ${SCRIPT_DIR}/local-lab.sh roll"
 }
 
 start_runner() {
@@ -69,6 +70,22 @@ scale() {
   LAB_REPLICAS="$1" docker compose --project-directory "${BE_DIR}" -p "${PROJECT}" -f "${BE_DIR}/docker-compose.yml" \
     -f "${BE_DIR}/deploy/lab-replicas.yml" --env-file "${ENV_FILE}" --profile app up -d --no-build --no-deps --wait \
     catalog-pricing-service order-checkout-service
+}
+
+roll() {
+  set -a
+  source "${ENV_FILE}"
+  set +a
+  source "${SCRIPT_DIR}/lib/rolling.sh"
+  compose() {
+    docker compose --project-directory "${BE_DIR}" -p "${PROJECT}" -f "${BE_DIR}/docker-compose.yml" \
+      -f "${BE_DIR}/deploy/lab-replicas.yml" --env-file "${ENV_FILE}" --profile app "$@"
+  }
+  run() { "$@"; }
+  local service
+  for service in catalog-pricing-service order-checkout-service; do
+    LAB_REPLICAS="$(compose ps -q "${service}" | grep -c .)" roll_service "${service}"
+  done
 }
 
 run_scenarios() {
@@ -120,12 +137,13 @@ case "${1:-}" in
     [[ "${2:-}" =~ ^[1-3]$ ]] || { echo "Usage: $0 scale {1|2|3}" >&2; exit 2; }
     scale "$2"
     ;;
+  roll) roll ;;
   topology)
     python3 "${SCRIPT_DIR}/topology.py" --project "${PROJECT}" --url "$(endpoint gatewayUrl)"
     ;;
   contention-target) contention_target ;;
   *)
-    echo "Usage: $0 {up|down|runner|frontend|topology|scale N|scenarios [id...]}" >&2
+    echo "Usage: $0 {up|down|runner|frontend|topology|scale N|roll|scenarios [id...]}" >&2
     exit 2
     ;;
 esac

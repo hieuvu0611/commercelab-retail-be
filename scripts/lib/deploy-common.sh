@@ -3,6 +3,8 @@ ENV_FILE="${ENV_FILE:-${REPO_DIR}/.env.production}"
 STATE_DIR="${DEPLOY_STATE_DIR:-${REPO_DIR}/.deploy}"
 DRY_RUN="${DRY_RUN:-false}"
 
+source "$(dirname "${BASH_SOURCE[0]}")/rolling.sh"
+
 INFRA_SERVICES="postgres mongodb redis object-storage redpanda opensearch clickhouse"
 APP_SERVICES="api-gateway catalog-pricing-service inventory-warehouse-service order-checkout-service payment-service fulfillment-shipping-service ledger-reconciliation-service iam-auth-service backoffice-support-service notification-service"
 
@@ -51,7 +53,8 @@ write_release() {
 
 switch_release() {
   export IMAGE_TAG="$1" FRONTEND_TAG="$2"
-  compose up -d --no-build --no-deps --wait --wait-timeout 600 ${APP_SERVICES} frontend caddy &&
+  roll_services ${APP_SERVICES/api-gateway /} api-gateway frontend &&
+    compose up -d --no-build --no-deps --wait --wait-timeout 600 caddy &&
     compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
 }
 
