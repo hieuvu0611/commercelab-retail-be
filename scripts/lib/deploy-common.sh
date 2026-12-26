@@ -32,10 +32,18 @@ run() {
   "$@"
 }
 
+frontend_is_external() {
+  [[ "$(env_value FRONTEND_HOSTING)" == "external" ]]
+}
+
+frontend_service() {
+  frontend_is_external || echo frontend
+}
+
 compose() {
-  run docker compose --project-directory "${REPO_DIR}" \
-    -f "${REPO_DIR}/docker-compose.yml" -f "${REPO_DIR}/docker-compose.prod.yml" \
-    --env-file "${ENV_FILE}" --profile app "$@"
+  local files=(-f "${REPO_DIR}/docker-compose.yml" -f "${REPO_DIR}/docker-compose.prod.yml")
+  ! frontend_is_external || files+=(-f "${REPO_DIR}/docker-compose.external-frontend.yml")
+  run docker compose --project-directory "${REPO_DIR}" "${files[@]}" --env-file "${ENV_FILE}" --profile app "$@"
 }
 
 release_value() {
@@ -53,7 +61,7 @@ write_release() {
 
 switch_release() {
   export IMAGE_TAG="$1" FRONTEND_TAG="$2"
-  roll_services ${APP_SERVICES/api-gateway /} api-gateway frontend &&
+  roll_services ${APP_SERVICES/api-gateway /} api-gateway $(frontend_service) &&
     compose up -d --no-build --no-deps --wait --wait-timeout 600 caddy &&
     compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
 }

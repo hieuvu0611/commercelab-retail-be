@@ -1,0 +1,13 @@
+{$SHOP_DOMAIN} {
+	import hardening
+	encode zstd gzip
+	reverse_proxy {
+		dynamic a {
+			name frontend
+			port 3000
+			refresh 2s
+		}
+		lb_policy round_robin
+		lb_try_duration 10s
+	}
+}

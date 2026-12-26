@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"log"
+	"os"
 	"time"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
@@ -13,6 +14,9 @@ import (
 )
 
 func main() {
+	if err := seed.CheckAllowed(os.Getenv); err != nil {
+		log.Fatalf("[seed-stock] %v", err)
+	}
 	pgURL := config.EnvOrDefault("DATABASE_URL_INVENTORY", "postgres://inventory_svc_user:inventory_secret@localhost:5432/commerce_lab?sslmode=disable&search_path=inventory")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

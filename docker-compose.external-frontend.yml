@@ -1,0 +1,9 @@
+services:
+  caddy:
+    networks:
+      default:
+        aliases: !override
+          - ${API_DOMAIN:?}
+          - ${BACKOFFICE_DOMAIN:?}
+          - ${NOTIFY_DOMAIN:?}
+          - ${FILES_DOMAIN:?}

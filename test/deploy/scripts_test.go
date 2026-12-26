@@ -200,6 +200,57 @@ func TestDeployStopsBeforeSwitching(t *testing.T) {
 	}
 }
 
+func TestDeployWithAnExternalFrontendNeverTouchesTheFrontendImage(t *testing.T) {
+	h := newHarness(t, "FRONTEND_HOSTING=external")
+	for _, args := range [][]string{{"v1"}, {"v2", "--build"}} {
+		if output, err := h.run("deploy.sh", args...); err != nil {
+			t.Fatalf("%v\n%s", err, output)
+		}
+	}
+	if output, err := h.run("rollback.sh"); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	calls := h.dockerCalls()
+	for _, call := range strings.Split(calls, "\n") {
+		if strings.HasSuffix(call, " frontend") || strings.Contains(call, "/frontend:") {
+			t.Errorf("the frontend was touched: %s", call)
+		}
+	}
+	if !strings.Contains(calls, "docker-compose.external-frontend.yml") {
+		t.Fatalf("the external frontend override is missing:\n%s", calls)
+	}
+	if got := h.release("current"); got != "IMAGE_TAG=v1\nFRONTEND_TAG=\n" {
+		t.Fatalf("current = %q", got)
+	}
+	if output, err := h.run("deploy.sh", "v3", "--frontend-tag", "web1"); err == nil {
+		t.Fatalf("a frontend tag must be refused:\n%s", output)
+	}
+}
+
+func TestDemoCatalogueNeedsSimulatedPayments(t *testing.T) {
+	h := newHarness(t)
+	if output, err := h.run("deploy.sh", "v1"); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	if output, err := h.run("load-demo-catalogue.sh"); err == nil || strings.Contains(h.dockerCalls(), "/app/seed") {
+		t.Fatalf("a real shop must be refused: %v\n%s", err, output)
+	}
+	h.env = append(h.env, "ALLOW_SIMULATED_PAYMENTS=true")
+	if output, err := h.run("load-demo-catalogue.sh"); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	assertOrder(t, h.dockerCalls(), "--entrypoint /app/seed migrate", "--entrypoint /app/seed-stock migrate", "catalog-pricing-service")
+}
+
+func TestVerifyDeployChecksOnlyCorsForAnExternalShop(t *testing.T) {
+	good := stack(t, false, false)
+	h := newHarness(t, "FRONTEND_HOSTING=external", "SHOP_DOMAIN=shop.acme.io")
+	output, err := h.run("verify-deploy.sh", good.URL, "--env-file", filepath.Join(h.dir, "prod.env"))
+	if !strings.Contains(output, "CORS allows the shop origin") || !strings.Contains(output, "SKIP   storefront pages") {
+		t.Fatalf("err=%v\n%s", err, output)
+	}
+}
+
 func TestDeployRefusesMovingTags(t *testing.T) {
 	h := newHarness(t)
 	if output, err := h.run("deploy.sh", "latest"); err == nil {
@@ -365,6 +416,8 @@ func TestProductionComposeExposesOnlyTheProxy(t *testing.T) {
 	}
 	envFile := filepath.Join(t.TempDir(), "prod.env")
 	write(t, envFile, strings.Join(lines, "\n")+"\n", 0o600)
+	assertCaddyAliases(t, envFile, 5)
+	assertCaddyAliases(t, envFile, 4, "-f", "docker-compose.external-frontend.yml")
 	command := exec.Command("docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.prod.yml",
 		"--env-file", envFile, "--profile", "app", "config", "--format", "json")
 	command.Dir = "../.."
@@ -407,6 +460,33 @@ func TestProductionComposeExposesOnlyTheProxy(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func assertCaddyAliases(t *testing.T, envFile string, want int, overrides ...string) {
+	t.Helper()
+	args := append([]string{"compose", "-f", "docker-compose.yml", "-f", "docker-compose.prod.yml"}, overrides...)
+	command := exec.Command("docker", append(args, "--env-file", envFile, "--profile", "app", "config", "--format", "json")...)
+	command.Dir = "../.."
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	raw, err := command.Output()
+	if err != nil {
+		t.Fatalf("compose config: %v", err)
+	}
+	var config struct {
+		Services map[string]struct {
+			Networks map[string]struct {
+				Aliases []string `json:"aliases"`
+				Address string   `json:"ipv4_address"`
+			} `json:"networks"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	network := config.Services["caddy"].Networks["default"]
+	if len(network.Aliases) != want || network.Address != "172.30.0.2" {
+		t.Fatalf("caddy network with %v = %+v, want %d aliases at 172.30.0.2", overrides, network, want)
 	}
 }
 

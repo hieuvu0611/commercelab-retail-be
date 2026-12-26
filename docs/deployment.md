@@ -1,6 +1,6 @@
 # Deploying to one Linux server with Docker Compose
 
-Kubernetes stays the local kind lab (`scripts/k8s-lab.sh`). Production is one server running `docker-compose.yml` plus `docker-compose.prod.yml`.
+Kubernetes stays the local kind lab (`scripts/k8s-lab.sh`). Production is one server running `docker-compose.yml` plus `docker-compose.prod.yml`. For a first server with the storefront on Vercel, follow [first-vps.md](first-vps.md).
 
 ## What runs where
 
@@ -12,6 +12,10 @@ Kubernetes stays the local kind lab (`scripts/k8s-lab.sh`). Production is one se
 | `NOTIFY_DOMAIN` | notification stream (`notification-service:8089`) |
 | `FILES_DOMAIN` | object storage, used by signed upload and download links |
 
+With `FRONTEND_HOSTING=external` the storefront is hosted elsewhere: `SHOP_DOMAIN` is its public host name (used for CORS and links in mail), no frontend image is built, pulled or run, Caddy requests no certificate for it, and `docker-compose.external-frontend.yml` is added. When switching a server that already runs the frontend, remove that container once with `docker rm -f commercelab-prod-frontend-1`.
+
+`CADDY_CERTIFICATES=local` makes Caddy sign certificates with its own authority and accepts `.test` host names. It is for rehearsals; browsers do not trust those certificates.
+
 Only Caddy publishes ports (80 and 443). It obtains and renews TLS certificates from Let's Encrypt, adds HSTS and answers 404 to `/metrics` and `/internal/` paths. Data stores are reachable only inside the Compose network.
 
 The Compose network is `172.30.0.0/24`. Caddy is `172.30.0.2` and the frontend `172.30.0.3`. The gateway trusts `X-Forwarded-For` from those two addresses only, and Caddy accepts it from the frontend only, so sign-in rate limits see the visitor's address. If that subnet collides with your host network, change it in `docker-compose.prod.yml`, `deploy/Caddyfile` and `TRUSTED_PROXY_CIDRS` together.
@@ -19,7 +23,7 @@ The Compose network is `172.30.0.0/24`. Caddy is `172.30.0.2` and the frontend `
 ## 1. Prepare the server (once)
 
 - Linux x86-64, at least 8 GB RAM, 4 vCPU and 40 GB disk.
-- Docker Engine with Compose 2.24 or newer, plus `git`, `curl` and `openssl`.
+- Docker Engine with Compose 2.24.4 or newer, plus `git`, `curl` and `openssl`.
 - Firewall or cloud security group: allow 22, 80 and 443 only. Docker bypasses `ufw` for published ports, so use the provider firewall too.
 - DNS: five `A` records, one per hostname above, pointing to the server.
 
@@ -118,7 +122,7 @@ scripts/verify-deploy.sh https://api.your-domain.com --web https://shop.your-dom
   --files https://files.your-domain.com
 ```
 
-A new installation has an empty catalogue. The demo seed commands refuse to run in production. Unless `MFA_REQUIRED=false`, staff set up a second factor at first sign-in.
+A new installation has an empty catalogue. On a server with `ALLOW_SIMULATED_PAYMENTS=true`, `scripts/load-demo-catalogue.sh` loads demo products and stock; it creates no account. The demo account and voucher seeds refuse to run in production. Unless `MFA_REQUIRED=false`, staff set up a second factor at first sign-in.
 
 Day-to-day commands go through the wrapper, which selects the released tags:
 

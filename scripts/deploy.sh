@@ -28,19 +28,28 @@ done
 
 PREVIOUS_TAG="$(release_value current IMAGE_TAG)"
 PREVIOUS_FRONTEND="$(release_value current FRONTEND_TAG)"
-FRONTEND="${FRONTEND:-${PREVIOUS_FRONTEND:-${TAG}}}"
+if frontend_is_external; then
+  [[ -z "${FRONTEND}" ]] || die "--frontend-tag has no meaning with FRONTEND_HOSTING=external"
+  PREVIOUS_FRONTEND=""
+  FRONTEND_LABEL="hosted elsewhere"
+else
+  FRONTEND="${FRONTEND:-${PREVIOUS_FRONTEND:-${TAG}}}"
+  FRONTEND_LABEL="${FRONTEND}"
+fi
 REGISTRY="$(env_value IMAGE_REGISTRY)"
 export IMAGE_TAG="${TAG}" FRONTEND_TAG="${FRONTEND}"
 
-echo "==> Getting images for ${TAG} (frontend ${FRONTEND})"
+echo "==> Getting images for ${TAG} (frontend ${FRONTEND_LABEL})"
 if [[ "${BUILD}" == "true" ]]; then
   for service in migrate ${APP_SERVICES}; do
     COMPOSE_PARALLEL_LIMIT=1 compose build "${service}"
   done
-  run docker image inspect "${REGISTRY}/frontend:${FRONTEND}" >/dev/null ||
-    die "frontend image ${REGISTRY}/frontend:${FRONTEND} is missing; run scripts/build-frontend.sh first"
+  if ! frontend_is_external; then
+    run docker image inspect "${REGISTRY}/frontend:${FRONTEND}" >/dev/null ||
+      die "frontend image ${REGISTRY}/frontend:${FRONTEND} is missing; run scripts/build-frontend.sh first"
+  fi
 else
-  compose pull migrate ${APP_SERVICES} frontend
+  compose pull migrate ${APP_SERVICES} $(frontend_service)
 fi
 
 echo "==> Preflight"
@@ -64,7 +73,7 @@ if switch_release "${TAG}" "${FRONTEND}" && verify_release; then
     write_release previous "${PREVIOUS_TAG}" "${PREVIOUS_FRONTEND}"
   fi
   write_release current "${TAG}" "${FRONTEND}"
-  echo "==> Deployed ${TAG} (frontend ${FRONTEND})"
+  echo "==> Deployed ${TAG} (frontend ${FRONTEND_LABEL})"
   run "${TOPOLOGY_COMMAND:-${REPO_DIR}/scripts/topology.py}" --project "$(env_value COMPOSE_PROJECT_NAME)" --expect-version "${TAG}" ||
     echo "WARNING: the instances above do not all match ${TAG}" >&2
   exit 0
@@ -72,8 +81,8 @@ fi
 
 echo "==> Release ${TAG} is not healthy" >&2
 [[ -n "${PREVIOUS_TAG}" ]] || die "first deployment, nothing to roll back to; inspect with scripts/prod-compose.sh logs"
-echo "==> Rolling back to ${PREVIOUS_TAG} (frontend ${PREVIOUS_FRONTEND}); database migrations are not reverted" >&2
-if switch_release "${PREVIOUS_TAG}" "${PREVIOUS_FRONTEND}" && verify_release; then
+echo "==> Rolling back to ${PREVIOUS_TAG} (frontend ${PREVIOUS_FRONTEND:-unchanged}); database migrations are not reverted" >&2
+if switch_release "${PREVIOUS_TAG}" "${PREVIOUS_FRONTEND:-${FRONTEND}}" && verify_release; then
   die "deployment of ${TAG} failed and ${PREVIOUS_TAG} is running again"
 fi
 die "deployment of ${TAG} failed AND the rollback to ${PREVIOUS_TAG} is not healthy; act now"

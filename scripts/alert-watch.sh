@@ -150,7 +150,7 @@ check_restarts() {
 
 check_containers() {
   local service id state status count health
-  for service in ${INFRA_SERVICES} ${APP_SERVICES} frontend caddy; do
+  for service in ${INFRA_SERVICES} ${APP_SERVICES} $(frontend_service) caddy; do
     id="$(service_container "${service}")" || return 1
     if [[ -z "${id}" ]]; then
       debounced "container:${service}" false "${service} has no container"
@@ -262,6 +262,9 @@ check_certificates() {
   for name in SHOP_DOMAIN API_DOMAIN BACKOFFICE_DOMAIN NOTIFY_DOMAIN FILES_DOMAIN; do
     domain="$(env_value "${name}")"
     [[ -n "${domain}" ]] || continue
+    if [[ "${name}" == "SHOP_DOMAIN" ]] && frontend_is_external; then
+      continue
+    fi
     certificate="$(openssl s_client -servername "${domain}" -connect "${address:-127.0.0.1:443}" </dev/null 2>/dev/null |
       openssl x509 2>/dev/null || true)"
     if [[ -z "${certificate}" ]]; then

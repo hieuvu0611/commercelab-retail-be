@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
@@ -24,7 +26,13 @@ var (
 	}
 	requiredDomains  = []string{"SHOP_DOMAIN", "API_DOMAIN", "BACKOFFICE_DOMAIN", "NOTIFY_DOMAIN", "FILES_DOMAIN"}
 	requiredSettings = []string{"ACME_EMAIL", "S3_ACCESS_KEY", "IMAGE_REGISTRY"}
-	reservedSuffixes = []string{"localhost", "example.com", "example.org", "example.net", ".local", ".test", ".invalid"}
+	reservedSuffixes = []string{"localhost", "example.com", "example.org", "example.net", ".local", ".invalid"}
+	allowedModes     = map[string][]string{"FRONTEND_HOSTING": {"server", "external"}, "CADDY_CERTIFICATES": {"public", "local"}}
+)
+
+const (
+	rehearsalSuffix   = ".test"
+	localCertificates = "local"
 )
 
 func check(values map[string]string) []string {
@@ -42,7 +50,7 @@ func check(values map[string]string) []string {
 		if domain == "" {
 			continue
 		}
-		if !isPublicHostname(domain) {
+		if !isPublicHostname(domain, values["CADDY_CERTIFICATES"] == localCertificates) {
 			problems = append(problems, name+" must be a real public hostname such as shop.your-domain.com, without scheme or path")
 		}
 		if owner, taken := owners[domain]; taken {
@@ -55,12 +63,21 @@ func check(values map[string]string) []string {
 		problems = append(problems, fmt.Sprintf("BOOTSTRAP_ADMIN_PASSWORD must be at least %d characters", minBootstrapPasswordLength))
 	}
 
+	for _, name := range slices.Sorted(maps.Keys(allowedModes)) {
+		if value := values[name]; value != "" && !slices.Contains(allowedModes[name], value) {
+			problems = append(problems, name+" must be one of "+strings.Join(allowedModes[name], ", "))
+		}
+	}
+
 	return append(problems, config.ProductionProblems(values)...)
 }
 
-func isPublicHostname(domain string) bool {
+func isPublicHostname(domain string, rehearsal bool) bool {
 	if !strings.Contains(domain, ".") || strings.ContainsAny(domain, "/: _*") || strings.HasPrefix(domain, "127.") {
 		return false
+	}
+	if strings.HasSuffix(domain, rehearsalSuffix) {
+		return rehearsal
 	}
 	for _, suffix := range reservedSuffixes {
 		if strings.HasSuffix(domain, suffix) {

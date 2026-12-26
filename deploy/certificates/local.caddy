@@ -1,0 +1,8 @@
+pki {
+	ca local {
+		intermediate_lifetime 720d
+	}
+}
+cert_issuer internal {
+	lifetime 90d
+}

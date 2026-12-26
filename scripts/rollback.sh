@@ -16,8 +16,13 @@ FRONTEND="$(release_value previous FRONTEND_TAG)"
 CURRENT_TAG="$(release_value current IMAGE_TAG)"
 CURRENT_FRONTEND="$(release_value current FRONTEND_TAG)"
 [[ -n "${TAG}" ]] || die "no previous release is recorded in ${STATE_DIR}"
+if frontend_is_external; then
+  FRONTEND=""
+else
+  FRONTEND="${FRONTEND:-${CURRENT_FRONTEND}}"
+fi
 
-echo "==> Rolling back from ${CURRENT_TAG} to ${TAG} (frontend ${FRONTEND}); database migrations are not reverted"
+echo "==> Rolling back from ${CURRENT_TAG} to ${TAG} (frontend ${FRONTEND:-hosted elsewhere}); database migrations are not reverted"
 if switch_release "${TAG}" "${FRONTEND}" && verify_release; then
   write_release current "${TAG}" "${FRONTEND}"
   write_release previous "${CURRENT_TAG}" "${CURRENT_FRONTEND}"

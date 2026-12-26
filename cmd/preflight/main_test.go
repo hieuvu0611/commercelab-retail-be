@@ -49,6 +49,32 @@ func TestCheckRejectsIncompleteOrUnsafeEnvironments(t *testing.T) {
 	}
 }
 
+func TestLocalCertificatesAllowRehearsalHostnames(t *testing.T) {
+	values := validEnvironment()
+	values["API_DOMAIN"] = "api.shop.test"
+	if got := strings.Join(check(values), "; "); !strings.Contains(got, "API_DOMAIN must be a real public hostname") {
+		t.Fatalf("public certificates must refuse a .test hostname, got %q", got)
+	}
+	values["CADDY_CERTIFICATES"] = "local"
+	if got := check(values); len(got) != 0 {
+		t.Fatalf("unexpected problems: %v", got)
+	}
+	values["API_DOMAIN"] = "localhost"
+	if got := strings.Join(check(values), "; "); !strings.Contains(got, "API_DOMAIN must be a real public hostname") {
+		t.Fatalf("local certificates must still refuse localhost, got %q", got)
+	}
+}
+
+func TestCheckRejectsUnknownModes(t *testing.T) {
+	for _, name := range []string{"FRONTEND_HOSTING", "CADDY_CERTIFICATES"} {
+		values := validEnvironment()
+		values[name] = "vercel"
+		if got := strings.Join(check(values), "; "); !strings.Contains(got, name+" must be one of") {
+			t.Fatalf("problems %q do not mention %s", got, name)
+		}
+	}
+}
+
 func TestParseEnvFile(t *testing.T) {
 	got, err := parseEnv(strings.NewReader("# note\n\nA=1\n B = two words \nC=\"quoted\"\nD='single'\nE=a=b\n"))
 	if err != nil {

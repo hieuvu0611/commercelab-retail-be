@@ -49,6 +49,11 @@ services:
 
   migrate:
     image: ${IMAGE_REGISTRY:-commercelab}/db-migrate:${IMAGE_TAG:-unreleased}
+    environment:
+      APP_ENV: production
+      ALLOW_SIMULATED_PAYMENTS: ${ALLOW_SIMULATED_PAYMENTS:-false}
+      MONGO_URI: mongodb://mongo_admin:${MONGO_PASSWORD:?}@mongodb:27017/commerce_lab_doc?authSource=admin
+      MONGO_DATABASE: commerce_lab_doc
 
   api-gateway:
     image: ${IMAGE_REGISTRY:-commercelab}/api-gateway:${IMAGE_TAG:-unreleased}
@@ -194,6 +199,8 @@ services:
       - "443:443/udp"
     environment:
       ACME_EMAIL: ${ACME_EMAIL:?}
+      CADDY_CERTIFICATES: ${CADDY_CERTIFICATES:-public}
+      FRONTEND_HOSTING: ${FRONTEND_HOSTING:-server}
       SHOP_DOMAIN: ${SHOP_DOMAIN:?}
       API_DOMAIN: ${API_DOMAIN:?}
       BACKOFFICE_DOMAIN: ${BACKOFFICE_DOMAIN:?}
