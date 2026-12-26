@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/balance"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/dependency"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/internalauth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/middleware"
@@ -88,7 +89,7 @@ func New(cfg Config) *Client {
 	if cfg.BreakerCooldown <= 0 {
 		cfg.BreakerCooldown = DefaultBreakerCooldown
 	}
-	return &Client{http: &http.Client{Timeout: cfg.Timeout}, cfg: cfg,
+	return &Client{http: &http.Client{Timeout: cfg.Timeout, Transport: balance.New(http.DefaultTransport, nil)}, cfg: cfg,
 		breakers: breakers{threshold: cfg.BreakerThreshold, cooldown: cfg.BreakerCooldown}}
 }
 

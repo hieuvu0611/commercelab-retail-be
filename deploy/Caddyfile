@@ -6,7 +6,7 @@
 }
 
 (hardening) {
-	@private path /metrics /metrics/* /ready /internal/* */internal/*
+	@private path /metrics /metrics/* /ready /instance /internal/* */internal/*
 	respond @private 404
 	header Strict-Transport-Security "max-age=31536000"
 }
@@ -20,7 +20,15 @@
 {$API_DOMAIN} {
 	import hardening
 	encode zstd gzip
-	reverse_proxy api-gateway:8080
+	reverse_proxy {
+		dynamic a {
+			name api-gateway
+			port 8080
+			refresh 5s
+		}
+		lb_policy round_robin
+		lb_try_duration 5s
+	}
 }
 
 {$BACKOFFICE_DOMAIN} {

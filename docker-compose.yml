@@ -33,6 +33,7 @@ x-logging: &logging
 
 # Shared settings for the Go services (see each service's `environment` for what it actually reads).
 x-go-env: &go-env
+  EXPOSE_INSTANCE_HEADERS: ${EXPOSE_INSTANCE_HEADERS:-false}
   GOMAXPROCS: "1"
   GOMEMLIMIT: "220MiB"
   FAULT_INJECTION_ENABLED: ${FAULT_INJECTION_ENABLED:-false}
@@ -252,6 +253,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: api-gateway
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *jwt-env, *internal-env]
       API_GATEWAY_PORT: "8080"
@@ -309,6 +311,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: catalog-pricing-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *store-env, *jwt-env, *internal-env]
       CATALOG_PRICING_PORT: 8081
@@ -339,6 +342,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: inventory-warehouse-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *jwt-env, *internal-env]
       INVENTORY_WAREHOUSE_PORT: 8082
@@ -365,6 +369,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: order-checkout-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *store-env, *jwt-env, *internal-env]
       ORDER_CHECKOUT_PORT: 8083
@@ -392,6 +397,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: payment-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *jwt-env, *internal-env]
       PAYMENT_PORT: 8084
@@ -422,6 +428,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: fulfillment-shipping-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *store-env, *jwt-env, *internal-env]
       FULFILLMENT_SHIPPING_PORT: 8085
@@ -448,6 +455,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: ledger-reconciliation-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *jwt-env, *internal-env]
       LEDGER_RECONCILIATION_PORT: 8086
@@ -475,6 +483,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: iam-auth-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       <<: [*go-env, *jwt-env, *internal-env]
       REDIS_ADDR: redis:6379
@@ -512,10 +521,13 @@ services:
     build:
       context: ./services/backoffice-support-service
       dockerfile: Dockerfile
+      args:
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       NODE_OPTIONS: "--max-old-space-size=180"
       UV_THREADPOOL_SIZE: "2"
       BACKOFFICE_SUPPORT_PORT: "8088"
+      EXPOSE_INSTANCE_HEADERS: ${EXPOSE_INSTANCE_HEADERS:-false}
       DB_STATEMENT_TIMEOUT: ${DB_STATEMENT_TIMEOUT:-15s}
       DB_LOCK_TIMEOUT: ${DB_LOCK_TIMEOUT:-2s}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3100}
@@ -556,6 +568,7 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_NAME: notification-service
+        VERSION: ${APP_VERSION:-${IMAGE_TAG:-lab}}
     environment:
       SMTP_ADDR: ${SMTP_ADDR:-}
       SMTP_USERNAME: ${SMTP_USERNAME:-}

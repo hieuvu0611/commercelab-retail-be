@@ -323,6 +323,31 @@ benchmarks/run-scenarios.sh production --watch
 
 The production profile runs only checks that do not stop or change anything. Outage, load and release drills need the local lab or a staging copy.
 
+## 14. Which instance handled a request
+
+Every service answers `GET /instance` inside the server network with its name, container, `IP:port`, version and start time. The version is baked into the image at build time.
+
+With `EXPOSE_INSTANCE_HEADERS=true` every response also carries one `X-Served-By` header per hop. It discloses internal addresses, so switch it off on a shop with real customers.
+
+```bash
+curl -sD - -o /dev/null https://api.your-domain.com/api/v1/products | grep -i x-served-by
+```
+
+On the server, list every container with its address, version and health, then count who answers 20 requests:
+
+```bash
+scripts/topology.py --project commercelab-prod --url https://api.your-domain.com --expect-version v1.2.3
+```
+
+`API_GATEWAY_REPLICAS`, `CATALOG_REPLICAS` and `ORDER_REPLICAS` set how many instances run. Caddy rotates over the gateway instances and every service rotates over the instances behind a name. Rate limits and the order admission cap are counted per gateway instance, so they grow with the number of instances. A deploy replaces all instances of a service at once, so expect a short interruption.
+
+In the local lab:
+
+```bash
+scripts/local-lab.sh scale 2
+scripts/local-lab.sh topology
+```
+
 ## Known limits
 
 - One server: a release restarts containers, so there are a few seconds of errors.
