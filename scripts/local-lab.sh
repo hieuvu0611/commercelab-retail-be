@@ -31,26 +31,38 @@ stop_process() {
   rm -f "${pid_file}"
 }
 
-start_runner() {
-  stop_process runner
+runner_environment() {
   set -a
   source "${ENV_FILE}"
   set +a
   local compose="docker compose --project-directory ${BE_DIR} -p ${PROJECT} -f ${BE_DIR}/docker-compose.yml --env-file ${ENV_FILE}"
-  nohup python3 -B "${BE_DIR}/benchmarks/reliability.py" --watch \
-    --url "$(endpoint gatewayUrl)" \
-    --report-url "$(endpoint backofficeUrl)/api/v1" \
-    --commit "$(git -C "${BE_DIR}" rev-parse --short HEAD)" \
-    --rps 10 --soak-minutes 3 \
-    --contention-query "bash ${SCRIPT_DIR}/local-lab.sh contention-target" \
-    --kill-command "${compose} restart catalog-pricing-service" \
-    --database-stop "${compose} stop postgres" --database-start "${compose} start postgres" \
-    --redis-stop "${compose} stop redis" --redis-start "${compose} start redis" \
-    --broker-stop "${compose} stop redpanda" --broker-start "${compose} start redpanda" \
-    --compose "${compose} --profile app" \
-    --migrate-command "bash ${SCRIPT_DIR}/staging-stack.sh migrate --project ${PROJECT} --state-dir ${STATE_DIR}" \
-    >"${STATE_DIR}/runner.log" 2>&1 &
+  export RELIABILITY_URL="$(endpoint gatewayUrl)"
+  export RELIABILITY_REPORT_URL="$(endpoint backofficeUrl)/api/v1"
+  export RELIABILITY_COMMIT="$(git -C "${BE_DIR}" rev-parse --short HEAD)"
+  export RELIABILITY_RPS=10
+  export RELIABILITY_SOAK_MINUTES=3
+  export RELIABILITY_CONTENTION_QUERY="bash ${SCRIPT_DIR}/local-lab.sh contention-target"
+  export RELIABILITY_DATABASE_STOP="${compose} stop postgres"
+  export RELIABILITY_DATABASE_START="${compose} start postgres"
+  export RELIABILITY_REDIS_STOP="${compose} stop redis"
+  export RELIABILITY_REDIS_START="${compose} start redis"
+  export RELIABILITY_BROKER_STOP="${compose} stop redpanda"
+  export RELIABILITY_BROKER_START="${compose} start redpanda"
+  export RELIABILITY_COMPOSE="${compose} --profile app"
+  export RELIABILITY_MIGRATE_COMMAND="bash ${SCRIPT_DIR}/staging-stack.sh migrate --project ${PROJECT} --state-dir ${STATE_DIR}"
+  export RELIABILITY_DISK_COMMAND="df -Pk /"
+}
+
+start_runner() {
+  stop_process runner
+  runner_environment
+  nohup python3 -B "${BE_DIR}/benchmarks/reliability.py" --watch >"${STATE_DIR}/runner.log" 2>&1 &
   echo $! >"${STATE_DIR}/runner.pid"
+}
+
+run_scenarios() {
+  runner_environment
+  bash "${BE_DIR}/benchmarks/run-scenarios.sh" local "$@"
 }
 
 start_frontend() {
@@ -82,6 +94,10 @@ case "${1:-}" in
     echo "Open http://${FE_HOST}:${FE_PORT}  (admin monitor: /admin/reliability)"
     ;;
   runner) start_runner ;;
+  scenarios)
+    shift
+    run_scenarios "$@"
+    ;;
   frontend) start_frontend ;;
   down)
     stop_process runner
@@ -91,7 +107,7 @@ case "${1:-}" in
     ;;
   contention-target) contention_target ;;
   *)
-    echo "Usage: $0 {up|down|runner|frontend}" >&2
+    echo "Usage: $0 {up|down|runner|frontend|scenarios [id...]}" >&2
     exit 2
     ;;
 esac
