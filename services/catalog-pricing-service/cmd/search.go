@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
-	"slices"
 
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/auth"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
@@ -55,32 +55,14 @@ func registerSearchAdminRoutes(mux *http.ServeMux, store domain.StorefrontStore,
 			response.Error(w, r, http.StatusServiceUnavailable, "CATALOG_UNAVAILABLE", "Catalog store is unavailable", nil)
 			return
 		}
-		refs, err := store.FindPublished(r.Context(), "", nil)
+		indexed, err := rebuildSearchIndex(r.Context(), store, prices, client)
+		if engine := (searchEngineError{}); errors.As(err, &engine) {
+			response.Error(w, r, http.StatusBadGateway, "OPENSEARCH_REINDEX_FAILED", engine.Error(), nil)
+			return
+		}
 		if err != nil {
 			writeStorefrontError(w, r, err)
 			return
-		}
-		ids := make([]string, len(refs))
-		for i, ref := range refs {
-			ids[i] = ref.ID
-		}
-		if _, err := client.BulkIndex(r.Context(), nil); err != nil {
-			response.Error(w, r, http.StatusBadGateway, "OPENSEARCH_REINDEX_FAILED", err.Error(), nil)
-			return
-		}
-		indexed := 0
-		for batch := range slices.Chunk(ids, domain.CatalogueBatchSize) {
-			docs, err := searchDocs(r.Context(), store, prices, batch)
-			if err != nil {
-				writeStorefrontError(w, r, err)
-				return
-			}
-			added, err := client.BulkIndex(r.Context(), docs)
-			if err != nil {
-				response.Error(w, r, http.StatusBadGateway, "OPENSEARCH_REINDEX_FAILED", err.Error(), nil)
-				return
-			}
-			indexed += added
 		}
 		response.JSON(w, http.StatusOK, "OpenSearch catalog reindexed", map[string]any{
 			"indexedCount": indexed,

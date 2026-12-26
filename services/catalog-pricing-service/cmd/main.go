@@ -50,6 +50,7 @@ type Deps struct {
 	Availability domain.AvailabilityLookup
 	// SearchClient optionally connects OpenSearch for catalog search & facets.
 	SearchClient *search.Client
+	SearchSync   *indexSync
 }
 
 func NewServer(repo *repository.CatalogPricingRepository, pgConnected, mongoConnected bool) http.Handler {
@@ -85,6 +86,11 @@ func NewServerWithDeps(repo *repository.CatalogPricingRepository, pgConnected, m
 	registerProductAdminRoutes(mux, deps.Products, deps.Images, deps.Prices)
 	registerStorefrontRoutes(mux, deps.Storefront, deps.Images)
 	registerSearchAdminRoutes(mux, storefrontReads, repo, deps.SearchClient)
+	if deps.SearchSync != nil && deps.SearchClient != nil {
+		deps.SearchSync.bind(func(ctx context.Context) (int, error) {
+			return rebuildSearchIndex(ctx, storefrontReads, repo, deps.SearchClient)
+		})
+	}
 	registerPriceRoutes(mux, deps.Prices)
 	if deps.Carts == nil {
 		deps.Carts = cart.NewMemoryStore()
@@ -110,6 +116,9 @@ func NewServerWithDeps(repo *repository.CatalogPricingRepository, pgConnected, m
 
 	registerQuoteRoutes(mux, repo, cartSvc, deps.Pricer, deps.Vouchers, deps.Addresses, deps.Products)
 
+	if deps.SearchSync != nil {
+		return middleware.Chain(deps.SearchSync.watch(mux))
+	}
 	return middleware.Chain(mux)
 }
 
@@ -186,6 +195,9 @@ func main() {
 	deps.Addresses = peer.NewAddresses(config.EnvOrDefault("IAM_SERVICE_URL", "http://localhost:8087"), nil)
 	deps.Availability = inventory.NewClient(config.EnvOrDefault("INVENTORY_SERVICE_URL", "http://localhost:8082"), nil)
 	deps.SearchClient = search.NewClient(config.EnvOrDefault("OPENSEARCH_URL", ""), nil)
+	if deps.SearchClient != nil && mongoStore != nil {
+		deps.SearchSync = newIndexSync()
+	}
 	if deps.Products != nil {
 		deps.Products.WithPricing(repo, repo)
 		deps.Prices = domain.NewPriceService(deps.Products, repo)
@@ -198,7 +210,11 @@ func main() {
 		deps.Images = domain.NewImageService(deps.Products, storage.NewS3Images(s3Client))
 	}
 	log.Printf("[catalog-pricing-service] listening on :%s (schema: pricing, mongo: catalog_products)", port)
-	if err := httpserver.ListenAndServe(":"+port, NewServerWithDeps(repo, pgPool != nil, mongoStore != nil, deps)); err != nil {
+	server := NewServerWithDeps(repo, pgPool != nil, mongoStore != nil, deps)
+	if deps.SearchSync != nil {
+		go deps.SearchSync.run(ctx, searchSyncInterval)
+	}
+	if err := httpserver.ListenAndServe(":"+port, server); err != nil {
 		log.Fatal(err)
 	}
 }

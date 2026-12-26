@@ -121,6 +121,31 @@ func (c *Client) EnsureIndex(ctx context.Context) error {
 	return nil
 }
 
+func (c *Client) DeleteAllExcept(ctx context.Context, ids []string) error {
+	body, err := json.Marshal(map[string]any{
+		"query": map[string]any{"bool": map[string]any{"must_not": map[string]any{"ids": map[string]any{"values": ids}}}},
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		c.baseURL+"/"+c.index+"/_delete_by_query?refresh=true&conflicts=proceed", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return fmt.Errorf("opensearch delete stale documents %d: %s", res.StatusCode, string(raw))
+	}
+	return nil
+}
+
 func (c *Client) BulkIndex(ctx context.Context, docs []ProductDoc) (int, error) {
 	if err := c.EnsureIndex(ctx); err != nil {
 		return 0, err
