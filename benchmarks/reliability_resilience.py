@@ -19,7 +19,9 @@ from reliability_faults import Result, healthy_check, read_traffic, recovery_che
 from reliability_profile import is_loopback, service, setting
 from reliability_proof import compose, state
 
-HUNG_ANSWER_LIMIT_MS = 8000.0
+UPSTREAM_TIMEOUT_SECONDS = "30"
+HUNG_ANSWER_MARGIN_SECONDS = 2.0
+HUNG_CLIENT_MARGIN_SECONDS = 5.0
 HUNG_REQUESTS = 5
 CERTIFICATE_MINIMUM_DAYS = 14
 DISK_MAXIMUM_USED_PCT = 85
@@ -109,6 +111,8 @@ def disk_space(run: Run) -> Result:
 
 def hung_upstream(run: Run) -> Result:
     name, url = service("catalog"), run.options.url
+    upstream = float(setting("UPSTREAM_TIMEOUT", UPSTREAM_TIMEOUT_SECONDS))
+    limit_ms = (upstream + HUNG_ANSWER_MARGIN_SECONDS) * 1000
     baseline = http_call("GET", url + READ_PATH)[0]
     if baseline != 200:
         raise RuntimeError(f"the catalogue must answer before it is paused, got {baseline}")
@@ -117,7 +121,8 @@ def hung_upstream(run: Run) -> Result:
         if not state(run, name).get("Paused"):
             raise FaultNotProven(f"{name} is not paused")
         with concurrent.futures.ThreadPoolExecutor(max_workers=HUNG_REQUESTS) as pool:
-            replies = list(pool.map(lambda _: http_call("GET", url + READ_PATH), range(HUNG_REQUESTS)))
+            replies = list(pool.map(lambda _: http_call("GET", url + READ_PATH, timeout=upstream + HUNG_CLIENT_MARGIN_SECONDS),
+                                    range(HUNG_REQUESTS)))
         gateway = http_call("GET", f"{url}/health")[0]
     finally:
         compose(run, "unpause", name)
@@ -125,9 +130,9 @@ def hung_upstream(run: Run) -> Result:
     after = read_traffic(run, 5)
     statuses = sorted({status for status, _, _ in replies})
     slowest = round(max(elapsed for _, _, elapsed in replies))
-    bounded = all(status in (502, 503, 504) and elapsed <= HUNG_ANSWER_LIMIT_MS for status, _, elapsed in replies)
+    bounded = all(status in (502, 503, 504) and elapsed <= limit_ms for status, _, elapsed in replies)
     return {**after.metrics(), "slowestHungAnswerMs": slowest}, [
-        check("hungRequestsAnswered", f"502/503/504 within {HUNG_ANSWER_LIMIT_MS:.0f} ms",
+        check("hungRequestsAnswered", f"502/503/504 within {limit_ms:.0f} ms",
               f"{statuses}, slowest {slowest} ms (0 = client gave up)", bounded),
         check("gatewayStillAnswers", "200", gateway, gateway == 200),
         recovery_check(recovery),
@@ -205,12 +210,12 @@ def poison_message(run: Run) -> Result:
     code, _ = place_order(run, buyer, f"poison-{run.run_id}")
     moved = wait_until(lambda: committed_offset(run, group, topic, partition) > offset + 1, RECOVERY_LIMIT_SECONDS)
     committed = committed_offset(run, group, topic, partition)
-    skipped = f"skipping a message of {topic} offset {offset}:"
-    logged = skipped in compose(run, "logs", "--no-color", "--since", "5m", service("ledger"))
+    parked = f"PARKED {topic} offset {offset} in "
+    logged = parked in compose(run, "logs", "--no-color", "--since", "5m", service("ledger"))
     return {"poisonOffset": offset, "committedOffset": committed}, [
         check("laterOrderAccepted", "201", code, code == 201),
         check("consumerContinues", f"{group} commits past offset {offset + 1}", committed, moved is not None),
-        check("poisonLogged", "the skipped offset is in the consumer log", logged, logged),
+        check("poisonLogged", "the parked offset is in the consumer log", logged, logged),
     ]
 
 

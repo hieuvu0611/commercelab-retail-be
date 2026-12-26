@@ -29,12 +29,13 @@ class FaultNotProven(RuntimeError):
     pass
 
 
-def http_call(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None) -> tuple[int, dict[str, Any], float]:
+def http_call(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None,
+              timeout: float = 10) -> tuple[int, dict[str, Any], float]:
     data = body if isinstance(body, bytes) else None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
     started = time.perf_counter()
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as error:
         status, raw = error.code, error.read()
