@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/hieuvu0611/commercelab-retail-be/pkg/config"
 	"github.com/hieuvu0611/commercelab-retail-be/pkg/response"
 	"github.com/hieuvu0611/commercelab-retail-be/services/payment-service/internal/attempt"
 )
@@ -49,11 +50,14 @@ func loadLocalPayment(getenv func(string) string) (LocalPayment, error) {
 	}, nil
 }
 
-func requireSandbox(environment string, simulator, localEnabled bool) error {
+func requireSandbox(environment string, simulator, localEnabled, simulatedAllowed bool) error {
 	if !simulator && !localEnabled {
 		return nil
 	}
 	if environment == "dev" || environment == "staging" {
+		return nil
+	}
+	if environment == config.ProductionEnv && simulatedAllowed && !simulator {
 		return nil
 	}
 	return errors.New("simulated payments need APP_ENV=dev or APP_ENV=staging")

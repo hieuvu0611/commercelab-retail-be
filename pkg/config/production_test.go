@@ -76,3 +76,14 @@ func TestLoaderAppliesProductionRulesOnlyInProduction(t *testing.T) {
 		})
 	}
 }
+
+func TestTheLearningSwitchAllowsOnlySelfResolvingPayments(t *testing.T) {
+	allowed := map[string]string{"ALLOW_SIMULATED_PAYMENTS": "true", "LOCAL_PAYMENT_ENABLED": "true"}
+	if problems := ProductionProblems(allowed); len(problems) != 0 {
+		t.Fatalf("problems = %v", problems)
+	}
+	chosenByTheShopper := map[string]string{"ALLOW_SIMULATED_PAYMENTS": "true", "PAYMENT_SIMULATOR_ENABLED": "true"}
+	if got := strings.Join(ProductionProblems(chosenByTheShopper), "; "); !strings.Contains(got, "PAYMENT_SIMULATOR_ENABLED") {
+		t.Fatalf("problems = %q", got)
+	}
+}

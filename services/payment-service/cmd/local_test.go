@@ -107,10 +107,19 @@ func TestSimulatedPaymentsNeedASandboxEnvironment(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := requireSandbox(tc.environment, tc.simulator, tc.localEnabled)
+			err := requireSandbox(tc.environment, tc.simulator, tc.localEnabled, false)
 			if refused := err != nil; refused != tc.refused {
 				t.Fatalf("requireSandbox(%q, %v, %v) = %v, refused should be %v", tc.environment, tc.simulator, tc.localEnabled, err, tc.refused)
 			}
 		})
+	}
+}
+
+func TestProductionTakesSimulatedPaymentsOnlyWhenTheOperatorSaysNoMoneyIsTaken(t *testing.T) {
+	if err := requireSandbox("production", false, true, true); err != nil {
+		t.Fatalf("local payments on a learning server: %v", err)
+	}
+	if err := requireSandbox("production", true, false, true); err == nil {
+		t.Fatal("the shopper-chosen simulator must stay refused")
 	}
 }

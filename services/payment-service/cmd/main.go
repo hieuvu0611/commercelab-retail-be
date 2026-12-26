@@ -195,7 +195,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("[payment-service] %v", err)
 	}
-	if err := requireSandbox(os.Getenv(config.AppEnvVar), simulator, local.Enabled); err != nil {
+	if err := requireSandbox(os.Getenv(config.AppEnvVar), simulator, local.Enabled,
+		os.Getenv(config.SimulatedPaymentsSwitch) == "true"); err != nil {
 		log.Fatalf("[payment-service] %v", err)
 	}
 

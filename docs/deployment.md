@@ -60,7 +60,7 @@ Store a copy of `.env.production` somewhere safe and off the server. Without `MF
 
 Every value is checked by the preflight, and again by each Go service at start-up because `APP_ENV=production`: placeholders, example and default passwords, secrets shorter than 32 characters, repetitive or reused values, non-public CORS origins and test switches are refused. Database passwords are placed inside URLs, so keep them to letters, digits and `. _ ~ -`.
 
-Payments: no real payment provider is integrated, and the payment service refuses the simulators unless `APP_ENV` is `dev` or `staging`. In production they must stay off (`PAYMENT_SIMULATOR_ENABLED`, `LOCAL_PAYMENT_ENABLED`), so online payment does not work on this server.
+Payments: no real payment provider is integrated. To exercise checkout on a server that takes no real money, set `ALLOW_SIMULATED_PAYMENTS=true` and `LOCAL_PAYMENT_ENABLED=true`. Orders are then paid by a simulation that collects nothing, so never do this on a shop that ships goods. `PAYMENT_SIMULATOR_ENABLED`, which lets the shopper choose the outcome, is always refused in production.
 
 ## 3. First deployment
 
