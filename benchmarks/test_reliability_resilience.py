@@ -42,15 +42,23 @@ class HungUpstream(Patched):
         self.patch("read_traffic", side_effect=healthy)
         hung = [False]
         self.compose.side_effect = lambda _run, action, _service: hung.__setitem__(0, action == "pause") or ""
-        self.patch("http_call", side_effect=lambda _m, url, *_a, **_k: answer if hung[0] and "products" in url else (200, {}, 1.0))
+        self.calls = self.patch("http_call", side_effect=lambda _m, url, *_a, **_k: answer if hung[0] and "products" in url else (200, {}, 1.0))
         return verdicts(resilience.hung_upstream(self.run_for("hung-upstream", environment="local")))
 
     def test_passes_when_the_gateway_gives_up_in_time(self):
-        self.assertTrue(all(self.scenario((504, {}, 3000.0)).values()))
+        self.assertTrue(all(self.scenario((504, {}, 30002.0)).values()))
         self.assertEqual("unpause", self.compose.call_args.args[1])
 
+    def test_waits_longer_than_the_gateway_timeout(self):
+        self.scenario((504, {}, 30002.0))
+        waits = [call.kwargs["timeout"] for call in self.calls.call_args_list if "timeout" in call.kwargs]
+        self.assertTrue(waits and all(wait > 30 for wait in waits))
+
+    def test_fails_when_the_answer_comes_after_the_configured_timeout(self):
+        self.assertFalse(self.scenario((504, {}, 34000.0))["hungRequestsAnswered"])
+
     def test_fails_when_the_client_has_to_give_up(self):
-        self.assertFalse(self.scenario((0, {}, 10000.0))["hungRequestsAnswered"])
+        self.assertFalse(self.scenario((0, {}, 35000.0))["hungRequestsAnswered"])
 
     def test_errors_when_the_upstream_was_not_paused(self):
         with self.assertRaises(FaultNotProven):
@@ -108,7 +116,7 @@ class PoisonMessage(Patched):
             if "group describe" in text:
                 return f"GROUP g\nTOTAL-LAG 0\n\nTOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG\ncommercelab.order.events 0 {committed} {committed} 0\n"
             if arguments[0] == "logs":
-                return "ledger | [eventconsumer] skipping a message of commercelab.order.events offset 12: bad\n" if logged else ""
+                return "ledger | [eventconsumer] PARKED commercelab.order.events offset 12 in ledger-reconciliation-service-pos.dlq after 0 attempt(s): undecodable\n" if logged else ""
             return ""
 
         self.patch("compose", side_effect=fake)
