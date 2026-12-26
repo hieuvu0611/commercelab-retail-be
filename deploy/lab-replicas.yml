@@ -1,9 +1,15 @@
 services:
   catalog-pricing-service:
     ports: !reset []
+    stop_grace_period: 45s
+    environment:
+      SHUTDOWN_DRAIN_SECONDS: "5"
     deploy:
       replicas: ${LAB_REPLICAS:-2}
   order-checkout-service:
     ports: !reset []
+    stop_grace_period: 45s
+    environment:
+      SHUTDOWN_DRAIN_SECONDS: "5"
     deploy:
       replicas: ${LAB_REPLICAS:-2}
