@@ -17,7 +17,7 @@ import { MonitoringController } from './monitoring.controller';
       inject: [MONITOR_CONFIG],
       useFactory: ({ services, dependencies }: MonitorConfig) =>
         new MonitorState(
-          services.map(({ id }) => id),
+          services,
           dependencies.map(({ id }) => id),
           Date.now(),
         ),

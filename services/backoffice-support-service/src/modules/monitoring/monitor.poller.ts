@@ -1,10 +1,10 @@
 import { Inject, Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { setMaxListeners } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { parseMetrics } from './metrics-parser';
+import { Scrape, parseMetrics } from './metrics-parser';
 import { MONITOR_CONFIG, MonitorConfig } from './monitor-config';
 import { MonitorState } from './monitor-state';
-import { httpGet, tcpConnect } from './probes';
+import { httpGet, resolveAddresses, tcpConnect } from './probes';
 
 @Injectable()
 export class MonitorPoller implements OnApplicationBootstrap, OnModuleDestroy {
@@ -21,7 +21,7 @@ export class MonitorPoller implements OnApplicationBootstrap, OnModuleDestroy {
     setMaxListeners(0, this.shutdown.signal);
     for (const { id, url } of this.config.services) {
       if (!url) continue;
-      this.every(() => this.checkHealth(id, () => this.isHealthy(url)));
+      this.every(() => this.checkReadiness(id, url));
       this.every(() => this.scrapeMetrics(id, url));
     }
     for (const { id, host, port } of this.config.dependencies) {
@@ -59,20 +59,46 @@ export class MonitorPoller implements OnApplicationBootstrap, OnModuleDestroy {
     void run();
   }
 
-  private async isHealthy(url: string): Promise<boolean> {
+  private async instanceUrls(url: string): Promise<string[]> {
+    const { protocol, hostname, port } = new URL(url);
+    const addresses = await resolveAddresses(hostname).catch((): string[] => []);
+    return addresses.map((address) => `${protocol}//${address}${port ? `:${port}` : ''}`);
+  }
+
+  private async isReady(instanceUrl: string): Promise<boolean> {
     try {
-      const { status } = await httpGet(`${url}/health`, this.config.timings.healthTimeoutMs, this.shutdown.signal);
+      const { status } = await httpGet(`${instanceUrl}/ready`, this.config.timings.healthTimeoutMs, this.shutdown.signal);
       return status >= 200 && status < 300;
     } catch {
       return false;
     }
   }
 
+  private async countReady(url: string): Promise<number> {
+    const results = await Promise.all((await this.instanceUrls(url)).map((instanceUrl) => this.isReady(instanceUrl)));
+    return results.filter(Boolean).length;
+  }
+
+  private async checkReadiness(id: string, url: string): Promise<void> {
+    const startedAt = Date.now();
+    let ready = await this.countReady(url);
+    if (ready < this.state.expectedInstances(id)) {
+      await this.confirmDelay();
+      ready = Math.max(ready, await this.countReady(url));
+    }
+    if (this.shutdown.signal.aborted) return;
+    this.state.setReadyInstances(id, ready, ready > 0 ? Date.now() : startedAt);
+  }
+
+  private async confirmDelay(): Promise<void> {
+    await delay(this.config.timings.confirmDelayMs, undefined, { signal: this.shutdown.signal, ref: false });
+  }
+
   private async checkHealth(id: string, probe: () => Promise<boolean>): Promise<void> {
     const startedAt = Date.now();
     let healthy = await probe();
     if (!healthy) {
-      await delay(this.config.timings.confirmDelayMs, undefined, { signal: this.shutdown.signal, ref: false });
+      await this.confirmDelay();
       healthy = await probe();
     }
     if (this.shutdown.signal.aborted) return;
@@ -81,14 +107,16 @@ export class MonitorPoller implements OnApplicationBootstrap, OnModuleDestroy {
 
   private async scrapeMetrics(id: string, url: string): Promise<void> {
     const startedAt = Date.now();
-    const response = await httpGet(`${url}/metrics`, this.config.timings.metricsTimeoutMs, this.shutdown.signal).catch(
-      () => null,
+    const scrapes = await Promise.all(
+      (await this.instanceUrls(url)).map(async (instanceUrl) => [instanceUrl, await this.scrape(instanceUrl)] as const),
     );
     if (this.shutdown.signal.aborted) return;
-    if (response?.status === 200) {
-      this.state.applyScrape(id, parseMetrics(response.body), startedAt);
-    } else {
-      this.state.failScrape(id, startedAt);
-    }
+    this.state.applyScrapes(id, new Map(scrapes), startedAt);
+  }
+
+  private async scrape(instanceUrl: string): Promise<Scrape | null> {
+    const { metricsTimeoutMs } = this.config.timings;
+    const response = await httpGet(`${instanceUrl}/metrics`, metricsTimeoutMs, this.shutdown.signal).catch(() => null);
+    return response?.status === 200 ? parseMetrics(response.body) : null;
   }
 }

@@ -832,6 +832,7 @@ services:
       JWT_ACCESS_SECRET: "${JWT_ACCESS_SECRET:?}"
       JWT_ACCESS_SECRET_PREVIOUS: "${JWT_ACCESS_SECRET_PREVIOUS}"
       LEDGER_SERVICE_URL: "http://ledger-reconciliation-service:8086"
+      MONITOR_EXPECTED_INSTANCES: "api-gateway=2,catalog-pricing-service=2,order-checkout-service=2"
       NODE_OPTIONS: "--max-old-space-size=180"
       NOTIFICATION_SERVICE_URL: "http://notification-service:8089"
       ORDER_SERVICE_URL: "http://order-checkout-service:8083"

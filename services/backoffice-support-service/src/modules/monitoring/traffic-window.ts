@@ -75,16 +75,31 @@ export class TrafficWindow {
   }
 
   rates(now: number): TrafficRates {
-    this.samples = this.samples.filter((sample) => sample.at > now - WINDOW_MS);
-    if (this.samples.length === 0) return NO_RATES;
-    const count = this.samples.reduce((sum, sample) => sum + sample.requests, 0);
-    const errors = this.samples.reduce((sum, sample) => sum + sample.errors, 0);
-    const elapsedMs = this.samples.reduce((sum, sample) => sum + sample.elapsedMs, 0);
-    return {
-      count,
-      rps: round((count * 1000) / elapsedMs),
-      errorRatePct: count > 0 ? round((errors * 100) / count) : null,
-      p95Ms: percentileMs(this.samples),
-    };
+    return combinedRates([this], now);
   }
+
+  recent(now: number): Sample[] {
+    this.samples = this.samples.filter((sample) => sample.at > now - WINDOW_MS);
+    return this.samples;
+  }
+}
+
+const total = (samples: Sample[], field: 'requests' | 'errors' | 'elapsedMs') =>
+  samples.reduce((sum, sample) => sum + sample[field], 0);
+
+export function combinedRates(windows: TrafficWindow[], now: number): TrafficRates {
+  const perInstance = windows.map((window) => window.recent(now)).filter((samples) => samples.length > 0);
+  if (perInstance.length === 0) return NO_RATES;
+  const samples = perInstance.flat();
+  const count = total(samples, 'requests');
+  const requestsPerSecond = perInstance.reduce(
+    (sum, own) => sum + (total(own, 'requests') * 1000) / total(own, 'elapsedMs'),
+    0,
+  );
+  return {
+    count,
+    rps: round(requestsPerSecond),
+    errorRatePct: count > 0 ? round((total(samples, 'errors') * 100) / count) : null,
+    p95Ms: percentileMs(samples),
+  };
 }

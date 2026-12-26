@@ -1,5 +1,5 @@
 import { IncidentLog } from './incident-log';
-import { DEFAULT_TIMINGS } from './monitor-config';
+import { DEFAULT_TIMINGS, ServiceTarget } from './monitor-config';
 import { Scrape } from './metrics-parser';
 import {
   DependencySnapshot,
@@ -8,17 +8,25 @@ import {
   ServiceSnapshot,
   Status,
 } from './monitoring.types';
-import { TrafficRates, TrafficWindow } from './traffic-window';
+import { TrafficRates, TrafficWindow, combinedRates } from './traffic-window';
 
 interface Health {
   status: Status;
   since: number;
 }
 
-interface ServiceState extends Health {
+interface InstanceState {
   traffic: TrafficWindow;
   scrape: Scrape | null;
   startTimeSeconds: number | null;
+  replacesLostInstance: boolean;
+}
+
+interface ServiceState extends Health {
+  expectedInstances: number;
+  readyInstances: number | null;
+  wasComplete: boolean;
+  instances: Map<string, InstanceState>;
 }
 
 const SERIES_TARGET = 'api-gateway';
@@ -28,6 +36,13 @@ const MAX_ERROR_RATE_PCT = 5;
 const MAX_P95_MS = 500;
 const MAX_OUTBOX_AGE_SECONDS = 30;
 
+const replicaTarget = (id: string) => `${id} replica`;
+
+const highest = (values: Array<number | null | undefined>): number | null => {
+  const known = values.filter((value): value is number => typeof value === 'number');
+  return known.length > 0 ? Math.max(...known) : null;
+};
+
 const iso = (at: number) => new Date(at).toISOString();
 
 export class MonitorState {
@@ -36,12 +51,27 @@ export class MonitorState {
   private readonly incidents = new IncidentLog();
   private series: SeriesPoint[] = [];
 
-  constructor(serviceIds: string[], dependencyIds: string[], startedAt: number) {
+  constructor(services: Array<Pick<ServiceTarget, 'id' | 'expectedInstances'>>, dependencyIds: string[], startedAt: number) {
     const unknown = (): Health => ({ status: 'UNKNOWN', since: startedAt });
     this.services = new Map(
-      serviceIds.map((id) => [id, { ...unknown(), traffic: new TrafficWindow(), scrape: null, startTimeSeconds: null }]),
+      services.map(({ id, expectedInstances }) => [
+        id,
+        { ...unknown(), expectedInstances, readyInstances: null, wasComplete: false, instances: new Map() },
+      ]),
     );
     this.dependencies = new Map(dependencyIds.map((id) => [id, unknown()]));
+  }
+
+  expectedInstances(id: string): number {
+    return this.services.get(id)?.expectedInstances ?? 1;
+  }
+
+  setReadyInstances(id: string, ready: number, at: number): void {
+    const service = this.services.get(id);
+    if (!service) return;
+    service.readyInstances = ready;
+    this.setStatus(id, ready > 0 ? 'UP' : 'DOWN', at);
+    this.incidents.setActive('DOWN', replicaTarget(id), ready > 0 && ready < service.expectedInstances, at);
   }
 
   setStatus(id: string, status: Status, at: number): void {
@@ -52,23 +82,25 @@ export class MonitorState {
     this.incidents.setActive('DOWN', id, status === 'DOWN', at);
   }
 
-  applyScrape(id: string, scrape: Scrape, at: number): void {
+  applyScrapes(id: string, scrapes: Map<string, Scrape | null>, at: number): void {
     const service = this.services.get(id);
     if (!service) return;
-    this.detectRestart(id, service, scrape, at);
-    service.scrape = scrape;
-    service.traffic.observe(scrape, at);
-    const rates = service.traffic.rates(at);
-    this.judgeTraffic(id, rates, at);
-    this.judgeBacklog(id, scrape.outboxOldestSeconds, at);
+    this.trackInstances(service, [...scrapes.keys()]);
+    for (const [address, scrape] of scrapes) {
+      const instance = service.instances.get(address);
+      if (!instance) continue;
+      instance.scrape = scrape;
+      if (!scrape) continue;
+      this.detectRestart(id, instance, scrape, at);
+      instance.traffic.observe(scrape, at);
+    }
+    const answered = [...scrapes.values()].some((scrape) => scrape !== null);
+    const rates = answered ? this.ratesOf(service, at) : null;
+    if (rates) {
+      this.judgeTraffic(id, rates, at);
+      this.judgeBacklog(id, this.gauge(service, 'outboxOldestSeconds'), at);
+    }
     if (id === SERIES_TARGET) this.addPoint(rates, at);
-  }
-
-  failScrape(id: string, at: number): void {
-    const service = this.services.get(id);
-    if (!service) return;
-    service.scrape = null;
-    if (id === SERIES_TARGET) this.addPoint(null, at);
   }
 
   snapshot(now: number): LiveSnapshot {
@@ -87,27 +119,53 @@ export class MonitorState {
   }
 
   private describe(id: string, service: ServiceState, now: number): ServiceSnapshot {
-    const scrape = service.status === 'DOWN' ? null : service.scrape;
-    const rates = scrape ? service.traffic.rates(now) : null;
+    const isVisible = service.status !== 'DOWN' && [...service.instances.values()].some(({ scrape }) => scrape !== null);
+    const rates = isVisible ? this.ratesOf(service, now) : null;
     return {
       id,
       status: service.status,
       since: iso(service.since),
+      instancesReady: service.readyInstances,
+      instancesExpected: service.expectedInstances,
       rps: rates?.rps ?? null,
       errorRatePct: rates?.errorRatePct ?? null,
       p95Ms: rates?.p95Ms ?? null,
-      outboxPending: scrape?.outboxPending ?? null,
-      outboxOldestSeconds: scrape?.outboxOldestSeconds ?? null,
+      outboxPending: isVisible ? this.gauge(service, 'outboxPending') : null,
+      outboxOldestSeconds: isVisible ? this.gauge(service, 'outboxOldestSeconds') : null,
     };
   }
 
-  private detectRestart(id: string, service: ServiceState, scrape: Scrape, at: number): void {
+  private ratesOf(service: ServiceState, at: number): TrafficRates {
+    return combinedRates([...service.instances.values()].map(({ traffic }) => traffic), at);
+  }
+
+  private gauge(service: ServiceState, name: 'outboxPending' | 'outboxOldestSeconds'): number | null {
+    return highest([...service.instances.values()].map(({ scrape }) => scrape?.[name]));
+  }
+
+  private trackInstances(service: ServiceState, addresses: string[]): void {
+    const isShort = service.wasComplete && service.instances.size < service.expectedInstances;
+    service.instances = new Map(
+      addresses.map((address) => [
+        address,
+        service.instances.get(address) ?? {
+          traffic: new TrafficWindow(),
+          scrape: null,
+          startTimeSeconds: null,
+          replacesLostInstance: isShort,
+        },
+      ]),
+    );
+    service.wasComplete ||= addresses.length >= service.expectedInstances;
+  }
+
+  private detectRestart(id: string, instance: InstanceState, scrape: Scrape, at: number): void {
     const started = scrape.startTimeSeconds;
-    if (started === null) return;
-    if (service.startTimeSeconds !== null && service.startTimeSeconds !== started) {
+    if (started === null || started === instance.startTimeSeconds) return;
+    if (instance.startTimeSeconds !== null || instance.replacesLostInstance) {
       this.incidents.recordPoint('RESTART', id, Math.min(Math.round(started * 1000), at), at);
     }
-    service.startTimeSeconds = started;
+    instance.startTimeSeconds = started;
   }
 
   private judgeTraffic(id: string, rates: TrafficRates, at: number): void {

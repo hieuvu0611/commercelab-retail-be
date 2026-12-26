@@ -12,6 +12,8 @@ export interface ServiceSnapshot extends TrafficValues {
   id: string;
   status: Status;
   since: string;
+  instancesReady: number | null;
+  instancesExpected: number;
   outboxPending: number | null;
   outboxOldestSeconds: number | null;
 }

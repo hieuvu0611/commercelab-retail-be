@@ -16,7 +16,7 @@ describe('GET /api/v1/backoffice/reliability/live', () => {
   let app: INestApplication;
   let url: string;
   const previousSecret = process.env.JWT_ACCESS_SECRET;
-  const state = new MonitorState(['api-gateway'], ['postgres'], 0);
+  const state = new MonitorState([{ id: 'api-gateway', expectedInstances: 1 }], ['postgres'], 0);
 
   const get = (path: string, role?: string) =>
     fetch(`${url}${path}`, {

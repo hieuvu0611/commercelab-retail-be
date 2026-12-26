@@ -19,6 +19,16 @@ describe('readMonitorConfig', () => {
     expect(config.services[1].url).toBeNull();
   });
 
+  it('expects one instance unless told otherwise', () => {
+    const { services } = readMonitorConfig({ MONITOR_EXPECTED_INSTANCES: 'api-gateway=2, order-checkout-service=3' });
+
+    expect(services.map((s) => s.expectedInstances)).toEqual([2, 1, 1, 1, 3, 1, 1, 1, 1]);
+  });
+
+  it.each(['api-gateway', 'api-gateway=0', 'gateway=2'])('refuses the expected instances entry %s', (entry) => {
+    expect(() => readMonitorConfig({ MONITOR_EXPECTED_INSTANCES: entry })).toThrow('MONITOR_EXPECTED_INSTANCES');
+  });
+
   it('defaults dependencies to their Compose addresses', () => {
     expect(readMonitorConfig({}).dependencies).toEqual([
       { id: 'postgres', host: 'postgres', port: 5432 },
