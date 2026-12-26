@@ -10,7 +10,7 @@ on:
       - "docker-compose*.yml"
       - "cmd/preflight/**"
       - "deploy/**"
-      - "docs/first-vps.md"
+      - "README.md"
       - "scripts/**"
       - "test/rehearsal/**"
 
@@ -48,7 +48,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, re, subprocess
-          blocks = re.findall(r"```bash\n(.*?)```", pathlib.Path("docs/first-vps.md").read_text(), re.S)
+          blocks = re.findall(r"```bash\n(.*?)```", pathlib.Path("README.md").read_text(), re.S)
           [command] = [block for block in blocks if "REPLACE_WITH_RANDOM_" in block]
           subprocess.run(["bash", "-euo", "pipefail", "-c", command], check=True)
           PY
@@ -69,11 +69,8 @@ jobs:
           set_value S3_ACCESS_KEY shopstorage
           set_value BOOTSTRAP_ADMIN_EMAIL "admin@${DOMAIN_SUFFIX}"
           set_value BOOTSTRAP_ADMIN_PASSWORD "${password}"
-          set_value FRONTEND_HOSTING external
           set_value CADDY_CERTIFICATES local
           set_value ALLOW_SIMULATED_PAYMENTS true
-          set_value LOCAL_PAYMENT_ENABLED true
-          set_value LOCAL_PAYMENT_FAILURE_PERCENT 0
           {
             echo "REHEARSAL_ADMIN_EMAIL=admin@${DOMAIN_SUFFIX}"
             echo "REHEARSAL_ADMIN_PASSWORD=${password}"

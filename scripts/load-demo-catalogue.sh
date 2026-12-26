@@ -14,9 +14,8 @@ done
   die "demo data is only for a server that takes no real money; ALLOW_SIMULATED_PAYMENTS is not true"
 
 IMAGE_TAG="$(release_value current IMAGE_TAG)"
-FRONTEND_TAG="$(release_value current FRONTEND_TAG)"
 [[ -n "${IMAGE_TAG}" ]] || die "no release is recorded in ${STATE_DIR}; deploy first"
-export IMAGE_TAG FRONTEND_TAG
+export IMAGE_TAG
 
 echo "==> Loading demo categories, products and prices"
 compose run --rm --no-deps --entrypoint /app/seed migrate

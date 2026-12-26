@@ -30,8 +30,7 @@ INBOX_DAYS="$(setting RETENTION_INBOX_DAYS 365 90)"
 BATCH="$(setting RETENTION_BATCH_SIZE 1000 1)"
 PAUSE="${RETENTION_BATCH_PAUSE_SECONDS:-0.2}"
 
-PROJECT="$(env_value COMPOSE_PROJECT_NAME)"
-PROJECT="${PROJECT:-commercelab-prod}"
+PROJECT="$(project_name)"
 postgres="$(container postgres)"
 
 query() {

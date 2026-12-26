@@ -51,7 +51,7 @@ Run on the server itself. The drill refuses to start when `RELIABILITY_KUBECTL` 
 
 ```bash
 export RELIABILITY_URL=https://api.staging.example.com
-export RELIABILITY_COMPOSE="docker compose --project-directory . -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.production --profile app"
+export RELIABILITY_COMPOSE="docker compose --project-directory . -f docker-compose.prod.yml --env-file .env.production"
 export RELIABILITY_BAD_RELEASE_TAG=drill-unready
 export RELIABILITY_RELEASE_ENV_FILE=.env.production
 benchmarks/run-scenarios.sh staging bad-release-rollback

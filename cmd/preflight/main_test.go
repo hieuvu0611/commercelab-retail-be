@@ -11,7 +11,7 @@ func validEnvironment() map[string]string {
 	values := map[string]string{
 		"SHOP_DOMAIN": "shop.acme.io", "API_DOMAIN": "api.acme.io", "BACKOFFICE_DOMAIN": "ops.acme.io",
 		"NOTIFY_DOMAIN": "events.acme.io", "FILES_DOMAIN": "files.acme.io", "ACME_EMAIL": "owner@acme.io",
-		"S3_ACCESS_KEY": "shopstorage", "IMAGE_REGISTRY": "ghcr.io/acme",
+		"S3_ACCESS_KEY": "shopstorage", "IMAGE_REGISTRY": "ghcr.io/acme", "CADDY_CERTIFICATES": "public",
 	}
 	for i, name := range requiredSecrets {
 		values[name] = fmt.Sprintf("%02d-0123456789abcdefghijklmnopqrstuvwxyz", i)
@@ -65,12 +65,12 @@ func TestLocalCertificatesAllowRehearsalHostnames(t *testing.T) {
 	}
 }
 
-func TestCheckRejectsUnknownModes(t *testing.T) {
-	for _, name := range []string{"FRONTEND_HOSTING", "CADDY_CERTIFICATES"} {
+func TestCheckRejectsUnknownCertificateModes(t *testing.T) {
+	for _, mode := range []string{"", "selfsigned"} {
 		values := validEnvironment()
-		values[name] = "vercel"
-		if got := strings.Join(check(values), "; "); !strings.Contains(got, name+" must be one of") {
-			t.Fatalf("problems %q do not mention %s", got, name)
+		values["CADDY_CERTIFICATES"] = mode
+		if got := strings.Join(check(values), "; "); !strings.Contains(got, "CADDY_CERTIFICATES must be one of") {
+			t.Fatalf("mode %q: problems %q", mode, got)
 		}
 	}
 }

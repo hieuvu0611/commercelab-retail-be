@@ -1,9 +1,6 @@
 {
 	email {$ACME_EMAIL}
 	import certificates/{$CADDY_CERTIFICATES:public}.caddy
-	servers {
-		trusted_proxies static 172.30.0.3/32
-	}
 }
 
 (hardening) {
@@ -11,8 +8,6 @@
 	respond @private 404
 	header Strict-Transport-Security "max-age=31536000"
 }
-
-import shop/{$FRONTEND_HOSTING:server}.caddy
 
 {$API_DOMAIN} {
 	import hardening

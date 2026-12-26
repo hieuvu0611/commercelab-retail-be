@@ -19,7 +19,7 @@ func TestProductionProblems(t *testing.T) {
 		{"placeholder", map[string]string{"SMTP_PASSWORD": "REPLACE_WITH_SMTP_PASSWORD"}, "SMTP_PASSWORD still holds a placeholder"},
 		{"example secret", map[string]string{"JWT_ACCESS_SECRET": "commerce_lab_access_secret_key_change_in_prod"}, "JWT_ACCESS_SECRET still holds a placeholder"},
 		{"development secret", map[string]string{"INTERNAL_SERVICE_TOKEN": "dev-only-internal_service_token-never-use-in-production"}, "INTERNAL_SERVICE_TOKEN still holds a placeholder"},
-		{"short secret", map[string]string{"NEXTAUTH_SECRET": "abc123"}, "NEXTAUTH_SECRET must be at least 32 characters"},
+		{"short secret", map[string]string{"CARRIER_WEBHOOK_SECRET": "abc123"}, "CARRIER_WEBHOOK_SECRET must be at least 32 characters"},
 		{"repetitive secret", map[string]string{"JWT_ACCESS_SECRET": strings.Repeat("ab", 20)}, "JWT_ACCESS_SECRET is too repetitive"},
 		{"reused secret", map[string]string{"JWT_ACCESS_SECRET": firstStrong, "JWT_REFRESH_SECRET": firstStrong}, "JWT_REFRESH_SECRET reuses the value of JWT_ACCESS_SECRET"},
 		{"default db password", map[string]string{"IAM_DB_PASSWORD": "iam_secret"}, "IAM_DB_PASSWORD is a default password"},
@@ -59,7 +59,7 @@ func TestProductionProblemsAcceptsStrongValuesAndNeverEchoesThem(t *testing.T) {
 	if got := ProductionProblems(good); len(got) != 0 {
 		t.Fatalf("unexpected problems: %v", got)
 	}
-	leaky := ProductionProblems(map[string]string{"NEXTAUTH_SECRET": "hunter2"})
+	leaky := ProductionProblems(map[string]string{"CARRIER_WEBHOOK_SECRET": "hunter2"})
 	if strings.Contains(strings.Join(leaky, " "), "hunter2") {
 		t.Fatal("a secret value leaked into a problem message")
 	}

@@ -150,7 +150,7 @@ func TestSecretRotationKeepsBothValuesUntilItIsFinished(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(h.dir, "state"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(h.dir, "state", "current"), "IMAGE_TAG=v1\nFRONTEND_TAG=v1\n", 0o644)
+	write(t, filepath.Join(h.dir, "state", "current"), "IMAGE_TAG=v1\n", 0o644)
 	values := func() (string, string) {
 		raw, err := os.ReadFile(envFile)
 		if err != nil {
@@ -232,7 +232,7 @@ case "$*" in *mfa-reseal*) [ ! -f "$FAKE_DIR/reseal-fails" ] || exit 1 ;; esac
 	if err := os.MkdirAll(filepath.Join(h.dir, "state"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(h.dir, "state", "current"), "IMAGE_TAG=v1\nFRONTEND_TAG=v1\n", 0o644)
+	write(t, filepath.Join(h.dir, "state", "current"), "IMAGE_TAG=v1\n", 0o644)
 	rotate := func(secret string, args ...string) string {
 		output, err := h.run("rotate-secret.sh", append([]string{secret}, args...)...)
 		if err != nil {

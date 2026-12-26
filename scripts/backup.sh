@@ -12,8 +12,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-PROJECT="$(env_value COMPOSE_PROJECT_NAME)"
-PROJECT="${PROJECT:-commercelab-prod}"
+PROJECT="$(project_name)"
 OUT="${OUT:-$(env_value BACKUP_DIR)}"
 OUT="${OUT:-${REPO_DIR}/backups}"
 KEEP="$(env_value BACKUP_KEEP)"

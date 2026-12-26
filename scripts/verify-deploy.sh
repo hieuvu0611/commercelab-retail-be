@@ -26,11 +26,7 @@ from_env() {
   domain="$(env_value "$1")"
   [[ "${FROM_ENV}" == "true" && -n "${domain}" ]] && printf 'https://%s' "${domain}"
 }
-SHOP_ORIGIN="${WEB}"
-if [[ -z "${WEB}" ]]; then
-  SHOP_ORIGIN="$(from_env SHOP_DOMAIN)"
-  frontend_is_external || WEB="${SHOP_ORIGIN}"
-fi
+SHOP_ORIGIN="${WEB:-$(from_env SHOP_DOMAIN)}"
 BACKOFFICE="${BACKOFFICE:-$(from_env BACKOFFICE_DOMAIN)}"
 NOTIFICATION="${NOTIFICATION:-$(from_env NOTIFY_DOMAIN)}"
 FILES="${FILES:-$(from_env FILES_DOMAIN)}"
@@ -99,7 +95,7 @@ if [[ -n "${WEB}" ]]; then
     row FAIL "storefront security headers" "X-Content-Type-Options missing"
   fi
 else
-  row SKIP "storefront pages" "no --web URL, or hosted elsewhere"
+  row SKIP "storefront pages" "no --web URL"
 fi
 
 if [[ -n "${BACKOFFICE}" ]]; then

@@ -71,13 +71,9 @@ resolve() {
   fi
 }
 
-for name in SHOP_DOMAIN API_DOMAIN BACKOFFICE_DOMAIN NOTIFY_DOMAIN FILES_DOMAIN; do
+for name in API_DOMAIN BACKOFFICE_DOMAIN NOTIFY_DOMAIN FILES_DOMAIN; do
   domain="$(env_value "${name}")"
   [[ -n "${domain}" ]] || continue
-  if [[ "${name}" == "SHOP_DOMAIN" ]] && frontend_is_external; then
-    skip "DNS and certificate for ${domain}: the shop is hosted elsewhere"
-    continue
-  fi
   if [[ "${NETWORK}" != "true" ]]; then
     skip "DNS and certificate for ${domain} (--skip-network)"
     continue

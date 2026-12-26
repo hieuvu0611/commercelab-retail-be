@@ -241,7 +241,7 @@ class FakeServer:
         self.record("previous", "v1")
 
     def record(self, name, tag):
-        (self.state_dir / name).write_text(f"IMAGE_TAG={tag}\nFRONTEND_TAG={tag}\n")
+        (self.state_dir / name).write_text(f"IMAGE_TAG={tag}\n")
 
     def tag(self, name):
         return (self.state_dir / name).read_text().split("=")[1].split("\n")[0]

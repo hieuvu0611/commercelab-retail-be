@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -18,7 +17,7 @@ const minBootstrapPasswordLength = 12
 var (
 	requiredSecrets = []string{
 		"JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET", "INTERNAL_SERVICE_TOKEN", "PAYMENT_WEBHOOK_SECRET",
-		"CARRIER_WEBHOOK_SECRET", "MFA_ENCRYPTION_KEY", "NEXTAUTH_SECRET",
+		"CARRIER_WEBHOOK_SECRET", "MFA_ENCRYPTION_KEY",
 		"POSTGRES_PASSWORD", "MONGO_PASSWORD", "CLICKHOUSE_PASSWORD", "S3_SECRET_KEY",
 		"IAM_DB_PASSWORD", "PRICING_DB_PASSWORD", "INVENTORY_DB_PASSWORD", "ORDER_DB_PASSWORD",
 		"PAYMENT_DB_PASSWORD", "FULFILLMENT_DB_PASSWORD", "LEDGER_DB_PASSWORD", "SUPPORT_DB_PASSWORD",
@@ -27,7 +26,7 @@ var (
 	requiredDomains  = []string{"SHOP_DOMAIN", "API_DOMAIN", "BACKOFFICE_DOMAIN", "NOTIFY_DOMAIN", "FILES_DOMAIN"}
 	requiredSettings = []string{"ACME_EMAIL", "S3_ACCESS_KEY", "IMAGE_REGISTRY"}
 	reservedSuffixes = []string{"localhost", "example.com", "example.org", "example.net", ".local", ".invalid"}
-	allowedModes     = map[string][]string{"FRONTEND_HOSTING": {"server", "external"}, "CADDY_CERTIFICATES": {"public", "local"}}
+	certificateModes = []string{"public", "local"}
 )
 
 const (
@@ -63,10 +62,8 @@ func check(values map[string]string) []string {
 		problems = append(problems, fmt.Sprintf("BOOTSTRAP_ADMIN_PASSWORD must be at least %d characters", minBootstrapPasswordLength))
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(allowedModes)) {
-		if value := values[name]; value != "" && !slices.Contains(allowedModes[name], value) {
-			problems = append(problems, name+" must be one of "+strings.Join(allowedModes[name], ", "))
-		}
+	if !slices.Contains(certificateModes, values["CADDY_CERTIFICATES"]) {
+		problems = append(problems, "CADDY_CERTIFICATES must be one of "+strings.Join(certificateModes, ", "))
 	}
 
 	return append(problems, config.ProductionProblems(values)...)
