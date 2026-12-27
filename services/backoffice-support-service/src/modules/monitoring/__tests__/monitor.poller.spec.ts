@@ -4,6 +4,7 @@ import { DEFAULT_TIMINGS, MonitorConfig } from '../monitor-config';
 import { MonitorState } from '../monitor-state';
 import { MonitorPoller } from '../monitor.poller';
 import { LiveSnapshot } from '../monitoring.types';
+import * as probes from '../probes';
 
 jest.setTimeout(20000);
 
@@ -27,6 +28,7 @@ async function until(check: () => boolean): Promise<void> {
 describe('MonitorPoller', () => {
   let healthFailures = 0;
   let metricsHang = false;
+  let readyStatus = 200;
   let service: HttpServer;
   let dependency: Server;
   let poller: MonitorPoller;
@@ -40,12 +42,13 @@ describe('MonitorPoller', () => {
   beforeEach(async () => {
     healthFailures = 0;
     metricsHang = false;
+    readyStatus = 200;
     service = createServer((req, res) => {
       if (req.url === '/metrics') {
         if (!metricsHang) res.end('commercelab_outbox_pending_rows 4\n');
         return;
       }
-      res.statusCode = healthFailures > 0 ? 503 : 200;
+      res.statusCode = healthFailures > 0 ? 503 : readyStatus;
       healthFailures -= 1;
       res.end();
     });
@@ -54,13 +57,13 @@ describe('MonitorPoller', () => {
     dependencyPort = await listen(dependency);
     const config: MonitorConfig = {
       services: [
-        { id: 'api-gateway', url: `http://127.0.0.1:${servicePort}` },
-        { id: 'payment-service', url: null },
+        { id: 'api-gateway', url: `http://127.0.0.1:${servicePort}`, expectedInstances: 1 },
+        { id: 'payment-service', url: null, expectedInstances: 1 },
       ],
       dependencies: [{ id: 'postgres', host: 'localhost', port: dependencyPort }],
       timings: { ...DEFAULT_TIMINGS, intervalMs: 60, confirmDelayMs: 20, healthTimeoutMs: 500, metricsTimeoutMs: 1000 },
     };
-    state = new MonitorState(['api-gateway', 'payment-service'], ['postgres'], Date.now());
+    state = new MonitorState(config.services, ['postgres'], Date.now());
     poller = new MonitorPoller(state, config);
     poller.onApplicationBootstrap();
     await until(() => snapshot().services[0].status === 'UP' && snapshot().dependencies[0].status === 'UP');
@@ -109,5 +112,38 @@ describe('MonitorPoller', () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
 
     expect(snapshot().services[0].status).toBe('UP');
+  });
+
+  it('reports a service that is alive but not ready as down', async () => {
+    readyStatus = 503;
+
+    await until(() => snapshot().services[0].status === 'DOWN');
+  });
+});
+
+describe('MonitorPoller with several instances behind one name', () => {
+  it('probes every address and notices the one that disappears', async () => {
+    const service = createServer((_req, res) => res.end());
+    const port = await listen(service);
+    let addresses = ['127.0.0.1', 'localhost'];
+    const resolve = jest.spyOn(probes, 'resolveAddresses').mockImplementation(async () => addresses);
+    const config: MonitorConfig = {
+      services: [{ id: 'api-gateway', url: `http://api-gateway:${port}`, expectedInstances: 2 }],
+      dependencies: [],
+      timings: { ...DEFAULT_TIMINGS, intervalMs: 30, confirmDelayMs: 10 },
+    };
+    const state = new MonitorState(config.services, [], Date.now());
+    const poller = new MonitorPoller(state, config);
+    poller.onApplicationBootstrap();
+
+    await until(() => state.snapshot(Date.now()).services[0].instancesReady === 2);
+    addresses = ['127.0.0.1'];
+    await until(() => state.snapshot(Date.now()).services[0].instancesReady === 1);
+
+    expect(state.snapshot(Date.now()).services[0].status).toBe('UP');
+    expect(state.snapshot(Date.now()).incidents[0]).toMatchObject({ target: 'api-gateway replica', resolvedAt: null });
+    poller.onModuleDestroy();
+    resolve.mockRestore();
+    await close(service);
   });
 });

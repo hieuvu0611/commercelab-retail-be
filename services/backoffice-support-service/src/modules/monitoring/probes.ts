@@ -25,6 +25,13 @@ const resolveHost: LookupFunction = (hostname, options, callback) => {
   });
 };
 
+export function resolveAddresses(hostname: string): Promise<string[]> {
+  if (hostname === 'localhost' || isIP(hostname)) return Promise.resolve([hostname]);
+  return new Promise((resolve, reject) => {
+    resolve4(hostname, (error, addresses) => (error ? reject(error) : resolve([...addresses].sort())));
+  });
+}
+
 async function withDeadline<T>(
   timeoutMs: number,
   shutdown: AbortSignal,

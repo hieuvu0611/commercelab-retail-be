@@ -13,3 +13,6 @@ services:
       SHUTDOWN_DRAIN_SECONDS: "5"
     deploy:
       replicas: ${LAB_REPLICAS:-2}
+  backoffice-support-service:
+    environment:
+      MONITOR_EXPECTED_INSTANCES: "catalog-pricing-service=${LAB_REPLICAS:-2},order-checkout-service=${LAB_REPLICAS:-2}"

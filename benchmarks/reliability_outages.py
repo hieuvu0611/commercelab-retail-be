@@ -12,7 +12,7 @@ from reliability_core import (
 )
 from reliability_faults import Result, healthy_check, read_traffic, recovery_check, wait_healthy
 from reliability_profile import port, service
-from reliability_proof import compose, require_stopped, state
+from reliability_proof import compose, container_state, containers, docker, require_stopped
 
 OUTBOX_GAUGE = "commercelab_outbox_pending_rows{"
 POLL_SECONDS = 1.0
@@ -41,21 +41,24 @@ def wait_until(probe: Callable[[], bool], every: float | None = None) -> float |
 def service_kill(run: Run) -> Result:
     require(run, "compose")
     name = service("catalog")
-    before = state(run, name)["StartedAt"]
+    victim, *survivors = containers(run, name)
+    before = container_state(run, victim)["StartedAt"]
     try:
-        compose(run, "kill", "-s", "SIGKILL", name)
-        dead = state(run, name)
+        docker(run, "kill", "-s", "SIGKILL", victim)
+        dead = container_state(run, victim)
         if dead.get("Running") or dead.get("ExitCode") != SIGKILL_EXIT_CODE:
             raise FaultNotProven(f"{name} was not killed: running={dead.get('Running')}, exit code {dead.get('ExitCode')}")
         during = read_traffic(run, 5)
     finally:
-        compose(run, "start", name)
+        docker(run, "start", victim)
     recovery = wait_healthy(run)
-    restarted = recovery is not None and state(run, name)["StartedAt"] != before
+    restarted = recovery is not None and container_state(run, victim)["StartedAt"] != before
     after = read_traffic(run, 5)
     metrics = {**after.metrics(), "failuresDuringRestart": during.failures,
                "recoverySeconds": -1 if recovery is None else recovery}
+    takeover = [check("otherInstancesTakeOver", "0 failed", during.failures, during.total > 0 and during.failures == 0)]
     return metrics, [
+        *(takeover if survivors else []),
         check("processRestarted", "new process", "restarted" if restarted else "not observed", restarted),
         recovery_check(recovery),
         healthy_check(after),

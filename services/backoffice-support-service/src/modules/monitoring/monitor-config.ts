@@ -3,6 +3,7 @@ export const MONITOR_CONFIG = 'MONITOR_CONFIG';
 export interface ServiceTarget {
   id: string;
   url: string | null;
+  expectedInstances: number;
 }
 
 export interface DependencyTarget {
@@ -71,12 +72,29 @@ function dependencyOverrides(raw: string): Map<string, DependencyTarget> {
   return overrides;
 }
 
+const EXPECTED_ENTRY = /^([a-z-]+)=([1-9]\d*)$/;
+
+function expectedInstances(raw: string): Map<string, number> {
+  const known = new Set(SERVICE_URL_VARIABLES.map(([id]) => id));
+  const expected = new Map<string, number>();
+  for (const entry of raw.split(',').map((part) => part.trim()).filter(Boolean)) {
+    const match = EXPECTED_ENTRY.exec(entry);
+    if (!match || !known.has(match[1])) {
+      throw new Error(`MONITOR_EXPECTED_INSTANCES entry "${entry}" must look like api-gateway=2`);
+    }
+    expected.set(match[1], Number(match[2]));
+  }
+  return expected;
+}
+
 export function readMonitorConfig(env: NodeJS.ProcessEnv): MonitorConfig {
   const overrides = dependencyOverrides(env.MONITOR_DEPENDENCIES ?? '');
+  const expected = expectedInstances(env.MONITOR_EXPECTED_INSTANCES ?? '');
   return {
     services: SERVICE_URL_VARIABLES.map(([id, variable]) => ({
       id,
       url: env[variable]?.trim().replace(/\/+$/, '') || null,
+      expectedInstances: expected.get(id) ?? 1,
     })),
     dependencies: DEFAULT_DEPENDENCIES.map((dependency) => overrides.get(dependency.id) ?? dependency),
     timings: DEFAULT_TIMINGS,

@@ -288,6 +288,8 @@ benchmarks/run-scenarios.sh production --watch
 
 The production profile runs only checks that do not stop or change anything. Outage, load and release drills need the local lab or a staging copy.
 
+The live part of the page needs no runner. It asks `/ready` and `/metrics` of every instance behind a service name once per second. A service is down when no instance is ready. When fewer instances are ready than `MONITOR_EXPECTED_INSTANCES` says, the service stays up and an incident named `<service> replica` opens. Change that value together with `deploy.replicas`. On Kubernetes a service name resolves to one virtual address, so single pods are not visible there.
+
 ## 14. Which instance handled a request
 
 Every service answers `GET /instance` inside the server network with its name, container, `IP:port`, version and start time. The version is baked into the image at build time.
@@ -304,7 +306,7 @@ On the server, list every container with its address, version and health, then c
 scripts/topology.py --project commercelab-prod --url https://api.your-domain.com --expect-version v1.2.3
 ```
 
-The `deploy.replicas` values in `docker-compose.prod.yml` set how many instances run (two of the gateway, catalogue and order services). Caddy rotates over the gateway instances and every service rotates over the instances behind a name. Rate limits and the order admission cap are counted in Redis, so they do not change with the number of instances. A deploy and a rollback replace one service at a time: the new instances start next to the old ones and the old ones stop only after the new ones are ready. If they never become ready they are removed and the running ones stay. Both versions run side by side for a moment, so a migration must keep the previous version working.
+The `deploy.replicas` values in `docker-compose.prod.yml` set how many instances run (two of the gateway, catalogue and order services). Caddy rotates over the gateway instances and every service rotates over the instances behind a name. An instance that refuses connections is skipped at once; one that fails `/ready` twice in a row, checked about once a second while there is traffic, gets no requests until it is ready again. Requests already sent to an instance that freezes end with a timeout. Caddy itself only skips a gateway that refuses connections. Rate limits and the order admission cap are counted in Redis, so they do not change with the number of instances. A deploy and a rollback replace one service at a time: the new instances start next to the old ones and the old ones stop only after the new ones are ready. If they never become ready they are removed and the running ones stay. Both versions run side by side for a moment, so a migration must keep the previous version working.
 
 In the local lab:
 

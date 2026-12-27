@@ -27,6 +27,7 @@ const GAUGES: Record<string, 'startTimeSeconds' | 'outboxPending' | 'outboxOldes
   commercelab_process_start_time_seconds: 'startTimeSeconds',
   commercelab_outbox_pending_rows: 'outboxPending',
   commercelab_outbox_oldest_age_seconds: 'outboxOldestSeconds',
+  commercelab_outbox_oldest_unpublished_seconds: 'outboxOldestSeconds',
 };
 
 function parseLabels(raw: string): Labels {
@@ -42,7 +43,7 @@ function isIgnored(path: string): boolean {
 function addSample(scrape: Scrape, name: string, labels: Labels, value: number): void {
   const gauge = GAUGES[name];
   if (gauge) {
-    scrape[gauge] = value;
+    scrape[gauge] = Math.max(scrape[gauge] ?? value, value);
     return;
   }
   const { method, path = '', status = '', le } = labels;

@@ -54,4 +54,15 @@ describe('parseMetrics', () => {
     expect(scrape.outboxPending).toBeNull();
     expect(scrape.outboxOldestSeconds).toBeNull();
   });
+
+  it('reads the backlog the outbox relay reports', () => {
+    const scrape = parseMetrics(
+      [
+        'commercelab_outbox_pending_rows{table="inventory.outbox_events"} 900',
+        'commercelab_outbox_oldest_unpublished_seconds{table="inventory.outbox_events"} 3600',
+      ].join('\n'),
+    );
+
+    expect(scrape).toMatchObject({ outboxPending: 900, outboxOldestSeconds: 3600 });
+  });
 });
