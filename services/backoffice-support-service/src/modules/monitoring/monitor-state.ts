@@ -3,12 +3,13 @@ import { DEFAULT_TIMINGS, ServiceTarget } from './monitor-config';
 import { Scrape } from './metrics-parser';
 import {
   DependencySnapshot,
+  LiveLimits,
   LiveSnapshot,
   SeriesPoint,
   ServiceSnapshot,
   Status,
 } from './monitoring.types';
-import { TrafficRates, TrafficWindow, combinedRates } from './traffic-window';
+import { TrafficRates, TrafficWindow, WINDOW_MS, combinedRates } from './traffic-window';
 
 interface Health {
   status: Status;
@@ -31,10 +32,13 @@ interface ServiceState extends Health {
 
 const SERIES_TARGET = 'api-gateway';
 const MAX_SERIES_POINTS = 180;
-const MIN_REQUESTS = 10;
-const MAX_ERROR_RATE_PCT = 5;
-const MAX_P95_MS = 500;
-const MAX_OUTBOX_AGE_SECONDS = 30;
+const LIMITS: LiveLimits = {
+  errorRatePct: 5,
+  p95Ms: 500,
+  outboxOldestSeconds: 30,
+  minRequests: 10,
+  windowSeconds: WINDOW_MS / 1000,
+};
 
 const replicaTarget = (id: string) => `${id} replica`;
 
@@ -107,6 +111,7 @@ export class MonitorState {
     return {
       generatedAt: iso(now),
       intervalSeconds: DEFAULT_TIMINGS.intervalMs / 1000,
+      limits: LIMITS,
       services: [...this.services].map(([id, service]) => this.describe(id, service, now)),
       dependencies: [...this.dependencies].map(([id, health]): DependencySnapshot => ({
         id,
@@ -127,6 +132,7 @@ export class MonitorState {
       since: iso(service.since),
       instancesReady: service.readyInstances,
       instancesExpected: service.expectedInstances,
+      windowRequests: rates?.count ?? null,
       rps: rates?.rps ?? null,
       errorRatePct: rates?.errorRatePct ?? null,
       p95Ms: rates?.p95Ms ?? null,
@@ -169,14 +175,14 @@ export class MonitorState {
   }
 
   private judgeTraffic(id: string, rates: TrafficRates, at: number): void {
-    const judged = rates.count >= MIN_REQUESTS;
-    this.incidents.setActive('ERRORS', id, judged && (rates.errorRatePct ?? 0) > MAX_ERROR_RATE_PCT, at);
-    this.incidents.setActive('SLOW', id, judged && (rates.p95Ms ?? 0) > MAX_P95_MS, at);
+    const judged = rates.count >= LIMITS.minRequests;
+    this.incidents.setActive('ERRORS', id, judged && (rates.errorRatePct ?? 0) > LIMITS.errorRatePct, at);
+    this.incidents.setActive('SLOW', id, judged && (rates.p95Ms ?? 0) > LIMITS.p95Ms, at);
   }
 
   private judgeBacklog(id: string, oldestSeconds: number | null, at: number): void {
     if (oldestSeconds === null) return;
-    this.incidents.setActive('BACKLOG', id, oldestSeconds > MAX_OUTBOX_AGE_SECONDS, at);
+    this.incidents.setActive('BACKLOG', id, oldestSeconds > LIMITS.outboxOldestSeconds, at);
   }
 
   private addPoint(rates: TrafficRates | null, at: number): void {

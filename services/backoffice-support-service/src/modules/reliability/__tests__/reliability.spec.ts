@@ -1,7 +1,12 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { DatabaseService } from '../../../database/database.service';
 import { ReliabilityController } from '../reliability.controller';
 import { ReliabilityService, RunReport } from '../reliability.service';
+import { RELIABILITY_SCENARIOS } from '../scenarios';
+
+const RUNNER_DIR = join(__dirname, '../../../../../../benchmarks');
 
 const running: RunReport = { scenarioId: 'spike', status: 'RUNNING', progress: 10, target: 'http://lab' };
 
@@ -30,6 +35,21 @@ describe('reliability runs', () => {
 
     expect(overview.find((s) => s.id === 'spike')?.runs[0].status).toBe('ERROR');
     expect(overview.find((s) => s.id === 'soak')?.runs).toEqual([]);
+  });
+
+  it('names only criteria that the runner measures', () => {
+    const runner = readdirSync(RUNNER_DIR)
+      .filter((file) => /^reliability.*\.py$/.test(file))
+      .map((file) => readFileSync(join(RUNNER_DIR, file), 'utf8'))
+      .join('\n');
+    const names = RELIABILITY_SCENARIOS.flatMap((scenario) => scenario.checks.map((check) => check.name));
+
+    expect(names.length).toBeGreaterThan(0);
+    expect(names.filter((name) => !runner.includes(`check("${name}"`))).toEqual([]);
+  });
+
+  it('names at least one criterion for every scenario', () => {
+    expect(RELIABILITY_SCENARIOS.filter((scenario) => scenario.checks.length === 0)).toEqual([]);
   });
 
   it('answers with the scenario list as the envelope data', async () => {
