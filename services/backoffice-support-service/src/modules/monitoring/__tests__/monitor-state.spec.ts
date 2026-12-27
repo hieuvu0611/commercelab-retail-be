@@ -38,6 +38,7 @@ describe('MonitorState', () => {
       since: '1970-01-01T00:00:00.000Z',
       instancesReady: null,
       instancesExpected: 1,
+      windowRequests: null,
       rps: null,
       errorRatePct: null,
       p95Ms: null,
@@ -48,6 +49,13 @@ describe('MonitorState', () => {
     expect(snapshot.series).toEqual([]);
     expect(snapshot.incidents).toEqual([]);
     expect(snapshot.intervalSeconds).toBe(1);
+    expect(snapshot.limits).toEqual({
+      errorRatePct: 5,
+      p95Ms: 500,
+      outboxOldestSeconds: 30,
+      minRequests: 10,
+      windowSeconds: 5,
+    });
   });
 
   it('opens a DOWN incident for a dependency and resolves it when it returns', () => {
@@ -88,6 +96,7 @@ describe('MonitorState', () => {
     applyScrape(state, GATEWAY, scrape([traffic(0, 3, 3)]), 2000);
 
     expect(open(state, 2000)).toEqual([]);
+    expect(state.snapshot(2000).services[0].windowRequests).toBe(3);
   });
 
   it('opens SLOW when p95 passes 500 ms', () => {

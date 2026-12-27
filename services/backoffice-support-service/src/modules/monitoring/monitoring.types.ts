@@ -9,6 +9,7 @@ export interface TrafficValues {
 }
 
 export interface ServiceSnapshot extends TrafficValues {
+  windowRequests: number | null;
   id: string;
   status: Status;
   since: string;
@@ -36,9 +37,18 @@ export interface Incident {
   resolvedAt: string | null;
 }
 
+export interface LiveLimits {
+  errorRatePct: number;
+  p95Ms: number;
+  outboxOldestSeconds: number;
+  minRequests: number;
+  windowSeconds: number;
+}
+
 export interface LiveSnapshot {
   generatedAt: string;
   intervalSeconds: number;
+  limits: LiveLimits;
   services: ServiceSnapshot[];
   dependencies: DependencySnapshot[];
   series: SeriesPoint[];
