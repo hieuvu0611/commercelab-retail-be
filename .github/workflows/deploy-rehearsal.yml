@@ -167,6 +167,41 @@ jobs:
           test "${status}" -eq 0
           test/rehearsal/journey.py assert-traffic --report frozen.json --minimum 100 --allowed-failures 2
 
+      - name: A hundred shoppers at once, also while a catalogue instance dies
+        run: |
+          test/rehearsal/journey.py burst --api "https://api.${DOMAIN_SUFFIX}"
+          victim="$(scripts/prod-compose.sh ps -q catalog-pricing-service | head -n 1)"
+          test/rehearsal/journey.py burst --api "https://api.${DOMAIN_SUFFIX}" --allowed-failures 100 &
+          load=$!
+          sleep 10
+          docker kill -s SIGKILL "${victim}"
+          status=0
+          wait "${load}" || status=$?
+          docker start "${victim}"
+          test "${status}" -eq 0
+          test/rehearsal/journey.py dashboard --api "https://api.${DOMAIN_SUFFIX}" --backoffice "https://admin.${DOMAIN_SUFFIX}" --expect steady
+
+      - name: Hanging services are restarted
+        run: |
+          gateway="$(scripts/prod-compose.sh ps -q api-gateway | head -n 1)"
+          payment="$(scripts/prod-compose.sh ps -q payment-service)"
+          test -z "$(scripts/restart-frozen.sh)"
+          test/rehearsal/journey.py traffic --api "https://api.${DOMAIN_SUFFIX}" --report hanging.json &
+          load=$!
+          sleep 5
+          docker kill -s STOP "${gateway}" "${payment}"
+          status=0
+          scripts/restart-frozen.sh | tee frozen.log || status=$?
+          for container in "${gateway}" "${payment}"; do
+            timeout 60 sh -c "until test \"\$(docker inspect -f '{{.State.Health.Status}}' ${container})\" = healthy; do sleep 1; done" || status=1
+          done
+          sleep 10
+          kill -TERM "${load}"
+          wait "${load}"
+          test "${status}" -eq 0
+          test "$(grep -c 'restarting it' frozen.log)" -eq 2
+          test/rehearsal/journey.py assert-traffic --report hanging.json --minimum 50 --allowed-failures 2
+
       - name: A broken release rolls back
         run: |
           sed -i 's|^ENTRYPOINT .*|ENTRYPOINT ["/bin/sh", "-c", "test \\"$SERVICE_NAME\\" != api-gateway \&\& exec /app/service"]|' Dockerfile

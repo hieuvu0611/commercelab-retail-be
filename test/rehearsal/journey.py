@@ -11,6 +11,7 @@ import secrets
 import signal
 import struct
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -186,6 +187,39 @@ def traffic(options):
     pathlib.Path(options.report).write_text(json.dumps(report))
 
 
+def burst(options):
+    pages = [f"{options.api}/api/v1/products?limit=20", f"{options.api}/api/v1/products/city-backpack"]
+    deadline = time.monotonic() + options.seconds
+    answers = [[] for _ in range(options.clients)]
+
+    def shop(mine):
+        turn = 0
+        while time.monotonic() < deadline:
+            started = time.monotonic()
+            try:
+                outcome = send("GET", pages[turn % len(pages)])[0]
+            except (urllib.error.URLError, OSError) as error:
+                outcome = str(error)
+            mine.append((outcome, time.monotonic() - started))
+            turn += 1
+
+    clients = [threading.Thread(target=shop, args=(mine,)) for mine in answers]
+    for client in clients:
+        client.start()
+    for client in clients:
+        client.join()
+    everything = [answer for mine in answers for answer in mine]
+    outcomes = collections.Counter(str(outcome) for outcome, _ in everything)
+    waits = sorted(seconds for _, seconds in everything)
+    slowest = waits[int(len(waits) * 0.99)]
+    print(f"{options.clients} clients, {len(everything) / options.seconds:.0f} requests/s, "
+          f"median {waits[len(waits) // 2] * 1000:.0f} ms, p99 {slowest * 1000:.0f} ms, answers {dict(outcomes)}")
+    failed = len(everything) - outcomes["200"]
+    if failed > options.allowed_failures or slowest > options.p99_seconds:
+        raise SystemExit(f"{failed} requests failed and p99 was {slowest:.1f}s")
+    print(f"PASS {len(everything)} requests from {options.clients} clients at once, {failed} failed")
+
+
 def assert_traffic(options):
     report = json.loads(pathlib.Path(options.report).read_text())
     print(json.dumps(report, indent=2))
@@ -202,7 +236,7 @@ def assert_traffic(options):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["admin-sign-in", "order", "check-order", "traffic", "assert-traffic", "dashboard"])
+    parser.add_argument("action", choices=["admin-sign-in", "order", "check-order", "traffic", "assert-traffic", "dashboard", "burst"])
     parser.add_argument("--api")
     parser.add_argument("--state", default="buyer.json")
     parser.add_argument("--report", default="traffic.json")
@@ -214,9 +248,12 @@ def main():
     parser.add_argument("--recovery-codes", default="recovery-codes.json")
     parser.add_argument("--service", default="catalog-pricing-service")
     parser.add_argument("--expect", choices=["steady", "replica-down"], default="steady")
+    parser.add_argument("--clients", type=int, default=100)
+    parser.add_argument("--seconds", type=int, default=30)
+    parser.add_argument("--p99-seconds", type=float, default=5)
     options = parser.parse_args()
     {"admin-sign-in": admin_sign_in, "order": place_order, "check-order": check_order,
-     "traffic": traffic, "assert-traffic": assert_traffic,
+     "traffic": traffic, "assert-traffic": assert_traffic, "burst": burst,
      "dashboard": watch_dashboard}[options.action](options)
 
 
