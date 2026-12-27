@@ -190,6 +190,16 @@ A firing alert is sent once, repeated every `ALERT_REPEAT_HOURS` (6, `0` for nev
 | `ALERT_HOST_NAME` | the server's host name |
 | `ALERT_STUCK_MINUTES` | 10 |
 
+### Restart a service that hangs
+
+Docker starts a process again when it exits, not when it hangs. `scripts/restart-frozen.sh` does the second part: it asks every service for `/health` from inside its container and restarts a container that misses three answers in a row. `/health` does not depend on the data stores, so a database outage restarts nothing. Schedule it next to the watcher:
+
+```cron
+* * * * * timeout 120 /opt/commercelab/be/scripts/restart-frozen.sh >> /var/backups/commercelab/frozen.log 2>&1
+```
+
+A hanging service answers again within about 90 seconds. It does nothing while a deployment, rollback, restore or secret rotation runs. When more than half of the containers are silent, the server is the likely cause: it restarts nothing and exits non-zero. A line in `frozen.log` means a bug worth finding: `docker logs <container id>` still has the output from before the restart.
+
 The watcher runs on the server it watches, so it cannot report that the server or cron is down. Also point an external uptime check at `https://<API_DOMAIN>/health`.
 
 ## 10. When an alert fires

@@ -310,7 +310,7 @@ scripts/backup.sh
 scripts/restore-drill.sh /var/backups/commercelab/<timestamp>
 ```
 
-Then add the cron jobs for backup, retention and alerts. Alerts, incident handling, secret rotation and restore are in [docs/deployment.md](docs/deployment.md).
+Then add the cron jobs for backup, retention, alerts and restarting a service that hangs. Alerts, incident handling, secret rotation and restore are in [docs/deployment.md](docs/deployment.md).
 
 ## Sign-in limits with a storefront on Vercel
 
