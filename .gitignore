@@ -60,3 +60,6 @@ CLAUDE.md
 __pycache__/
 *.py[cod]
 .deploy/
+
+# Real Kubernetes secrets
+/infrastructure/kubernetes/*/secret.yaml
