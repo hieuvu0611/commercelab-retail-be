@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-warehouse-service
+  namespace: dev
+  labels:
+    environment: dev
+    app: inventory-warehouse-service-label
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: inventory-warehouse-service-label
+  template:
+    metadata:
+      labels:
+        app: inventory-warehouse-service-label
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: inventory-warehouse-service
+        image: public.ecr.aws/r2i3d9a7/commercelab/inventory-warehouse-service:0301bc6
+        ports:
+        - containerPort: 8082
+          name: http
+        envFrom:
+          - configMapRef:
+              name: dev-config-map
+        env:
+          - name: INVENTORY_WAREHOUSE_PORT
+            value: "8082"
+          - name: JWT_ACCESS_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET
+          - name: JWT_ACCESS_SECRET_PREVIOUS
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET_PREVIOUS
+                optional: true
+          - name: JWT_REFRESH_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_REFRESH_SECRET
+          - name: INTERNAL_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: INTERNAL_SERVICE_TOKEN
+          - name: DATABASE_URL_INVENTORY
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_INVENTORY
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 2
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 50m
+            memory: 250Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]

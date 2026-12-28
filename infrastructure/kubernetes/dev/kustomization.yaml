@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - secret.yaml
+  - init-scripts.yaml
+  - services.yaml
+  - statefullset.yaml
+  - db-migrate.yaml
+  - deployments/api-gateway.yaml
+  - deployments/catalog-pricing-service.yaml
+  - deployments/inventory-warehouse-service.yaml
+  - deployments/order-checkout-service.yaml
+  - deployments/payment-service.yaml
+  - deployments/fulfillment-shipping-service.yaml
+  - deployments/ledger-reconciliation-service.yaml
+  - deployments/iam-auth-service.yaml
+  - deployments/backoffice-support-service.yaml
+  - deployments/notification-service.yaml
+  - ingress.yaml

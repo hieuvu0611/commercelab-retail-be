@@ -1,0 +1,90 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  namespace: dev
+  labels:
+    environment: dev
+    app: db-migrate-label
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app: db-migrate-label
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: wait-for-postgres
+        image: postgres:16-alpine
+        command: ["sh", "-c", "until pg_isready -U postgres -h postgres.dev.svc.cluster.local; do sleep 1; done"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+      containers:
+      - name: db-migrate
+        image: public.ecr.aws/r2i3d9a7/commercelab/db-migrate:0301bc6
+        envFrom:
+          - configMapRef:
+              name: dev-config-map
+        env:
+          - name: DATABASE_URL_IAM
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_IAM
+          - name: DATABASE_URL_PRICING
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_PRICING
+          - name: DATABASE_URL_INVENTORY
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_INVENTORY
+          - name: DATABASE_URL_ORDERS
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_ORDERS
+          - name: DATABASE_URL_PAYMENTS
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_PAYMENTS
+          - name: DATABASE_URL_FULFILLMENT
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_FULFILLMENT
+          - name: DATABASE_URL_LEDGER
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_LEDGER
+          - name: DATABASE_URL_SUPPORT
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_SUPPORT
+          - name: DATABASE_URL_NOTIFICATIONS
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_NOTIFICATIONS
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]

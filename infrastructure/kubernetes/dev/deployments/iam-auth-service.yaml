@@ -1,0 +1,130 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iam-auth-service
+  namespace: dev
+  labels:
+    environment: dev
+    app: iam-auth-service-label
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: iam-auth-service-label
+  template:
+    metadata:
+      labels:
+        app: iam-auth-service-label
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: iam-auth-service
+        image: public.ecr.aws/r2i3d9a7/commercelab/iam-auth-service:0301bc6
+        ports:
+        - containerPort: 8087
+          name: http
+        envFrom:
+          - configMapRef:
+              name: dev-config-map
+        env:
+          - name: IAM_AUTH_PORT
+            value: "8087"
+          - name: JWT_ACCESS_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET
+          - name: JWT_ACCESS_SECRET_PREVIOUS
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET_PREVIOUS
+                optional: true
+          - name: JWT_REFRESH_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_REFRESH_SECRET
+          - name: INTERNAL_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: INTERNAL_SERVICE_TOKEN
+          - name: MFA_ENCRYPTION_KEY
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: MFA_ENCRYPTION_KEY
+          - name: MFA_REQUIRED
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: MFA_REQUIRED
+          - name: BOOTSTRAP_ADMIN_EMAIL
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: BOOTSTRAP_ADMIN_EMAIL
+          - name: BOOTSTRAP_ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: BOOTSTRAP_ADMIN_PASSWORD
+          - name: DATABASE_URL_IAM
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_IAM
+          - name: SMTP_USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: SMTP_USERNAME
+          - name: SMTP_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: SMTP_PASSWORD
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 2
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 100m
+            memory: 250Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
