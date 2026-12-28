@@ -1,0 +1,125 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backoffice-support-service
+  namespace: dev
+  labels:
+    environment: dev
+    app: backoffice-support-service-label
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: backoffice-support-service-label
+  template:
+    metadata:
+      labels:
+        app: backoffice-support-service-label
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: backoffice-support-service
+        image: public.ecr.aws/r2i3d9a7/commercelab/backoffice-support-service:0301bc6
+        ports:
+        - containerPort: 8088
+          name: http
+        envFrom:
+          - configMapRef:
+              name: dev-config-map
+        env:
+          - name: BACKOFFICE_SUPPORT_PORT
+            value: "8088"
+          - name: NODE_OPTIONS
+            value: "--max-old-space-size=180"
+          - name: UV_THREADPOOL_SIZE
+            value: "2"
+          - name: RELIABILITY_RUNS_ENABLED
+            value: "false"
+          - name: CLICKHOUSE_URL
+            value: "http://clickhouse.dev.svc.cluster.local:8123"
+          - name: CLICKHOUSE_DB
+            value: "commerce_analytics"
+          - name: CLICKHOUSE_USER
+            value: "analytics"
+          - name: API_GATEWAY_URL
+            value: "http://api-gateway-pods.dev.svc.cluster.local:8080"
+          - name: CATALOG_SERVICE_URL
+            value: "http://catalog-pricing-service-pods.dev.svc.cluster.local:8081"
+          - name: ORDER_SERVICE_URL
+            value: "http://order-checkout-service-pods.dev.svc.cluster.local:8083"
+          - name: MONITOR_EXPECTED_INSTANCES
+            value: "api-gateway=2,catalog-pricing-service=2,order-checkout-service=2"
+          - name: MONITOR_DEPENDENCIES
+            value: "postgres=postgres.dev.svc.cluster.local:5432,mongodb=mongodb.dev.svc.cluster.local:27017,redis=redis.dev.svc.cluster.local:6379,redpanda=redpanda.dev.svc.cluster.local:9092,opensearch=opensearch.dev.svc.cluster.local:9200,clickhouse=clickhouse.dev.svc.cluster.local:8123,object-storage=object-storage.dev.svc.cluster.local:9000"
+          - name: JWT_ACCESS_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET
+          - name: JWT_ACCESS_SECRET_PREVIOUS
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET_PREVIOUS
+                optional: true
+          - name: INTERNAL_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: INTERNAL_SERVICE_TOKEN
+          - name: DATABASE_URL_SUPPORT
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_SUPPORT
+          - name: CLICKHOUSE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: CLICKHOUSE_PASSWORD
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 2
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 150m
+            memory: 250Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir: {}

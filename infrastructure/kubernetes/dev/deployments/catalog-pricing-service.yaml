@@ -1,0 +1,115 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog-pricing-service
+  namespace: dev
+  labels:
+    environment: dev
+    app: catalog-pricing-service-label
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: catalog-pricing-service-label
+  template:
+    metadata:
+      labels:
+        app: catalog-pricing-service-label
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: catalog-pricing-service
+        image: public.ecr.aws/r2i3d9a7/commercelab/catalog-pricing-service:0301bc6
+        ports:
+        - containerPort: 8081
+          name: http
+        envFrom:
+          - configMapRef:
+              name: dev-config-map
+        env:
+          - name: CATALOG_PRICING_PORT
+            value: "8081"
+          - name: JWT_ACCESS_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET
+          - name: JWT_ACCESS_SECRET_PREVIOUS
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_ACCESS_SECRET_PREVIOUS
+                optional: true
+          - name: JWT_REFRESH_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: JWT_REFRESH_SECRET
+          - name: INTERNAL_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: INTERNAL_SERVICE_TOKEN
+          - name: DATABASE_URL_PRICING
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_PRICING
+          - name: MONGO_URI
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: MONGO_URI
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: S3_ACCESS_KEY
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: S3_SECRET_KEY
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 2
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 50m
+            memory: 250Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
