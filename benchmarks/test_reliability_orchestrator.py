@@ -10,6 +10,7 @@ import reliability
 import reliability_faults as faults
 import reliability_orchestrator as orchestrator
 import reliability_outages as outages
+import reliability_release as release
 import reliability_resilience as resilience
 from reliability_core import FaultNotProven, Run, Traffic, Unsupported
 
@@ -223,6 +224,33 @@ class Settings(unittest.TestCase):
     def test_migration_compatibility_needs_the_next_release(self):
         self.assertTrue(reliability.missing(options(), "migration-compatibility"))
         self.assertEqual([], reliability.missing(options(next_migrate_image="img:next"), "migration-compatibility"))
+
+
+class BackgroundActions(unittest.TestCase):
+    def test_an_unexpected_failure_of_the_action_never_passes(self):
+        scenarios = {"migration-rerun": faults.migration_rerun, "redeploy-under-pressure": faults.redeploy_under_pressure,
+                     "zero-downtime-deploy": reliability.zero_downtime_deploy}
+        target = mock.Mock()
+        target.migrate.side_effect = target.recreate.side_effect = ValueError("not json")
+        for name, scenario in scenarios.items():
+            module = reliability if name == "zero-downtime-deploy" else faults
+            with mock.patch.object(module, "stack", return_value=target), mock.patch.object(module, "drive"), \
+                    mock.patch.object(faults, "inject"), mock.patch("time.sleep"), \
+                    self.assertRaisesRegex(ValueError, "not json"):
+                scenario(Run(options(), name))
+
+
+class SameVersion(unittest.TestCase):
+    def same(self, after):
+        before = {"api-gateway": {"a": ("v1", 0)}}
+        return release.same_version(Run(options(), "migration-compatibility"), before, {"api-gateway": after})
+
+    def test_scaling_keeps_the_version(self):
+        self.assertTrue(self.same({"a": ("v1", 0), "b": ("v1", 0)}))
+
+    def test_a_restart_or_another_image_does_not(self):
+        self.assertFalse(self.same({"a": ("v1", 1)}))
+        self.assertFalse(self.same({"a": ("v2", 0)}))
 
 
 class GracefulShutdown(unittest.TestCase):

@@ -145,7 +145,7 @@ def schema_versions(run: Run) -> dict[str, int]:
     return {schema: int(version) for schema, version in pairs}
 
 
-def running_apps(run: Run) -> dict[str, str]:
+def running_apps(run: Run) -> dict[str, Any]:
     if uses_kubernetes(run):
         return Kubernetes(run).app_instances(setting("APP_SERVICES", APP_SERVICES).split())
     return app_rows(run, "{{.Service}} {{.ID}} {{.Image}}")
@@ -157,6 +157,15 @@ def migrate_next_release(run: Run) -> str | None:
         return None
     done = cluster.command(shlex.split(run.options.next_migrate_command))
     return done.stderr.strip()[-400:] if done.returncode else None
+
+
+def same_version(run: Run, before: dict[str, Any], after: dict[str, Any]) -> bool:
+    if not uses_kubernetes(run):
+        return before == after
+    return before.keys() == after.keys() and all(
+        {image for image, _ in pods.values()} == {image for image, _ in after[name].values()}
+        and all(after[name][uid][1] == restarts for uid, (_, restarts) in pods.items() if uid in after[name])
+        for name, pods in before.items())
 
 
 def migration_compatibility(run: Run) -> Result:
@@ -171,7 +180,7 @@ def migration_compatibility(run: Run) -> Result:
                 if version > versions.get(schema, 0)}
     if not advanced:
         raise FaultNotProven("no schema version advanced, so no new migration was exercised")
-    if running_apps(run) != containers:
+    if not same_version(run, containers, running_apps(run)):
         raise FaultNotProven("the application containers changed, so the previous version was not the one tested")
     code, _ = place_order(run, new_buyer(run, target_sku(run)), f"compat-{run.run_id}")
     after = read_traffic(run, 5)

@@ -296,10 +296,10 @@ def redeploy_under_pressure(run: Run) -> Result:
         finally:
             done.set()
 
-    worker = threading.Thread(target=recreate)
-    worker.start()
-    during = drive(run.options.url + READ_PATH, run.options.rps, 5, until=done.is_set)
-    worker.join()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(recreate)
+        during = drive(run.options.url + READ_PATH, run.options.rps, 5, until=done.is_set)
+        worker.result()
     if failure:
         raise RuntimeError(f"recreate failed: {failure[0]}")
     recovery = wait_healthy(run)
@@ -326,10 +326,10 @@ def migration_rerun(run: Run) -> Result:
         finally:
             done.set()
 
-    worker = threading.Thread(target=migrate)
-    worker.start()
-    during = drive(run.options.url + READ_PATH, run.options.rps, 5, until=done.is_set)
-    worker.join()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(migrate)
+        during = drive(run.options.url + READ_PATH, run.options.rps, 5, until=done.is_set)
+        worker.result()
     return during.metrics(), [
         check("migrationsRerun", "exit 0", "failed" if failure else "exit 0", not failure),
         *traffic_checks(during),
@@ -501,8 +501,7 @@ def slow_clients(run: Run) -> Result:
     try:
         for _ in range(100):
             connections.append(open_connection(target))
-        for connection in connections:
-            connection.sendall(b"GET /health HTTP/1.1\r\nHost: slow\r\n")
+            connections[-1].sendall(b"GET /health HTTP/1.1\r\nHost: slow\r\n")
         during = read_traffic(run, 5)
         deadline, closed = time.perf_counter() + SLOW_CLIENT_LIMIT_SECONDS, 0
         for connection in connections:

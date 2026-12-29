@@ -1,5 +1,3 @@
-"""Stops, restarts and inspects the services of the stack under test, on Docker Compose or Kubernetes."""
-
 from __future__ import annotations
 
 import contextlib
@@ -191,16 +189,17 @@ class Kubernetes:
         raise Unsupported("unsupported on Kubernetes: a container cannot be paused, and SIGSTOP sent to PID 1 "
                           "from inside its own PID namespace is ignored")
 
-    def app_instances(self, names: list[str]) -> dict[str, str]:
+    def app_instances(self, names: list[str]) -> dict[str, dict[str, tuple[str, int]]]:
         found = {}
         for item in get(self.run, "deployments")["items"]:
             name = item["metadata"]["name"]
             if name not in names:
                 continue
-            found[name] = " ".join(sorted(
-                f"{pod['metadata']['uid']}:{status['restartCount']}:{status['image']}"
+            found[name] = {
+                pod["metadata"]["uid"]: (status["image"], status["restartCount"])
                 for pod in get(self.run, "pods", "-l", label_selector(item))["items"]
-                for status in pod["status"].get("containerStatuses", [])))
+                for status in pod["status"].get("containerStatuses", [])
+            }
         return found
 
     def migrate(self, image: str | None = None) -> None:

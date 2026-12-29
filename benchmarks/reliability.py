@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -173,10 +174,10 @@ def zero_downtime_deploy(run: Run):
         finally:
             done.set()
 
-    worker = threading.Thread(target=deploy)
-    worker.start()
-    traffic = drive(run.options.url + READ_PATH, run.options.rps, 10, until=done.is_set)
-    worker.join()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(deploy)
+        traffic = drive(run.options.url + READ_PATH, run.options.rps, 10, until=done.is_set)
+        worker.result()
     if failure:
         raise RuntimeError(f"deploy command failed: {failure[0]}")
     return traffic.metrics(), [check("zeroFailedRequests", "0 failed", traffic.failures, traffic.total > 0 and traffic.failures == 0)]
