@@ -45,7 +45,6 @@ data:
   S3_AUTO_CREATE_BUCKET: "true"
   RELIABILITY_RUNS_ENABLED: "true"
   RELIABILITY_ENVIRONMENT: "staging"
-  RELIABILITY_IN_CLUSTER_RUNNER: "false"
   FAULT_INJECTION_ENABLED: "true"
   RELIABILITY_URL: "https://api.aestheticinfra.com"
   RELIABILITY_REPORT_URL: "http://backoffice-support-service:8088/api/v1"

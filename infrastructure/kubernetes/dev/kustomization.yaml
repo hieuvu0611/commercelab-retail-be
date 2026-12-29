@@ -18,7 +18,24 @@ resources:
   - deployments/iam-auth-service.yaml
   - deployments/backoffice-support-service.yaml
   - deployments/notification-service.yaml
+  - reliability-runner-access.yaml
   - deployments/reliability-runner.yaml
   - autoscaling.yaml
   - ../../../benchmarks
   - ingress.yaml
+replacements:
+  - source:
+      kind: ConfigMap
+      name: dev-config-map
+      fieldPath: data.RELIABILITY_RUNS_ENABLED
+    targets:
+      - select:
+          kind: Deployment
+          name: reliability-runner
+        fieldPaths:
+          - spec.template.metadata.annotations.reliability-runs-enabled
+      - select:
+          kind: Deployment
+          name: backoffice-support-service
+        fieldPaths:
+          - spec.template.metadata.annotations.reliability-runs-enabled

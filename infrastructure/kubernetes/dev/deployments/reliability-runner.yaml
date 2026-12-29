@@ -15,32 +15,81 @@ spec:
       app: reliability-runner-label
   template:
     metadata:
+      annotations:
+        reliability-runs-enabled: "unset"
       labels:
         app: reliability-runner-label
     spec:
       enableServiceLinks: false
-      automountServiceAccountToken: false
+      serviceAccountName: reliability-runner
+      automountServiceAccountToken: true
       terminationGracePeriodSeconds: 5
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+      - name: kubectl
+        image: python:3.13-slim
+        command: ["python3", "-B", "-c"]
+        args:
+          - |
+            import hashlib, os, urllib.request
+            release = "v1.33.13"
+            expected = "316d712726d857c20744c57cb36aa47cfc79bc0af7e82cebf3780244b654c073"
+            with urllib.request.urlopen(f"https://dl.k8s.io/release/{release}/bin/linux/amd64/kubectl", timeout=120) as response:
+                binary = response.read()
+            actual = hashlib.sha256(binary).hexdigest()
+            if actual != expected:
+                raise SystemExit(f"kubectl checksum mismatch: {actual}")
+            with open("/tools/kubectl", "wb") as target:
+                target.write(binary)
+            os.chmod("/tools/kubectl", 0o755)
+        resources:
+          requests:
+            cpu: 50m
+            memory: 96Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: tools
+          mountPath: /tools
       containers:
       - name: reliability-runner
         image: python:3.13-slim
         command: ["/bin/sh", "-c"]
         args:
           - |
-            if [ "$RELIABILITY_IN_CLUSTER_RUNNER" = "true" ]; then
+            if [ "$RELIABILITY_RUNS_ENABLED" = "true" ]; then
               exec python3 -B -u /runner/reliability.py --watch
             fi
-            echo "the in-cluster runner is off, start the runner from your machine"
+            echo "reliability runs are off, set RELIABILITY_RUNS_ENABLED to true in dev-config-map"
             exec sleep infinity
         envFrom:
           - configMapRef:
               name: dev-config-map
         env:
+          - name: HOME
+            value: /tmp
+          - name: KUBECONFIG
+            value: /kube/config
+          - name: RELIABILITY_KUBECTL
+            value: /tools/kubectl --context in-cluster
+          - name: RELIABILITY_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+          - name: RELIABILITY_INFRA_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
           - name: INTERNAL_SERVICE_TOKEN
             valueFrom:
               secretKeyRef:
@@ -54,11 +103,11 @@ spec:
                 optional: true
         resources:
           requests:
-            cpu: 20m
-            memory: 32Mi
+            cpu: 50m
+            memory: 96Mi
           limits:
-            cpu: 200m
-            memory: 128Mi
+            cpu: 500m
+            memory: 256Mi
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -70,9 +119,20 @@ spec:
           readOnly: true
         - name: tmp
           mountPath: /tmp
+        - name: tools
+          mountPath: /tools
+          readOnly: true
+        - name: kubeconfig
+          mountPath: /kube
+          readOnly: true
       volumes:
       - name: runner
         configMap:
           name: reliability-runner-code
       - name: tmp
         emptyDir: {}
+      - name: tools
+        emptyDir: {}
+      - name: kubeconfig
+        configMap:
+          name: reliability-runner-kubeconfig
