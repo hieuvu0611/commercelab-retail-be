@@ -43,3 +43,7 @@ data:
   S3_ENDPOINT: "http://object-storage.dev.svc.cluster.local:9000"
   S3_PUBLIC_ENDPOINT: "https://files.aestheticinfra.com"
   S3_AUTO_CREATE_BUCKET: "true"
+  RELIABILITY_RUNS_ENABLED: "true"
+  RELIABILITY_ENVIRONMENT: "production"
+  RELIABILITY_URL: "https://api.aestheticinfra.com"
+  RELIABILITY_REPORT_URL: "http://backoffice-support-service:8088/api/v1"

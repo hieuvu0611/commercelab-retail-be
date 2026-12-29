@@ -42,8 +42,6 @@ spec:
             value: "--max-old-space-size=180"
           - name: UV_THREADPOOL_SIZE
             value: "2"
-          - name: RELIABILITY_RUNS_ENABLED
-            value: "false"
           - name: CLICKHOUSE_URL
             value: "http://clickhouse.dev.svc.cluster.local:8123"
           - name: CLICKHOUSE_DB
