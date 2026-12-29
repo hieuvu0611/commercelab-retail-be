@@ -5,7 +5,7 @@ metadata:
   namespace: dev
 data:
   APP_ENV: "dev"
-  CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://localhost:3100"
+  CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://localhost:3100,https://fe-shoping.aestheticinfra.com"
   SHUTDOWN_DRAIN_SECONDS: "5"
   GOMAXPROCS: "1"
   GOMEMLIMIT: "220MiB"
@@ -41,5 +41,9 @@ data:
   DELIVERY_PROMISE_DAYS: "3"
   OPENSEARCH_URL: "http://opensearch.dev.svc.cluster.local:9200"
   S3_ENDPOINT: "http://object-storage.dev.svc.cluster.local:9000"
-  S3_PUBLIC_ENDPOINT: "http://files.localhost:8080"
+  S3_PUBLIC_ENDPOINT: "https://files.aestheticinfra.com"
   S3_AUTO_CREATE_BUCKET: "true"
+  RELIABILITY_RUNS_ENABLED: "true"
+  RELIABILITY_ENVIRONMENT: "production"
+  RELIABILITY_URL: "https://api.aestheticinfra.com"
+  RELIABILITY_REPORT_URL: "http://backoffice-support-service:8088/api/v1"

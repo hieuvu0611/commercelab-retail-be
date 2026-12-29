@@ -18,4 +18,6 @@ resources:
   - deployments/iam-auth-service.yaml
   - deployments/backoffice-support-service.yaml
   - deployments/notification-service.yaml
+  - deployments/reliability-runner.yaml
+  - ../../../benchmarks
   - ingress.yaml

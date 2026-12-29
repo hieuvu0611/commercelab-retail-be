@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reliability-runner
+  namespace: dev
+  labels:
+    environment: dev
+    app: reliability-runner-label
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: reliability-runner-label
+  template:
+    metadata:
+      labels:
+        app: reliability-runner-label
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: reliability-runner
+        image: python:3.13-slim
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            if [ "$RELIABILITY_RUNS_ENABLED" = "true" ]; then
+              exec python3 -B -u /runner/reliability.py --watch
+            fi
+            echo "reliability runs are disabled"
+            exec sleep infinity
+        envFrom:
+          - configMapRef:
+              name: dev-config-map
+        env:
+          - name: INTERNAL_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: INTERNAL_SERVICE_TOKEN
+          - name: PAYMENT_WEBHOOK_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: PAYMENT_WEBHOOK_SECRET
+                optional: true
+        resources:
+          requests:
+            cpu: 20m
+            memory: 32Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: runner
+          mountPath: /runner
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: runner
+        configMap:
+          name: reliability-runner-code
+      - name: tmp
+        emptyDir: {}

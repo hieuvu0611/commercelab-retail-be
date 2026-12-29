@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: reliability-runner-code
+    namespace: dev
+    files:
+      - bench_common.py
+      - reliability.py
+      - reliability_cluster.py
+      - reliability_core.py
+      - reliability_faults.py
+      - reliability_large_data.py
+      - reliability_local.py
+      - reliability_outages.py
+      - reliability_profile.py
+      - reliability_proof.py
+      - reliability_release.py
+      - reliability_resilience.py
