@@ -7,17 +7,16 @@ import uuid
 from typing import Any, Callable
 
 from reliability_core import (
-    READ_PATH, RECOVERY_LIMIT_SECONDS, FaultNotProven, Run, Traffic, check, http_call, new_buyer, place_order, shell,
-    target_sku,
+    READ_PATH, RECOVERY_LIMIT_SECONDS, FaultNotProven, Run, Traffic, check, http_call, new_buyer, place_order, shell, target_sku, wait_until,
 )
+from reliability_control import chosen_services, inject, restarted, snapshot
 from reliability_faults import Result, healthy_check, read_traffic, recovery_check, wait_healthy
 from reliability_profile import port, service
-from reliability_proof import compose, container_state, containers, docker, require_stopped
+from reliability_proof import compose, require_stopped
 
 OUTBOX_GAUGE = "commercelab_outbox_pending_rows{"
 POLL_SECONDS = 1.0
 SEARCH_POLL_SECONDS = 3.0
-SIGKILL_EXIT_CODE = 137
 PROBES = 5
 
 Shopper = tuple[dict[str, str], dict[str, str]]
@@ -39,27 +38,30 @@ def wait_until(probe: Callable[[], bool], every: float | None = None) -> float |
 
 
 def service_kill(run: Run) -> Result:
-    require(run, "compose")
-    name = service("catalog")
-    victim, *survivors = containers(run, name)
-    before = container_state(run, victim)["StartedAt"]
-    try:
-        docker(run, "kill", "-s", "SIGKILL", victim)
-        dead = container_state(run, victim)
-        if dead.get("Running") or dead.get("ExitCode") != SIGKILL_EXIT_CODE:
-            raise FaultNotProven(f"{name} was not killed: running={dead.get('Running')}, exit code {dead.get('ExitCode')}")
-        during = read_traffic(run, 5)
-    finally:
-        docker(run, "start", victim)
-    recovery = wait_healthy(run)
-    restarted = recovery is not None and container_state(run, victim)["StartedAt"] != before
+    names = chosen_services(run)
+    before = snapshot(run, names)
+    victims = {name: next(key for key in before if key[0] == name) for name in names}
+    survivors = all(sum(1 for key in before if key[0] == name) > 1 for name in names)
+    for name, instance in victims.values():
+        inject(run, name, "crash", instance=instance)
+    during = read_traffic(run, 5)
+    killed = {key: before[key] for key in victims.values()}
+
+    def back() -> bool:
+        try:
+            return restarted(killed, snapshot(run, names))
+        except RuntimeError:
+            return False
+
+    waited = wait_until(back)
+    recovery = None if waited is None else wait_healthy(run)
     after = read_traffic(run, 5)
     metrics = {**after.metrics(), "failuresDuringRestart": during.failures,
-               "recoverySeconds": -1 if recovery is None else recovery}
+               "recoverySeconds": -1 if recovery is None else waited}
     takeover = [check("otherInstancesTakeOver", "0 failed", during.failures, during.total > 0 and during.failures == 0)]
     return metrics, [
         *(takeover if survivors else []),
-        check("processRestarted", "new process", "restarted" if restarted else "not observed", restarted),
+        check("processRestarted", "new process", "restarted" if waited is not None else "not observed", waited is not None),
         recovery_check(recovery),
         healthy_check(after),
     ]

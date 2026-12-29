@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../database/database.service';
+import { resolveParameters, RunParameters, SCENARIO_PARAMETERS, ScenarioParameters } from './parameters';
 import { RELIABILITY_SCENARIOS, ReliabilityScenario } from './scenarios';
 
 export const RUN_STATUSES = ['RUNNING', 'PASSED', 'FAILED', 'ERROR'] as const;
@@ -28,6 +29,7 @@ export interface RunReport {
 export interface ReliabilityRun extends Omit<RunReport, 'status'> {
   status: StoredRunStatus;
   runId: string;
+  params: RunParameters;
   startedAt: string;
   updatedAt: string;
 }
@@ -48,6 +50,7 @@ export interface RunnerState {
 export interface ClaimedRun {
   runId: string;
   scenarioId: string;
+  params: RunParameters;
 }
 
 const STALE_AFTER_MS = 2 * 60 * 1000;
@@ -62,7 +65,9 @@ const RUN_ID_PATTERN = /^[A-Za-z0-9._-]{8,64}$/;
 export class ReliabilityService {
   constructor(private readonly db: DatabaseService) {}
 
-  async overview(now = Date.now()): Promise<Array<ReliabilityScenario & { runs: ReliabilityRun[] }>> {
+  async overview(
+    now = Date.now(),
+  ): Promise<Array<ReliabilityScenario & { parameters?: ScenarioParameters; runs: ReliabilityRun[] }>> {
     const result = await this.db.query(
       `SELECT * FROM (
          SELECT *, ROW_NUMBER() OVER (PARTITION BY scenario_id ORDER BY started_at DESC) AS position
@@ -73,6 +78,7 @@ export class ReliabilityService {
     const runs = result.rows.map((row) => this.toRun(row, now));
     return RELIABILITY_SCENARIOS.map((scenario) => ({
       ...scenario,
+      parameters: SCENARIO_PARAMETERS[scenario.id],
       runs: runs.filter((run) => run.scenarioId === scenario.id),
     }));
   }
@@ -109,13 +115,14 @@ export class ReliabilityService {
     return { enabled, online, capabilities: online ? row.capabilities : [] };
   }
 
-  async request(scenarioId: string): Promise<{ runId: string }> {
+  async request(scenarioId: string, requested?: unknown): Promise<{ runId: string }> {
     if (!this.runsEnabled()) {
       throw new ForbiddenException({ code: 'RUNS_DISABLED', message: 'Starting runs from this page is disabled' });
     }
     if (!RELIABILITY_SCENARIOS.some((scenario) => scenario.id === scenarioId)) {
       throw new BadRequestException('unknown scenarioId');
     }
+    const params = resolveParameters(scenarioId, requested ?? {});
     const runner = await this.runner();
     if (runner.online && !runner.capabilities.includes(scenarioId)) {
       throw new BadRequestException('The connected runner cannot run this scenario');
@@ -127,15 +134,15 @@ export class ReliabilityService {
     );
     const runId = `${scenarioId}-${randomUUID().slice(0, 12)}`;
     const inserted = await this.db.query(
-      `INSERT INTO support.reliability_runs (run_id, scenario_id, status, target)
-       SELECT $1, $2, 'QUEUED', $3
+      `INSERT INTO support.reliability_runs (run_id, scenario_id, status, target, params)
+       SELECT $1, $2, 'QUEUED', $3, $5::jsonb
        WHERE NOT EXISTS (
          SELECT 1 FROM support.reliability_runs
          WHERE status = 'QUEUED' OR (status = 'RUNNING' AND updated_at >= NOW() - make_interval(secs => $4))
        )
        ON CONFLICT DO NOTHING
        RETURNING run_id`,
-      [runId, scenarioId, 'waiting for runner', STALE_AFTER_MS / 1000],
+      [runId, scenarioId, 'waiting for runner', STALE_AFTER_MS / 1000, JSON.stringify(params)],
     );
     if (inserted.rows.length === 0) {
       throw new ConflictException({ code: 'RUN_IN_PROGRESS', message: 'Another run is queued or running' });
@@ -164,14 +171,14 @@ export class ReliabilityService {
          WHERE status = 'QUEUED' AND scenario_id = ANY($3::text[])
          ORDER BY started_at LIMIT 1 FOR UPDATE SKIP LOCKED
        )
-       RETURNING run_id, scenario_id`,
+       RETURNING run_id, scenario_id, params`,
       [heartbeat.target, heartbeat.commitSha ?? null, heartbeat.capabilities],
     );
     const row = claimed.rows[0];
-    return row ? { runId: row.run_id, scenarioId: row.scenario_id } : null;
+    return row ? { runId: row.run_id, scenarioId: row.scenario_id, params: row.params ?? {} } : null;
   }
 
-  private runsEnabled(): boolean {
+  runsEnabled(): boolean {
     return process.env.RELIABILITY_RUNS_ENABLED === 'true';
   }
 
@@ -208,6 +215,7 @@ export class ReliabilityService {
           : (row.note ?? undefined),
       metrics: row.metrics,
       checks: row.checks,
+      params: row.params ?? {},
       startedAt: new Date(row.started_at).toISOString(),
       updatedAt: updatedAt.toISOString(),
     };

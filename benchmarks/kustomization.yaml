@@ -6,6 +6,7 @@ configMapGenerator:
     files:
       - bench_common.py
       - reliability.py
+      - reliability_control.py
       - reliability_cluster.py
       - reliability_core.py
       - reliability_faults.py

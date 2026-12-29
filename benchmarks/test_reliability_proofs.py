@@ -284,44 +284,32 @@ class ColdStart(Patched):
 
 
 class ServiceKill(Outage):
-    def scenario(self, killed, after="b", instances=("one",), **overrides):
-        self.patch("containers", return_value=list(instances))
-        self.docker = self.patch("docker")
-        self.patch("container_state", side_effect=[
-            {"StartedAt": "a", "Running": True}, killed, {"StartedAt": after, "Running": True}])
+    def scenario(self, replicas=("one",), after="b", **overrides):
+        before = {("catalog-pricing-service", name): {"startedAt": "a"} for name in replicas}
+        now = {key: {"startedAt": after if key[1] == replicas[0] else "a"} for key in before}
+        self.inject = self.patch("inject")
+        self.patch("snapshot", side_effect=[before, *[now] * 100])
+        self.patch("wait_until", side_effect=lambda condition: 2.0 if condition() else None)
         return outages.service_kill(self.run_for("service-kill", **overrides))
 
-    dead = {"Running": False, "ExitCode": 137, "StartedAt": "a"}
+    def test_crashes_one_instance_through_the_fault_control(self):
+        self.assertTrue(all(verdicts(self.scenario()).values()))
+        self.assertEqual(("catalog-pricing-service", "crash"), self.inject.call_args.args[1:])
+        self.assertEqual({"instance": "one"}, self.inject.call_args.kwargs)
 
-    def test_sends_sigkill_then_starts_the_service_again(self):
-        self.assertTrue(all(verdicts(self.scenario(self.dead)).values()))
-        self.assertEqual([("kill", "-s", "SIGKILL", "one"), ("start", "one")],
-                         [c.args[1:] for c in self.docker.call_args_list])
-
-    def test_only_one_of_several_instances_is_killed_and_the_rest_must_take_over(self):
-        checks = verdicts(self.scenario(self.dead, instances=("one", "two")))
-        self.assertTrue(checks["otherInstancesTakeOver"])
-        self.assertNotIn("two", [argument for c in self.docker.call_args_list for argument in c.args[1:]])
+    def test_the_other_instances_must_take_over(self):
+        self.assertTrue(verdicts(self.scenario(replicas=("one", "two")))["otherInstancesTakeOver"])
+        self.inject.assert_called_once()
 
     def test_fails_when_requests_fail_while_another_instance_is_running(self):
         self.patch("read_traffic", return_value=Traffic(latencies=[1.0], failures=1, total=2, seconds=1.0))
-        self.assertFalse(verdicts(self.scenario(self.dead, instances=("one", "two")))["otherInstancesTakeOver"])
+        self.assertFalse(verdicts(self.scenario(replicas=("one", "two")))["otherInstancesTakeOver"])
 
     def test_a_single_instance_has_nothing_to_take_over(self):
-        self.assertNotIn("otherInstancesTakeOver", verdicts(self.scenario(self.dead)))
-
-    def test_an_older_launch_flag_cannot_replace_the_kill(self):
-        self.assertTrue(all(verdicts(self.scenario(self.dead, kill_command="restart")).values()))
-        self.shell.assert_not_called()
-        self.assertEqual("kill", self.docker.call_args_list[0].args[1])
-
-    def test_errors_and_starts_the_service_when_the_kill_did_not_land(self):
-        with self.assertRaises(FaultNotProven):
-            self.scenario({"Running": True, "ExitCode": 0, "StartedAt": "a"})
-        self.assertEqual("start", self.docker.call_args.args[1])
+        self.assertNotIn("otherInstancesTakeOver", verdicts(self.scenario()))
 
     def test_fails_when_the_process_is_not_new(self):
-        self.assertFalse(verdicts(self.scenario(self.dead, after="a"))["processRestarted"])
+        self.assertFalse(verdicts(self.scenario(after="a"))["processRestarted"])
 
 
 if __name__ == "__main__":

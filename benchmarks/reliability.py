@@ -18,7 +18,7 @@ from reliability_core import (
     READ_PATH, Run, check, drive, http_call, in_parallel,
     new_buyer, place_order, server_errors, shell, target_sku, traffic_checks, Traffic,
 )
-from reliability_faults import FAULT_SCENARIOS, NEEDS_COMPOSE
+from reliability_faults import FAULT_SCENARIOS, NEEDS_COMPOSE, NEEDS_CONTROL
 from reliability_outages import (
     broker_outage, database_outage, inventory_outage, mongo_outage, payment_outage, redis_outage, search_outage,
     service_kill,
@@ -36,28 +36,34 @@ def load_profile(run: Run, stages: list[tuple[int, float]]) -> tuple[dict[str, f
         combined.latencies += stage.latencies
         combined.failures += stage.failures
         combined.total += stage.total
+        combined.rate_limited += stage.rate_limited
         combined.seconds += stage.seconds
         run.report("RUNNING", int(100 * (index + 1) / (len(stages) + 1)), combined.metrics())
     return combined.metrics(), traffic_checks(combined)
 
 
+def base_rate(run: Run) -> int:
+    return run.params.get("rps") or run.options.rps
+
+
 def step_load(run: Run):
-    rps = run.options.rps
-    return load_profile(run, [(rps, 20), (rps * 2, 20), (rps * 4, 20)])
+    rps, seconds = base_rate(run), (run.params.get("durationSeconds") or 60) / 3
+    return load_profile(run, [(rps, seconds), (rps * 2, seconds), (rps * 4, seconds)])
 
 
 def spike(run: Run):
-    rps = run.options.rps
-    return load_profile(run, [(rps, 15), (rps * 10, 15), (rps, 15)])
+    rps, seconds = base_rate(run), (run.params.get("durationSeconds") or 45) / 3
+    return load_profile(run, [(rps, seconds), (rps * 10, seconds), (rps, seconds)])
 
 
 def soak(run: Run):
-    slices = max(1, run.options.soak_minutes)
-    return load_profile(run, [(run.options.rps, 60)] * slices)
+    requested = run.params.get("durationSeconds")
+    slices = max(1, requested // 60 if requested else run.options.soak_minutes)
+    return load_profile(run, [(base_rate(run), 60)] * slices)
 
 
 def breakpoint_search(run: Run):
-    highest, metrics, rps = 0, {}, run.options.rps
+    highest, metrics, rps = 0, {}, base_rate(run)
     for level in range(6):
         traffic = drive(run.options.url + READ_PATH, rps, 15)
         if not all(item["passed"] for item in traffic_checks(traffic)):
@@ -65,7 +71,7 @@ def breakpoint_search(run: Run):
         highest, metrics, rps = rps, traffic.metrics(), rps * 2
         run.report("RUNNING", int(100 * (level + 1) / 7), metrics)
     return {**metrics, "highestPassingRps": highest}, [
-        check("sustainedRps", f">= {run.options.rps} rps", f"{highest} rps", highest >= run.options.rps)
+        check("sustainedRps", f">= {base_rate(run)} rps", f"{highest} rps", highest >= base_rate(run))
     ]
 
 
@@ -180,7 +186,7 @@ def flags(options: argparse.Namespace, *names: str) -> list[str]:
 def missing(options: argparse.Namespace, scenario_id: str) -> list[str]:
     needs = {
         "zero-downtime-deploy": ("deploy_command",),
-        "service-kill": ("compose",),
+        "service-kill": ("report_url",),
         "database-outage": ("database_stop", "database_start", "compose"),
         "redis-outage": ("redis_stop", "redis_start"),
         "broker-outage": ("broker_stop", "broker_start", "compose"),
@@ -193,7 +199,8 @@ def missing(options: argparse.Namespace, scenario_id: str) -> list[str]:
             *NEEDS_COMPOSE, "mongo-outage", "search-outage", "payment-outage", "inventory-outage", "hung-upstream",
             "connection-exhaustion", "poison-message")},
     }
-    absent = flags(options, *needs.get(scenario_id, ()))
+    control = ("report_url",) if scenario_id in NEEDS_CONTROL else ()
+    absent = flags(options, *control, *needs.get(scenario_id, ()))
     if scenario_id == "bad-release-rollback":
         if not flags(options, "bad_release_tag"):
             absent += flags(options, "compose", "release_env_file")
@@ -214,7 +221,7 @@ def capabilities(options: argparse.Namespace) -> list[str]:
             if refusal(options.environment, options.url, scenario_id) or not missing(options, scenario_id)]
 
 
-def claim(options: argparse.Namespace, busy: bool = False) -> dict[str, str] | None:
+def claim(options: argparse.Namespace, busy: bool = False) -> dict[str, Any] | None:
     code, body, _ = http_call(
         "POST", f"{options.report_url}/backoffice/reliability/claim",
         {"target": options.url, "commitSha": options.commit, "capabilities": capabilities(options), "busy": busy},
@@ -241,7 +248,7 @@ def watch(options: argparse.Namespace, heartbeat_seconds: float = 3.0) -> None:
         if claimed:
             busy.set()
             try:
-                execute(options, claimed["scenarioId"], claimed["runId"])
+                execute(options, claimed["scenarioId"], claimed["runId"], claimed.get("params"))
             finally:
                 busy.clear()
         time.sleep(heartbeat_seconds)
@@ -291,8 +298,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return options
 
 
-def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> tuple[str, str]:
-    run = Run(options, scenario_id, run_id)
+def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = None,
+            params: dict[str, Any] | None = None) -> tuple[str, str]:
+    run = Run(options, scenario_id, run_id, params)
     reason = refusal(options.environment, options.url, scenario_id)
     if not reason and missing(options, scenario_id):
         reason = f"not configured: needs {' and '.join(missing(options, scenario_id))}"

@@ -159,14 +159,14 @@ class OutboxMetric(Patched):
 
 
 class Capabilities(unittest.TestCase):
-    def test_restart_and_backlog_proofs_need_compose(self):
-        offered = reliability.capabilities(options(compose=None))
-        self.assertNotIn("service-kill", offered)
+    def test_a_service_kill_needs_only_the_fault_control(self):
+        offered = reliability.capabilities(options(compose=None, report_url="http://backoffice/api/v1"))
+        self.assertIn("service-kill", offered)
         self.assertNotIn("broker-outage", offered)
         self.assertIn("redis-outage", offered)
 
     def test_offers_all_three_with_compose(self):
-        offered = reliability.capabilities(options())
+        offered = reliability.capabilities(options(report_url="http://backoffice/api/v1"))
         self.assertLessEqual({"service-kill", "redis-outage", "broker-outage"}, set(offered))
 
 

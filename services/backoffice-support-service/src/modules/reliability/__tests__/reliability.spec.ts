@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { DatabaseService } from '../../../database/database.service';
+import { FaultControlService } from '../fault-control.service';
 import { ReliabilityController } from '../reliability.controller';
 import { ReliabilityService, RunReport } from '../reliability.service';
 import { RELIABILITY_SCENARIOS } from '../scenarios';
@@ -53,13 +54,13 @@ describe('reliability runs', () => {
   });
 
   it('answers with the scenario list as the envelope data', async () => {
-    const result = await new ReliabilityController(serviceWith().service).overview();
+    const result = await new ReliabilityController(serviceWith().service, new FaultControlService()).overview();
 
     expect(Array.isArray(result.data)).toBe(true);
   });
 
   it('accepts reports only from the runner', async () => {
-    const controller = new ReliabilityController(serviceWith().service);
+    const controller = new ReliabilityController(serviceWith().service, new FaultControlService());
 
     await expect(controller.record({ user: { isInternal: false } }, 'run-00001', running)).rejects.toThrow(ForbiddenException);
     await expect(controller.record({ user: { isInternal: true } }, 'run-00001', running)).resolves.toMatchObject({ data: { runId: 'run-00001' } });
@@ -104,7 +105,7 @@ describe('reliability runs', () => {
     it('hands the queued run to the runner only', async () => {
       process.env.RELIABILITY_RUNS_ENABLED = 'true';
       const { service } = serviceAnswering([], [{ run_id: 'spike-1', scenario_id: 'spike' }]);
-      const controller = new ReliabilityController(service);
+      const controller = new ReliabilityController(service, new FaultControlService());
       const heartbeat = { target: 'http://lab', capabilities: ['spike'] };
 
       await expect(controller.claim({ user: { isInternal: false } }, heartbeat)).rejects.toThrow(ForbiddenException);

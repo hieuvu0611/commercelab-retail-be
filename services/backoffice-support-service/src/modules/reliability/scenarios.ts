@@ -22,6 +22,7 @@ const SAME_PROCESS = criterion('noRestart', 'same process');
 const RECOVERS = criterion('recovers', '<= 60 s');
 const HEALTHY = criterion('healthyAfterwards', '0 failed');
 const RECOVERY = [RECOVERS, HEALTHY];
+const STRESSED = criterion('targetsStressed', 'every chosen instance');
 const BROWSING = criterion('browsingUnaffected', '0 failed');
 const READS_UNAVAILABLE = criterion('readsAnswer503', '503 DEPENDENCY_UNAVAILABLE');
 const CHECKOUT = [criterion('checkoutRefused', '503 DEPENDENCY_UNAVAILABLE'), criterion('checkoutRecovers', '201')];
@@ -46,12 +47,12 @@ export const RELIABILITY_SCENARIOS: readonly ReliabilityScenario[] = [
     id: 'duplicate-webhook', category: 'CONSISTENCY', critical: true,
     checks: [criterion('capturedOnce', 'exactly the order total'), criterion('allAcknowledged', '0 rejected')],
   },
-  { id: 'memory-pressure', category: 'RESOURCE', critical: true, checks: [...TRAFFIC, SAME_PROCESS, HEALTHY] },
+  { id: 'memory-pressure', category: 'RESOURCE', critical: true, checks: [STRESSED, ...TRAFFIC, SAME_PROCESS, HEALTHY] },
   {
     id: 'memory-exhaustion', category: 'RESOURCE', critical: true,
     checks: [criterion('killedAndRestarted', 'new process'), ...RECOVERY],
   },
-  { id: 'cpu-saturation', category: 'RESOURCE', critical: true, checks: [...TRAFFIC, SAME_PROCESS, HEALTHY] },
+  { id: 'cpu-saturation', category: 'RESOURCE', critical: true, checks: [STRESSED, ...TRAFFIC, SAME_PROCESS, HEALTHY] },
   {
     id: 'zero-downtime-deploy', category: 'DEPLOYMENT', critical: true, requiresKubernetes: true,
     checks: [criterion('zeroFailedRequests', '0 failed')],

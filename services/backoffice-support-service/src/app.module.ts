@@ -20,6 +20,7 @@ import { ObservabilityController } from './modules/observability/observability.c
 import { ObservabilityService } from './modules/observability/observability.service';
 import { ReliabilityController } from './modules/reliability/reliability.controller';
 import { ReliabilityService } from './modules/reliability/reliability.service';
+import { FaultControlService } from './modules/reliability/fault-control.service';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { ExceptionalRefundsService } from './modules/exceptional-refunds/exceptional-refunds.service';
 
@@ -45,6 +46,7 @@ import { ExceptionalRefundsService } from './modules/exceptional-refunds/excepti
     ClickhouseAnalyticsService,
     ObservabilityService,
     ReliabilityService,
+    FaultControlService,
   ],
 })
 export class AppModule {}
