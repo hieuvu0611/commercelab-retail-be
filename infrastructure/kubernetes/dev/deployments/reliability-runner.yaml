@@ -32,10 +32,10 @@ spec:
         command: ["/bin/sh", "-c"]
         args:
           - |
-            if [ "$RELIABILITY_RUNS_ENABLED" = "true" ]; then
+            if [ "$RELIABILITY_IN_CLUSTER_RUNNER" = "true" ]; then
               exec python3 -B -u /runner/reliability.py --watch
             fi
-            echo "reliability runs are disabled"
+            echo "the in-cluster runner is off, start the runner from your machine"
             exec sleep infinity
         envFrom:
           - configMapRef:
