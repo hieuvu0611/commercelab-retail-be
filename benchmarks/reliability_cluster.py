@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
-import shlex
 import subprocess
 import threading
 import time
 from typing import Any, Callable
 
-from reliability_core import READ_PATH, FaultNotProven, Run, check, drive, traffic_checks
+from reliability_core import READ_PATH, FaultNotProven, Run, Unsupported, check, drive, traffic_checks
 from reliability_faults import Result, healthy_check, read_traffic, recovery_check, wait_healthy
+from reliability_orchestrator import command, get, kubectl, kubectl_arguments, label_selector, namespace
 from reliability_profile import service, setting
 
 UNREADY_PATH = "/drill-never-ready"
@@ -24,10 +24,6 @@ CONTROL_PLANE_LABEL = "node-role.kubernetes.io/control-plane"
 DRAINED_ROLES = ("gateway", "catalog", "order")
 
 
-def command(arguments: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(arguments, capture_output=True, text=True)
-
-
 def while_serving(run: Run, action: Callable[[], Any], rps: int | None = None) -> tuple[Any, Any]:
     done = threading.Event()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -37,28 +33,6 @@ def while_serving(run: Run, action: Callable[[], Any], rps: int | None = None) -
         finally:
             done.set()
         return result, traffic.result()
-
-
-def kubectl_arguments(run: Run, *arguments: str) -> list[str]:
-    tokens = shlex.split(run.options.kubectl)
-    if not any(token == "--context" or token.startswith("--context=") for token in tokens):
-        raise RuntimeError("--kubectl must name the cluster with --context, the current context is never used")
-    return [*tokens, *arguments]
-
-
-def kubectl(run: Run, *arguments: str) -> str:
-    done = command(kubectl_arguments(run, *arguments))
-    if done.returncode:
-        raise RuntimeError(f"kubectl {' '.join(arguments)} failed: {done.stderr.strip()}")
-    return done.stdout
-
-
-def namespace() -> str:
-    return setting("NAMESPACE", "commercelab-retail")
-
-
-def get(run: Run, *arguments: str, within: str | None = None) -> dict[str, Any]:
-    return json.loads(kubectl(run, "-n", within or namespace(), "get", *arguments, "-o", "json"))
 
 
 def ready_replicas(run: Run, deployment: str) -> int:
@@ -100,7 +74,7 @@ def bad_release_kubernetes(run: Run) -> Result:
     kubectl(run, "-n", namespace(), "patch", "deployment", name, "--type", "json", "-p", json.dumps(patch))
     try:
         rollout, during = while_serving(run, lambda: rollout_status(run, name, BAD_ROLLOUT_TIMEOUT))
-        stuck = [pod for pod in get(run, "pods", "-l", f"app={name}")["items"]
+        stuck = [pod for pod in get(run, "pods", "-l", label_selector(original))["items"]
                  if probes_drill_path(pod) and pod["status"]["phase"] == "Running" and condition_is(pod, "Ready", "False")]
         if rollout.returncode == 0 or not stuck:
             raise FaultNotProven(f"the unready version of {name} did not stall the rollout")
@@ -164,7 +138,9 @@ def schedulable_workers(run: Run) -> list[str]:
 
 
 def pods_of(run: Run, deployments: list[str]) -> list[dict[str, Any]]:
-    return [pod for pod in get(run, "pods")["items"] if pod["metadata"].get("labels", {}).get("app") in deployments]
+    selectors = [get(run, "deployment", name)["spec"]["selector"]["matchLabels"] for name in deployments]
+    return [pod for pod in get(run, "pods")["items"]
+            if any(selector.items() <= pod["metadata"].get("labels", {}).items() for selector in selectors)]
 
 
 def set_minimum(run: Run, autoscaler: str, replicas: int) -> None:
@@ -197,15 +173,17 @@ def drain_and_observe(run: Run, deployments: list[str], node: str) -> Result:
 
 
 def node_drain(run: Run) -> Result:
+    workers = schedulable_workers(run)
+    if len(workers) < 2:
+        raise Unsupported(f"unsupported on this cluster: a drain needs 2 schedulable worker nodes, found {len(workers)}")
     deployments = [service(role) for role in DRAINED_ROLES]
     autoscalers = {f"{name}-hpa": get(run, "hpa", f"{name}-hpa")["spec"] for name in deployments}
     if any(spec["maxReplicas"] < 2 for spec in autoscalers.values()):
         raise FaultNotProven("every drained service needs an autoscaler allowing 2 replicas")
-    workers = schedulable_workers(run)
-    if len(workers) < 2:
-        raise FaultNotProven(f"a drain needs 2 schedulable worker nodes, found {len(workers)}")
     stores = get(run, "pods", within=setting("INFRA_NAMESPACE", "commercelab-infra"))["items"]
-    protected = {pod["spec"].get("nodeName") for pod in stores}
+    stateful = [pod for pod in get(run, "pods")["items"]
+                if any(owner["kind"] == "StatefulSet" for owner in pod["metadata"].get("ownerReferences", []))]
+    protected = {pod["spec"].get("nodeName") for pod in [*stores, *stateful]}
     try:
         for name in autoscalers:
             set_minimum(run, name, 2)

@@ -4,6 +4,7 @@ from unittest import mock
 
 import reliability
 import reliability_outages as outages
+import reliability_proof as proof
 from reliability_core import Run, Traffic
 
 
@@ -145,7 +146,9 @@ class BrokerOutage(Patched):
 
 class OutboxMetric(Patched):
     def read(self, text):
-        self.patch("compose", return_value=text)
+        patcher = mock.patch.object(proof, "compose", return_value=text)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return outages.outbox_pending(self.run_for("broker-outage"), "order-checkout-service", 8083)
 
     def test_reads_the_gauge(self):

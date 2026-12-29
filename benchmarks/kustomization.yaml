@@ -12,6 +12,7 @@ configMapGenerator:
       - reliability_faults.py
       - reliability_large_data.py
       - reliability_local.py
+      - reliability_orchestrator.py
       - reliability_outages.py
       - reliability_profile.py
       - reliability_proof.py

@@ -73,9 +73,9 @@ class Outage(Patched):
     module = outages
 
     def setUp(self):
-        self.compose = self.patch("compose", return_value="")
+        self.compose = self.patch("compose", proof, return_value="")
         self.shell = self.patch("shell")
-        self.stopped = self.patch("require_stopped")
+        self.stopped = self.patch("require_stopped", proof)
         self.patch("read_traffic", side_effect=healthy)
         self.patch("wait_healthy", return_value=1.0)
         self.patch("RECOVERY_LIMIT_SECONDS", new=0.05)
@@ -241,7 +241,7 @@ class ForgedTokens(Patched):
 
 class BackupRestore(Patched):
     def scenario(self, source, restored):
-        self.compose = self.patch("compose", return_value=f"noise\nsource={source}\nrestored={restored}\n")
+        self.compose = self.patch("compose", proof, return_value=f"noise\nsource={source}\nrestored={restored}\n")
         return faults.backup_restore(self.run_for("backup-restore"))
 
     def test_compares_counts_taken_from_the_dumped_snapshot(self):
@@ -262,9 +262,9 @@ class BackupRestore(Patched):
 
 class ColdStart(Patched):
     def scenario(self, started, ready=1.0, clock=(100.0, 112.0)):
-        self.compose = self.patch("compose", return_value="")
-        self.patch("require_stopped")
-        self.patch("state", side_effect=[{"StartedAt": value} for value in started])
+        self.compose = self.patch("compose", proof, return_value="")
+        self.patch("require_stopped", proof)
+        self.patch("state", proof, side_effect=[{"StartedAt": value} for value in started])
         self.patch("wait_healthy", return_value=ready)
         self.patch("read_traffic", side_effect=healthy)
         self.patch("time").perf_counter.side_effect = list(clock)

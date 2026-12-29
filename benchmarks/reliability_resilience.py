@@ -16,8 +16,8 @@ from reliability_core import (
     target_sku, wait_until,
 )
 from reliability_faults import Result, healthy_check, read_traffic, recovery_check, wait_healthy
+from reliability_orchestrator import stack, uses_kubernetes
 from reliability_profile import is_loopback, service, setting
-from reliability_proof import compose, state
 
 UPSTREAM_TIMEOUT_SECONDS = "30"
 HUNG_ANSWER_MARGIN_SECONDS = 2.0
@@ -91,8 +91,15 @@ def certificate_expiry(run: Run) -> Result:
     return metrics, checks
 
 
+def disk_report(run: Run) -> str:
+    if run.options.disk_command or not uses_kubernetes(run):
+        return subprocess.run(shlex.split(run.options.disk_command), check=True, capture_output=True, text=True,
+                              timeout=30).stdout
+    return stack(run).execute(service("postgres"), "df", "-Pk", "/", "/var/lib/postgresql/data")
+
+
 def disk_space(run: Run) -> Result:
-    output = subprocess.run(shlex.split(run.options.disk_command), check=True, capture_output=True, text=True, timeout=30).stdout
+    output = disk_report(run)
     checks, metrics = [], {}
     for line in output.splitlines()[1:]:
         columns = line.split(None, 5)
@@ -116,16 +123,16 @@ def hung_upstream(run: Run) -> Result:
     baseline = http_call("GET", url + READ_PATH)[0]
     if baseline != 200:
         raise RuntimeError(f"the catalogue must answer before it is paused, got {baseline}")
-    compose(run, "pause", name)
+    target = stack(run)
+    target.pause(name)
     try:
-        if not state(run, name).get("Paused"):
-            raise FaultNotProven(f"{name} is not paused")
+        target.require_paused(name)
         with concurrent.futures.ThreadPoolExecutor(max_workers=HUNG_REQUESTS) as pool:
             replies = list(pool.map(lambda _: http_call("GET", url + READ_PATH, timeout=upstream + HUNG_CLIENT_MARGIN_SECONDS),
                                     range(HUNG_REQUESTS)))
         gateway = http_call("GET", f"{url}/health")[0]
     finally:
-        compose(run, "unpause", name)
+        target.unpause(name)
     recovery = wait_healthy(run)
     after = read_traffic(run, 5)
     statuses = sorted({status for status, _, _ in replies})
@@ -141,14 +148,14 @@ def hung_upstream(run: Run) -> Result:
 
 
 def sql(run: Run, statement: str) -> str:
-    return compose(run, "exec", "-T", service("postgres"), "psql", "-U", setting("DATABASE_SUPERUSER", "postgres"),
-                   "-d", setting("DATABASE", "commerce_lab"), "-v", "ON_ERROR_STOP=1", "-Atc", statement).strip()
+    return stack(run).execute(service("postgres"), "psql", "-U", setting("DATABASE_SUPERUSER", "postgres"),
+                              "-d", setting("DATABASE", "commerce_lab"), "-v", "ON_ERROR_STOP=1", "-Atc", statement).strip()
 
 
 def role_refused(run: Run, role: str) -> bool:
     try:
-        compose(run, "exec", "-T", service("postgres"), "psql", "-U", role, "-d", setting("DATABASE", "commerce_lab"),
-                "-Atc", "SELECT 1")
+        stack(run).execute(service("postgres"), "psql", "-U", role, "-d", setting("DATABASE", "commerce_lab"),
+                           "-Atc", "SELECT 1")
     except subprocess.CalledProcessError as error:
         return "too many connections" in (error.stderr or "")
     return False
@@ -185,8 +192,7 @@ def connection_exhaustion(run: Run) -> Result:
 
 
 def rpk(run: Run, *arguments: str) -> str:
-    return compose(run, "exec", "-T", service("redpanda"), "rpk", *arguments, "--brokers",
-                   setting("BROKERS", "redpanda:9092"))
+    return stack(run).execute(service("redpanda"), "rpk", *arguments, "--brokers", setting("BROKERS", "redpanda:9092"))
 
 
 def committed_offset(run: Run, group: str, topic: str, partition: str) -> int:
@@ -200,9 +206,9 @@ def committed_offset(run: Run, group: str, topic: str, partition: str) -> int:
 def poison_message(run: Run) -> Result:
     topic, group = setting("POISON_TOPIC", POISON_TOPIC), setting("POISON_GROUP", POISON_GROUP)
     buyer = new_buyer(run, target_sku(run))
-    produced = compose(run, "exec", "-T", service("redpanda"), "sh", "-c",
-                       f"echo 'poison-{run.run_id}' | rpk topic produce {shlex.quote(topic)} "
-                       f"--brokers {shlex.quote(setting('BROKERS', 'redpanda:9092'))}")
+    produced = stack(run).execute(service("redpanda"), "sh", "-c",
+                                  f"echo 'poison-{run.run_id}' | rpk topic produce {shlex.quote(topic)} "
+                                  f"--brokers {shlex.quote(setting('BROKERS', 'redpanda:9092'))}")
     written = re.search(r"partition (\d+) at offset (\d+)", produced)
     if not written:
         raise FaultNotProven(f"the poison message was not written: {produced.strip()!r}")
@@ -211,7 +217,7 @@ def poison_message(run: Run) -> Result:
     moved = wait_until(lambda: committed_offset(run, group, topic, partition) > offset + 1, RECOVERY_LIMIT_SECONDS)
     committed = committed_offset(run, group, topic, partition)
     parked = f"PARKED {topic} offset {offset} in "
-    logged = parked in compose(run, "logs", "--no-color", "--since", "5m", service("ledger"))
+    logged = parked in stack(run).logs(service("ledger"), "5m")
     return {"poisonOffset": offset, "committedOffset": committed}, [
         check("laterOrderAccepted", "201", code, code == 201),
         check("consumerContinues", f"{group} commits past offset {offset + 1}", committed, moved is not None),

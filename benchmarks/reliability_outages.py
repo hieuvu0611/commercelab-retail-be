@@ -1,18 +1,19 @@
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import time
 import urllib.parse
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from reliability_core import (
     READ_PATH, RECOVERY_LIMIT_SECONDS, FaultNotProven, Run, Traffic, check, http_call, new_buyer, place_order, shell, target_sku, wait_until,
 )
 from reliability_control import chosen_services, inject, restarted, snapshot
 from reliability_faults import Result, healthy_check, read_traffic, recovery_check, wait_healthy
+from reliability_orchestrator import stack, stopped
 from reliability_profile import port, service
-from reliability_proof import compose, require_stopped
 
 OUTBOX_GAUGE = "commercelab_outbox_pending_rows{"
 POLL_SECONDS = 1.0
@@ -22,10 +23,21 @@ PROBES = 5
 Shopper = tuple[dict[str, str], dict[str, str]]
 
 
-def require(run: Run, *names: str) -> None:
-    missing = [f"--{name.replace('_', '-')}" for name in names if not getattr(run.options, name)]
-    if missing:
-        raise RuntimeError(f"needs {' and '.join(missing)}")
+@contextlib.contextmanager
+def outage(run: Run, role: str, stop_command: str | None, start_command: str | None,
+           prove: bool = False) -> Iterator[None]:
+    name = service(role)
+    if not (stop_command and start_command):
+        with stopped(stack(run), name):
+            yield
+        return
+    shell(stop_command)
+    try:
+        if prove:
+            stack(run).require_stopped(name)
+        yield
+    finally:
+        shell(start_command)
 
 
 def wait_until(probe: Callable[[], bool], every: float | None = None) -> float | None:
@@ -94,27 +106,17 @@ def require_readable(run: Run) -> None:
 
 
 def database_outage(run: Run) -> Result:
-    require(run, "database_stop", "database_start", "compose")
     require_readable(run)
-    shell(run.options.database_stop)
-    try:
-        require_stopped(run, service("postgres"))
+    with outage(run, "postgres", run.options.database_stop, run.options.database_start, prove=True):
         during = probe_reads(run)
-    finally:
-        shell(run.options.database_start)
     recovery = wait_healthy(run)
     after = read_traffic(run, 5)
     return after.metrics(), [reads_503_check(during), recovery_check(recovery), healthy_check(after)]
 
 
 def while_stopped(run: Run, role: str, observe: Callable[[], Any]) -> Any:
-    name = service(role)
-    compose(run, "stop", name)
-    try:
-        require_stopped(run, name)
+    with stopped(stack(run), service(role)):
         return observe()
-    finally:
-        compose(run, "start", name)
 
 
 def mongo_outage(run: Run) -> Result:
@@ -236,17 +238,13 @@ def redis_checks(login: int, cart: int, during: Traffic, recovery: float | None,
 
 
 def redis_outage(run: Run) -> Result:
-    require(run, "redis_stop", "redis_start")
     shopper = register_shopper(run)
     baseline = redis_statuses(run, shopper)
     if baseline != (200, 200):
         raise RuntimeError(f"sign-in and cart must work before the outage, got {baseline}")
-    shell(run.options.redis_stop)
-    try:
+    with outage(run, "redis", run.options.redis_stop, run.options.redis_start):
         during = read_traffic(run, 10)
         login, cart = redis_statuses(run, shopper)
-    finally:
-        shell(run.options.redis_start)
     recovery = wait_until(lambda: redis_statuses(run, shopper) == (200, 200))
     after = read_traffic(run, 5)
     metrics = {**after.metrics(), "failuresDuringOutage": during.failures,
@@ -255,7 +253,7 @@ def redis_outage(run: Run) -> Result:
 
 
 def outbox_pending(run: Run, name: str, listens: int) -> float:
-    text = compose(run, "exec", "-T", name, "wget", "-qO-", f"http://localhost:{listens}/metrics")
+    text = stack(run).execute(name, "wget", "-qO-", f"http://localhost:{listens}/metrics")
     for line in text.splitlines():
         if line.startswith(OUTBOX_GAUGE):
             try:
@@ -304,13 +302,9 @@ def broker_checks(code: int, baseline: float, peak: float, drained: float | None
 
 
 def broker_outage(run: Run) -> Result:
-    require(run, "broker_stop", "broker_start", "compose")
     buyer = new_buyer(run, target_sku(run))
-    shell(run.options.broker_stop)
-    try:
+    with outage(run, "redpanda", run.options.broker_stop, run.options.broker_start):
         code, baseline, peak = order_during_outage(run, buyer)
-    finally:
-        shell(run.options.broker_start)
     drained = wait_until(lambda: outboxes_drained(run))
     recovery = wait_healthy(run)
     after = read_traffic(run, 5)

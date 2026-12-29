@@ -10,6 +10,7 @@ from typing import Any
 import reliability_cluster as cluster
 from reliability_core import FaultNotProven, Run, check, new_buyer, place_order, target_sku, traffic_checks
 from reliability_faults import Result, healthy_check, read_traffic, recovery_check, wait_healthy
+from reliability_orchestrator import Kubernetes, uses_kubernetes
 from reliability_profile import setting
 from reliability_proof import compose
 from reliability_resilience import sql
@@ -144,20 +145,33 @@ def schema_versions(run: Run) -> dict[str, int]:
     return {schema: int(version) for schema, version in pairs}
 
 
+def running_apps(run: Run) -> dict[str, str]:
+    if uses_kubernetes(run):
+        return Kubernetes(run).app_instances(setting("APP_SERVICES", APP_SERVICES).split())
+    return app_rows(run, "{{.Service}} {{.ID}} {{.Image}}")
+
+
+def migrate_next_release(run: Run) -> str | None:
+    if not run.options.next_migrate_command and uses_kubernetes(run):
+        Kubernetes(run).migrate(run.options.next_migrate_image)
+        return None
+    done = cluster.command(shlex.split(run.options.next_migrate_command))
+    return done.stderr.strip()[-400:] if done.returncode else None
+
+
 def migration_compatibility(run: Run) -> Result:
     versions = schema_versions(run)
-    containers = app_rows(run, "{{.Service}} {{.ID}} {{.Image}}")
+    containers = running_apps(run)
     if not versions or not containers:
         raise FaultNotProven("no migrated schema or no running application was found")
-    migrate = shlex.split(run.options.next_migrate_command)
-    done, during = cluster.while_serving(run, lambda: cluster.command(migrate))
-    if done.returncode:
-        raise RuntimeError(f"the next release's migrations failed: {done.stderr.strip()[-400:]}")
+    failure, during = cluster.while_serving(run, lambda: migrate_next_release(run))
+    if failure is not None:
+        raise RuntimeError(f"the next release's migrations failed: {failure}")
     advanced = {schema: f"{versions.get(schema, 0)}->{version}" for schema, version in schema_versions(run).items()
                 if version > versions.get(schema, 0)}
     if not advanced:
         raise FaultNotProven("no schema version advanced, so no new migration was exercised")
-    if app_rows(run, "{{.Service}} {{.ID}} {{.Image}}") != containers:
+    if running_apps(run) != containers:
         raise FaultNotProven("the application containers changed, so the previous version was not the one tested")
     code, _ = place_order(run, new_buyer(run, target_sku(run)), f"compat-{run.run_id}")
     after = read_traffic(run, 5)

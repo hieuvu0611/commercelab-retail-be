@@ -19,5 +19,6 @@ resources:
   - deployments/backoffice-support-service.yaml
   - deployments/notification-service.yaml
   - deployments/reliability-runner.yaml
+  - autoscaling.yaml
   - ../../../benchmarks
   - ingress.yaml

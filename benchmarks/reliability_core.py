@@ -29,6 +29,10 @@ class FaultNotProven(RuntimeError):
     pass
 
 
+class Unsupported(FaultNotProven):
+    pass
+
+
 def http_call(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None,
               timeout: float = 10) -> tuple[int, dict[str, Any], float]:
     data = body if isinstance(body, bytes) else None if body is None else json.dumps(body).encode()
@@ -134,6 +138,10 @@ class Run:
         )
         if code != 200:
             print(f"report rejected: {code} {body.get('message')}", file=sys.stderr)
+
+
+def base_rate(run: Run) -> int:
+    return run.params.get("rps") or run.options.rps
 
 
 def traffic_checks(traffic: Traffic) -> list[dict[str, Any]]:

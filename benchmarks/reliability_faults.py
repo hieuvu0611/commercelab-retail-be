@@ -9,6 +9,7 @@ import math
 import select
 import shlex
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -17,13 +18,13 @@ import uuid
 from typing import Any, Callable
 
 from reliability_core import (
-    READ_PATH, RECOVERY_LIMIT_SECONDS, FaultNotProven, Run, Traffic, check, drive, http_call, in_parallel,
+    READ_PATH, RECOVERY_LIMIT_SECONDS, FaultNotProven, Run, Traffic, base_rate, check, drive, http_call, in_parallel,
     new_buyer, place_order, server_errors, sign_up, target_sku, traffic_checks, wait_until,
 )
 from reliability_control import CATALOG, chosen_services, inject, kept_running, restarted, snapshot
 from reliability_large_data import token
+from reliability_orchestrator import stack, uses_kubernetes
 from reliability_profile import service, setting
-from reliability_proof import compose, require_stopped, state
 COLD_START_LIMIT_SECONDS = 30.0
 REDEPLOY_DOWNTIME_LIMIT_SECONDS = 30.0
 SLOW_CLIENT_LIMIT_SECONDS = 15.0
@@ -64,7 +65,7 @@ def healthy_check(traffic: Traffic) -> dict[str, Any]:
 
 
 def read_traffic(run: Run, seconds: float) -> Traffic:
-    return drive(run.options.url + READ_PATH, run.options.rps, seconds)
+    return drive(run.options.url + READ_PATH, base_rate(run), seconds)
 
 
 def clear_faults(run: Run, names: list[str]) -> None:
@@ -239,13 +240,19 @@ def error_burst(run: Run) -> Result:
 
 
 def graceful_shutdown(run: Run) -> Result:
+    target, name = stack(run), service("catalog")
+    target.prepare_restart(name)
     inject(run, CATALOG, "latency", 3000, 30)
     url = run.options.url + READ_PATH
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         pending = [pool.submit(http_call, "GET", url) for _ in range(10)]
         time.sleep(1)
-        compose(run, "restart", "-t", "20", service("catalog"))
+        target.interrupt(name)
+        missed = target.restarts_in_background and all(future.done() for future in pending)
         statuses = [future.result()[0] for future in pending]
+    target.await_replaced(name)
+    if missed:
+        raise FaultNotProven("every request finished before the pods were told to stop, so none was in flight")
     recovery = wait_healthy(run)
     finished = sum(1 for status in statuses if status == 200)
     return {"inFlight": len(statuses), "completed": finished}, [
@@ -255,17 +262,18 @@ def graceful_shutdown(run: Run) -> Result:
 
 
 def cold_start(run: Run) -> Result:
-    name = service("catalog")
-    before = state(run, name)["StartedAt"]
-    compose(run, "stop", name)
+    target, name = stack(run), service("catalog")
+    before = target.started_at(name)
+    target.prepare_stop(name)
     try:
-        require_stopped(run, name)
+        target.stop(name)
+        target.require_stopped(name)
     finally:
         started = time.perf_counter()
-        compose(run, "start", name)
+        target.start(name)
     healthy = wait_healthy(run)
     seconds = None if healthy is None else round(time.perf_counter() - started, 1)
-    if state(run, name)["StartedAt"] == before:
+    if target.started_at(name) == before:
         raise FaultNotProven(f"{name} kept the same process, so nothing started cold")
     after = read_traffic(run, 5)
     return {**after.metrics(), "readySeconds": -1 if seconds is None else seconds}, [
@@ -282,9 +290,9 @@ def redeploy_under_pressure(run: Run) -> Result:
     def recreate() -> None:
         try:
             time.sleep(3)
-            compose(run, "up", "-d", "--force-recreate", "--no-deps", "--wait", service("catalog"))
-        except subprocess.CalledProcessError as error:
-            failure.append(str(error))
+            stack(run).recreate(service("catalog"))
+        except (subprocess.CalledProcessError, RuntimeError) as error:
+            failure.append(f"{error} {getattr(error, 'stderr', '') or ''}".strip())
         finally:
             done.set()
 
@@ -309,8 +317,11 @@ def migration_rerun(run: Run) -> Result:
 
     def migrate() -> None:
         try:
-            subprocess.run(shlex.split(run.options.migrate_command), check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError as error:
+            if run.options.migrate_command or not uses_kubernetes(run):
+                subprocess.run(shlex.split(run.options.migrate_command), check=True, capture_output=True, text=True)
+            else:
+                stack(run).migrate()
+        except (subprocess.CalledProcessError, RuntimeError) as error:
             failure.append(str(error))
         finally:
             done.set()
@@ -366,7 +377,7 @@ def row_counts(output: str, label: str) -> dict[str, int]:
 
 def backup_restore(run: Run) -> Result:
     started = time.perf_counter()
-    output = compose(run, "exec", "-T", service("postgres"), "sh", "-c", backup_restore_script())
+    output = stack(run).execute(service("postgres"), "sh", "-c", backup_restore_script())
     seconds = round(time.perf_counter() - started, 1)
     source, restored = row_counts(output, "source"), row_counts(output, "restored")
     rows = sum(source.values())
@@ -475,10 +486,21 @@ def oversized_body(run: Run) -> Result:
     ]
 
 
+def open_connection(target: urllib.parse.SplitResult) -> socket.socket:
+    secure = target.scheme == "https"
+    connection = socket.create_connection((target.hostname, target.port or (443 if secure else 80)),
+                                          timeout=SLOW_CLIENT_LIMIT_SECONDS)
+    if not secure:
+        return connection
+    return ssl.create_default_context().wrap_socket(connection, server_hostname=target.hostname)
+
+
 def slow_clients(run: Run) -> Result:
     target = urllib.parse.urlsplit(run.options.url)
-    connections = [socket.create_connection((target.hostname, target.port), timeout=SLOW_CLIENT_LIMIT_SECONDS) for _ in range(100)]
+    connections: list[socket.socket] = []
     try:
+        for _ in range(100):
+            connections.append(open_connection(target))
         for connection in connections:
             connection.sendall(b"GET /health HTTP/1.1\r\nHost: slow\r\n")
         during = read_traffic(run, 5)
@@ -491,7 +513,7 @@ def slow_clients(run: Run) -> Result:
                 closed += 1
             except TimeoutError:
                 pass
-            except ConnectionError:
+            except (ConnectionError, ssl.SSLEOFError):
                 closed += 1
     finally:
         for connection in connections:
@@ -519,8 +541,6 @@ FAULT_SCENARIOS: dict[str, Callable[[Run], Result]] = {
     "oversized-body": oversized_body,
     "slow-clients": slow_clients,
 }
-
-NEEDS_COMPOSE = ("graceful-shutdown", "cold-start", "redeploy-under-pressure", "backup-restore")
 
 NEEDS_CONTROL = (
     "memory-pressure", "memory-exhaustion", "cpu-saturation", "process-crash-loop", "slow-dependency", "error-burst",

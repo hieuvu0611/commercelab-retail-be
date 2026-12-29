@@ -10,6 +10,7 @@ from unittest import mock
 import reliability
 import reliability_cluster as cluster
 import reliability_local
+import reliability_orchestrator as orchestrator
 import reliability_release as release
 from reliability_core import FaultNotProven, Run, Traffic
 from reliability_profile import refusal
@@ -131,7 +132,9 @@ class FakeCluster:
         if "deployment" in words:
             grown = self.minimum == 2 or (self.state["scales"] and self.hpa_reads > 1)
             ready = 2 if grown else 1
-            return {"spec": {"replicas": 1, "template": self.template}, "status": {"readyReplicas": ready}}
+            name = words[words.index("deployment") + 1]
+            return {"spec": {"replicas": 1, "template": self.template, "selector": {"matchLabels": {"app": name}}},
+                    "status": {"readyReplicas": ready}}
         if "commercelab-infra" in words:
             return {"items": [{"metadata": {"uid": "db", "labels": {}}, "spec": {"nodeName": "worker-a"}}]}
         return {"items": self.pods()}
@@ -141,6 +144,7 @@ class ClusterDrill(Patched):
     def fake(self, **overrides):
         fake = FakeCluster(**overrides)
         self.patch(cluster, "command", side_effect=fake)
+        self.patch(orchestrator, "command", side_effect=lambda arguments, stdin="": fake(arguments))
         self.patch(cluster, "POLL_SECONDS", new=0)
         self.patch(cluster, "SCALE_TIMEOUT_SECONDS", new=0.05)
         self.patch(cluster, "SETTLE_TIMEOUT_SECONDS", new=0.05)
@@ -332,7 +336,7 @@ class MigrationCompatibility(Patched):
         self.quiet_traffic(release)
         self.patch(release, "new_buyer", return_value=({}, "quote"))
         self.patch(release, "place_order", return_value=(code, {}))
-        run = Run(options(next_migrate_command="migrate-next"), "migration-compatibility")
+        run = Run(options(kubectl=None, next_migrate_command="migrate-next"), "migration-compatibility")
         return verdicts(release.migration_compatibility(run))
 
     def test_passes_when_the_old_version_still_takes_orders(self):
