@@ -6,64 +6,64 @@ metadata:
 spec:
   ingressClassName: traefik
   rules:
-  - host: api.localhost
-    http:
-      paths:
-      - path: /api
-        pathType: Prefix
-        backend:
-          service:
-            name: api-gateway
-            port:
-              number: 8080
-      - path: /health
-        pathType: Exact
-        backend:
-          service:
-            name: api-gateway
-            port:
-              number: 8080
-  - host: ops.localhost
-    http:
-      paths:
-      - path: /api
-        pathType: Prefix
-        backend:
-          service:
-            name: backoffice-support-service
-            port:
-              number: 8088
-      - path: /health
-        pathType: Exact
-        backend:
-          service:
-            name: backoffice-support-service
-            port:
-              number: 8088
-  - host: events.localhost
-    http:
-      paths:
-      - path: /api
-        pathType: Prefix
-        backend:
-          service:
-            name: notification-service
-            port:
-              number: 8089
-      - path: /health
-        pathType: Exact
-        backend:
-          service:
-            name: notification-service
-            port:
-              number: 8089
-  - host: files.localhost
-    http:
-      paths:
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: object-storage
-            port:
-              number: 9000
+    - host: api.aestheticinfra.com
+      http:
+        paths:
+        - path: /api
+          pathType: Prefix
+          backend:
+            service:
+              name: api-gateway
+              port:
+                number: 8080
+        - path: /health
+          pathType: Exact
+          backend:
+            service:
+              name: api-gateway
+              port:
+                number: 8080
+    - host: ops.aestheticinfra.com
+      http:
+        paths:
+        - path: /api
+          pathType: Prefix
+          backend:
+            service:
+              name: backoffice-support-service
+              port:
+                number: 8088
+        - path: /health
+          pathType: Exact
+          backend:
+            service:
+              name: backoffice-support-service
+              port:
+                number: 8088
+    - host: events.aestheticinfra.com
+      http:
+        paths:
+        - path: /api
+          pathType: Prefix
+          backend:
+            service:
+              name: notification-service
+              port:
+                number: 8089
+        - path: /health
+          pathType: Exact
+          backend:
+            service:
+              name: notification-service
+              port:
+                number: 8089
+    - host: files.aestheticinfra.com
+      http:
+        paths:
+        - path: /
+          pathType: Prefix
+          backend:
+            service:
+              name: object-storage
+              port:
+                number: 9000
