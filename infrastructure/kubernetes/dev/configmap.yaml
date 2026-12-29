@@ -37,7 +37,7 @@ data:
   LOCAL_PAYMENT_ENABLED: "true"
   LOCAL_PAYMENT_DELAY_MS: "2500"
   LOCAL_PAYMENT_FAILURE_PERCENT: "0"
-  AUTH_REGISTER_LIMIT: "300"
+  AUTH_REGISTER_LIMIT: "20"
   DELIVERY_PROMISE_DAYS: "3"
   OPENSEARCH_URL: "http://opensearch.dev.svc.cluster.local:9200"
   S3_ENDPOINT: "http://object-storage.dev.svc.cluster.local:9000"
