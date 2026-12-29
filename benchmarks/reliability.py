@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -15,19 +16,37 @@ import time
 from typing import Any, Callable
 
 from reliability_core import (
-    READ_PATH, Run, check, drive, http_call, in_parallel,
-    new_buyer, place_order, server_errors, shell, target_sku, traffic_checks, Traffic,
+    READ_PATH, Run, base_rate, check, drive, http_call, in_parallel,
+    new_buyer, place_order, server_errors, shell, target_sku, traffic_checks, Traffic, Unsupported,
 )
-from reliability_faults import FAULT_SCENARIOS, NEEDS_COMPOSE
+from reliability_faults import FAULT_SCENARIOS, NEEDS_CONTROL
+from reliability_orchestrator import stack, uses_kubernetes
 from reliability_outages import (
     broker_outage, database_outage, inventory_outage, mongo_outage, payment_outage, redis_outage, search_outage,
     service_kill,
 )
-from reliability_profile import ENVIRONMENTS, refusal
+from reliability_profile import ENVIRONMENTS, refusal, service
 from reliability_release import RELEASE_SCENARIOS
-from reliability_resilience import RESILIENCE_SCENARIOS, certificate_targets
+from reliability_resilience import RESILIENCE_SCENARIOS, certificate_targets, sql
 
 STATUSES = ("PASSED", "FAILED", "ERROR", "SKIPPED")
+ROLLED_ROLES = ("gateway", "catalog")
+ORCHESTRATED = (
+    "graceful-shutdown", "cold-start", "redeploy-under-pressure", "backup-restore", "mongo-outage", "search-outage",
+    "payment-outage", "inventory-outage", "hung-upstream", "connection-exhaustion", "poison-message",
+    "migration-compatibility",
+)
+OUTAGE_COMMANDS = {
+    "database-outage": ("database_stop", "database_start"),
+    "redis-outage": ("redis_stop", "redis_start"),
+    "broker-outage": ("broker_stop", "broker_start"),
+}
+CONTENTION_SQL = (
+    "SELECT sku_id || ' ' || SUM(on_hand - unsellable - reserved - committed) FROM inventory.stock_items "
+    "GROUP BY sku_id HAVING SUM(on_hand - unsellable - reserved - committed) > 0 AND COUNT(*) FILTER "
+    "(WHERE warehouse_id <> 'WH-HCM-01' AND on_hand - unsellable - reserved - committed > 0) = 0 "
+    "ORDER BY SUM(on_hand - unsellable - reserved - committed), sku_id LIMIT 1"
+)
 
 def load_profile(run: Run, stages: list[tuple[int, float]]) -> tuple[dict[str, float], list[dict[str, Any]]]:
     combined = Traffic()
@@ -36,28 +55,30 @@ def load_profile(run: Run, stages: list[tuple[int, float]]) -> tuple[dict[str, f
         combined.latencies += stage.latencies
         combined.failures += stage.failures
         combined.total += stage.total
+        combined.rate_limited += stage.rate_limited
         combined.seconds += stage.seconds
         run.report("RUNNING", int(100 * (index + 1) / (len(stages) + 1)), combined.metrics())
     return combined.metrics(), traffic_checks(combined)
 
 
 def step_load(run: Run):
-    rps = run.options.rps
-    return load_profile(run, [(rps, 20), (rps * 2, 20), (rps * 4, 20)])
+    rps, seconds = base_rate(run), (run.params.get("durationSeconds") or 60) / 3
+    return load_profile(run, [(rps, seconds), (rps * 2, seconds), (rps * 4, seconds)])
 
 
 def spike(run: Run):
-    rps = run.options.rps
-    return load_profile(run, [(rps, 15), (rps * 10, 15), (rps, 15)])
+    rps, seconds = base_rate(run), (run.params.get("durationSeconds") or 45) / 3
+    return load_profile(run, [(rps, seconds), (rps * 10, seconds), (rps, seconds)])
 
 
 def soak(run: Run):
-    slices = max(1, run.options.soak_minutes)
-    return load_profile(run, [(run.options.rps, 60)] * slices)
+    requested = run.params.get("durationSeconds")
+    slices = max(1, requested // 60 if requested else run.options.soak_minutes)
+    return load_profile(run, [(base_rate(run), 60)] * slices)
 
 
 def breakpoint_search(run: Run):
-    highest, metrics, rps = 0, {}, run.options.rps
+    highest, metrics, rps = 0, {}, base_rate(run)
     for level in range(6):
         traffic = drive(run.options.url + READ_PATH, rps, 15)
         if not all(item["passed"] for item in traffic_checks(traffic)):
@@ -65,21 +86,25 @@ def breakpoint_search(run: Run):
         highest, metrics, rps = rps, traffic.metrics(), rps * 2
         run.report("RUNNING", int(100 * (level + 1) / 7), metrics)
     return {**metrics, "highestPassingRps": highest}, [
-        check("sustainedRps", f">= {run.options.rps} rps", f"{highest} rps", highest >= run.options.rps)
+        check("sustainedRps", f">= {base_rate(run)} rps", f"{highest} rps", highest >= base_rate(run))
     ]
 
 
-def contention_target(options: argparse.Namespace) -> tuple[str | None, int | None]:
-    if not options.contention_query:
+def contention_target(run: Run) -> tuple[str | None, int | None]:
+    options = run.options
+    if options.contention_query:
+        output = subprocess.run(shlex.split(options.contention_query), check=True, capture_output=True, text=True).stdout.split()
+    elif (options.contention_sku and options.contention_stock is not None) or not uses_kubernetes(run):
         return options.contention_sku, options.contention_stock
-    output = subprocess.run(shlex.split(options.contention_query), check=True, capture_output=True, text=True).stdout.split()
+    else:
+        output = sql(run, CONTENTION_SQL).split()
     if len(output) != 2:
         raise RuntimeError("no SKU with available stock was found")
     return output[0], int(output[1])
 
 
 def last_item_contention(run: Run):
-    sku, stock = contention_target(run.options)
+    sku, stock = contention_target(run)
     if not sku or stock is None:
         raise RuntimeError("needs --contention-sku and --contention-stock (the units available right now)")
     buyers = [new_buyer(run, sku) for _ in range(stock + 10)]
@@ -127,24 +152,32 @@ def duplicate_webhook(run: Run):
 
 def zero_downtime_deploy(run: Run):
     command = run.options.deploy_command
-    if not command:
-        raise RuntimeError("needs --deploy-command (for example a rolling restart)")
+    if not command and not uses_kubernetes(run):
+        raise RuntimeError("needs --deploy-command (for example a rolling restart) or --kubectl")
     done, failure = threading.Event(), []
+
+    def roll_out() -> None:
+        if command:
+            shell(command)
+            return
+        target = stack(run)
+        for role in ROLLED_ROLES:
+            target.recreate(service(role))
 
     def deploy() -> None:
         try:
             time.sleep(5)
-            shell(command)
+            roll_out()
             time.sleep(5)
-        except (OSError, subprocess.CalledProcessError) as error:
-            failure.append(str(error))
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+            failure.append(f"{error} {getattr(error, 'stderr', '') or ''}".strip())
         finally:
             done.set()
 
-    worker = threading.Thread(target=deploy)
-    worker.start()
-    traffic = drive(run.options.url + READ_PATH, run.options.rps, 10, until=done.is_set)
-    worker.join()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(deploy)
+        traffic = drive(run.options.url + READ_PATH, run.options.rps, 10, until=done.is_set)
+        worker.result()
     if failure:
         raise RuntimeError(f"deploy command failed: {failure[0]}")
     return traffic.metrics(), [check("zeroFailedRequests", "0 failed", traffic.failures, traffic.total > 0 and traffic.failures == 0)]
@@ -177,31 +210,55 @@ def flags(options: argparse.Namespace, *names: str) -> list[str]:
     return [f"--{name.replace('_', '-')}" for name in names if not getattr(options, name, None)]
 
 
+def orchestrator_flags(options: argparse.Namespace) -> list[str]:
+    configured = [bool(getattr(options, name, None)) for name in ("compose", "kubectl")]
+    if all(configured):
+        return ["only one of --compose or --kubectl"]
+    return [] if any(configured) else ["--compose or --kubectl"]
+
+
+def command_or_cluster(options: argparse.Namespace, flag: str) -> list[str]:
+    if getattr(options, flag, None):
+        return []
+    if not getattr(options, "kubectl", None):
+        return [f"--{flag.replace('_', '-')} or --kubectl"]
+    return ["only one of --compose or --kubectl"] if options.compose else []
+
+
+def outage_flags(options: argparse.Namespace, scenario_id: str) -> list[str]:
+    commands = OUTAGE_COMMANDS[scenario_id]
+    if not any(getattr(options, name, None) for name in commands):
+        return orchestrator_flags(options)
+    proven = [] if scenario_id == "redis-outage" else orchestrator_flags(options)
+    return [*flags(options, *commands), *proven]
+
+
 def missing(options: argparse.Namespace, scenario_id: str) -> list[str]:
-    needs = {
-        "zero-downtime-deploy": ("deploy_command",),
-        "service-kill": ("compose",),
-        "database-outage": ("database_stop", "database_start", "compose"),
-        "redis-outage": ("redis_stop", "redis_start"),
-        "broker-outage": ("broker_stop", "broker_start", "compose"),
-        "migration-rerun": ("migrate_command",),
-        "disk-space": ("disk_command",),
-        "hpa-scale-out": ("kubectl",),
-        "node-drain": ("kubectl",),
-        "migration-compatibility": ("compose", "next_migrate_command"),
-        **{name: ("compose",) for name in (
-            *NEEDS_COMPOSE, "mongo-outage", "search-outage", "payment-outage", "inventory-outage", "hung-upstream",
-            "connection-exhaustion", "poison-message")},
-    }
-    absent = flags(options, *needs.get(scenario_id, ()))
+    absent = flags(options, "report_url") if scenario_id in (*NEEDS_CONTROL, "service-kill") else []
+    if scenario_id in ORCHESTRATED:
+        absent += orchestrator_flags(options)
+    if scenario_id in OUTAGE_COMMANDS:
+        absent += outage_flags(options, scenario_id)
+    if scenario_id in ("hpa-scale-out", "node-drain"):
+        absent += flags(options, "kubectl")
+    for name, flag in (("zero-downtime-deploy", "deploy_command"), ("migration-rerun", "migrate_command"),
+                       ("disk-space", "disk_command")):
+        if scenario_id == name:
+            absent += command_or_cluster(options, flag)
+    if scenario_id == "migration-compatibility" and not getattr(options, "next_migrate_command", None):
+        if not getattr(options, "kubectl", None):
+            absent.append("--next-migrate-command")
+        elif not getattr(options, "next_migrate_image", None):
+            absent.append("--next-migrate-image or --next-migrate-command")
     if scenario_id == "bad-release-rollback":
         if not flags(options, "bad_release_tag"):
             absent += flags(options, "compose", "release_env_file")
         elif flags(options, "kubectl"):
             absent.append("--bad-release-tag or --kubectl")
     if scenario_id == "last-item-contention" and not (
-            options.contention_query or (options.contention_sku and options.contention_stock is not None)):
-        absent.append("--contention-query")
+            options.contention_query or (options.contention_sku and options.contention_stock is not None)
+            or getattr(options, "kubectl", None)):
+        absent.append("--contention-query or --kubectl")
     if scenario_id == "duplicate-webhook" and not os.environ.get("PAYMENT_WEBHOOK_SECRET"):
         absent.append("PAYMENT_WEBHOOK_SECRET")
     if scenario_id == "certificate-expiry" and not certificate_targets(Run(options, scenario_id)):
@@ -214,7 +271,7 @@ def capabilities(options: argparse.Namespace) -> list[str]:
             if refusal(options.environment, options.url, scenario_id) or not missing(options, scenario_id)]
 
 
-def claim(options: argparse.Namespace, busy: bool = False) -> dict[str, str] | None:
+def claim(options: argparse.Namespace, busy: bool = False) -> dict[str, Any] | None:
     code, body, _ = http_call(
         "POST", f"{options.report_url}/backoffice/reliability/claim",
         {"target": options.url, "commitSha": options.commit, "capabilities": capabilities(options), "busy": busy},
@@ -241,7 +298,7 @@ def watch(options: argparse.Namespace, heartbeat_seconds: float = 3.0) -> None:
         if claimed:
             busy.set()
             try:
-                execute(options, claimed["scenarioId"], claimed["runId"])
+                execute(options, claimed["scenarioId"], claimed["runId"], claimed.get("params"))
             finally:
                 busy.clear()
         time.sleep(heartbeat_seconds)
@@ -280,6 +337,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     option("bad-release-tag", help="Published image tag that never becomes healthy, for the Compose rollback drill")
     option("release-env-file", help="Env file passed to deploy.sh and rollback.sh")
     option("next-migrate-command", help="Command applying only the next release's migrations")
+    option("next-migrate-image", help="db-migrate image of the next release, run as a Kubernetes Job")
     options = parser.parse_args(argv)
     unknown = [name for name in options.scenarios if name not in (*SCENARIOS, "all")]
     if unknown:
@@ -291,8 +349,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return options
 
 
-def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> tuple[str, str]:
-    run = Run(options, scenario_id, run_id)
+def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = None,
+            params: dict[str, Any] | None = None) -> tuple[str, str]:
+    run = Run(options, scenario_id, run_id, params)
     reason = refusal(options.environment, options.url, scenario_id)
     if not reason and missing(options, scenario_id):
         reason = f"not configured: needs {' and '.join(missing(options, scenario_id))}"
@@ -302,6 +361,9 @@ def execute(options: argparse.Namespace, scenario_id: str, run_id: str | None = 
     run.report("RUNNING", 0)
     try:
         metrics, checks = SCENARIOS[scenario_id](run)
+    except Unsupported as error:
+        run.report("SKIPPED", 100, note=str(error))
+        return "SKIPPED", str(error)
     except (RuntimeError, OSError, KeyError, ValueError, StopIteration, subprocess.SubprocessError) as error:
         note = f"{error} {getattr(error, 'stderr', '') or ''}".strip() or type(error).__name__
         run.report("ERROR", 100, note=note)

@@ -4,6 +4,7 @@ import * as jwt from 'jsonwebtoken';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { configureHttpFoundation } from '../../../common/http/http-foundation';
+import { FaultControlService } from '../../reliability/fault-control.service';
 import { ReliabilityController } from '../../reliability/reliability.controller';
 import { ReliabilityService } from '../../reliability/reliability.service';
 import { MonitorState } from '../monitor-state';
@@ -31,6 +32,7 @@ describe('GET /api/v1/backoffice/reliability/live', () => {
       providers: [
         JwtAuthGuard,
         RolesGuard,
+        FaultControlService,
         { provide: MonitorState, useValue: state },
         { provide: ReliabilityService, useValue: { overview: async () => ({ scenarios: [] }) } },
       ],

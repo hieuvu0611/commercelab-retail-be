@@ -110,7 +110,15 @@ func (i *Injector) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		reply(w, http.StatusOK, map[string]any{"startedAt": i.startedAt.Format(time.RFC3339Nano), "heldBytes": i.heldBytes()})
+		limits := readLimits(os.DirFS(cgroupRoot))
+		reply(w, http.StatusOK, map[string]any{
+			"startedAt":        i.startedAt.Format(time.RFC3339Nano),
+			"heldBytes":        i.heldBytes(),
+			"cpuSeconds":       cpuSeconds(),
+			"residentBytes":    residentBytes(),
+			"memoryLimitBytes": limits.memoryBytes,
+			"cpuLimitCores":    limits.cpuCores,
+		})
 		return
 	}
 	var cmd command

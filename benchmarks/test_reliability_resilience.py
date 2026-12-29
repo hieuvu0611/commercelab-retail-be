@@ -4,6 +4,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+import reliability_proof as proof
 import reliability_resilience as resilience
 from reliability_core import FaultNotProven, Run, Traffic
 
@@ -25,8 +26,8 @@ def verdicts(result):
 
 
 class Patched(unittest.TestCase):
-    def patch(self, name, **kwargs):
-        patcher = mock.patch.object(resilience, name, **kwargs)
+    def patch(self, name, module=resilience, **kwargs):
+        patcher = mock.patch.object(module, name, **kwargs)
         self.addCleanup(patcher.stop)
         return patcher.start()
 
@@ -36,8 +37,8 @@ class Patched(unittest.TestCase):
 
 class HungUpstream(Patched):
     def scenario(self, answer, paused=True):
-        self.compose = self.patch("compose", return_value="")
-        self.patch("state", return_value={"Paused": paused})
+        self.compose = self.patch("compose", module=proof, return_value="")
+        self.patch("state", module=proof, return_value={"Paused": paused})
         self.patch("wait_healthy", return_value=1.0)
         self.patch("read_traffic", side_effect=healthy)
         hung = [False]
@@ -79,7 +80,7 @@ class ConnectionExhaustion(Patched):
                 raise subprocess.CalledProcessError(2, "psql", stderr="FATAL: too many connections for role")
             return "1\n"
 
-        self.patch("compose", side_effect=fake)
+        self.patch("compose", module=proof, side_effect=fake)
         self.patch("sign_up", return_value={"Authorization": "a"})
         self.patch("wait_healthy", return_value=1.0)
         self.patch("read_traffic", side_effect=healthy)
@@ -119,7 +120,7 @@ class PoisonMessage(Patched):
                 return "ledger | [eventconsumer] PARKED commercelab.order.events offset 12 in ledger-reconciliation-service-pos.dlq after 0 attempt(s): undecodable\n" if logged else ""
             return ""
 
-        self.patch("compose", side_effect=fake)
+        self.patch("compose", module=proof, side_effect=fake)
         self.patch("new_buyer", return_value=({}, "q"))
         self.patch("place_order", return_value=(201, {}))
         self.patch("RECOVERY_LIMIT_SECONDS", new=0.05)

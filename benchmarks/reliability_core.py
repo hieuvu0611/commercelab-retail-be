@@ -29,6 +29,10 @@ class FaultNotProven(RuntimeError):
     pass
 
 
+class Unsupported(FaultNotProven):
+    pass
+
+
 def http_call(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None,
               timeout: float = 10) -> tuple[int, dict[str, Any], float]:
     data = body if isinstance(body, bytes) else None if body is None else json.dumps(body).encode()
@@ -59,12 +63,14 @@ class Traffic:
     failures: int = 0
     total: int = 0
     seconds: float = 0.0
+    rate_limited: int = 0
 
     def metrics(self) -> dict[str, float]:
         ordered = sorted(self.latencies)
         return {
             "requests": self.total,
             "failures": self.failures,
+            "rateLimited": self.rate_limited,
             "errorRatePct": round(100.0 * self.failures / self.total, 3) if self.total else 0.0,
             "rps": round(self.total / self.seconds, 1) if self.seconds else 0.0,
             "p95Ms": round(percentile(ordered, 95), 1) if ordered else 0.0,
@@ -85,6 +91,7 @@ def drive(url: str, rps: int, seconds: float, workers: int = 64, until: Callable
                 traffic.latencies.append(latency)
             else:
                 traffic.failures += 1
+                traffic.rate_limited += status == 429
 
     started = time.perf_counter()
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -107,8 +114,10 @@ def wait_until(condition: Callable[[], bool], seconds: float = RECOVERY_LIMIT_SE
 
 
 class Run:
-    def __init__(self, options: argparse.Namespace, scenario_id: str, run_id: str | None = None) -> None:
+    def __init__(self, options: argparse.Namespace, scenario_id: str, run_id: str | None = None,
+                 params: dict[str, Any] | None = None) -> None:
         self.options = options
+        self.params = params or {}
         self.scenario_id = scenario_id
         self.run_id = run_id or f"{scenario_id}-{uuid.uuid4().hex[:12]}"[:64]
 
@@ -129,6 +138,10 @@ class Run:
         )
         if code != 200:
             print(f"report rejected: {code} {body.get('message')}", file=sys.stderr)
+
+
+def base_rate(run: Run) -> int:
+    return run.params.get("rps") or run.options.rps
 
 
 def traffic_checks(traffic: Traffic) -> list[dict[str, Any]]:
