@@ -4,7 +4,7 @@ from unittest import mock
 
 import reliability
 import reliability_faults as faults
-from reliability_core import FaultNotProven, Run, Traffic
+from reliability_core import USER_AGENT, FaultNotProven, Run, Traffic, http_call
 
 MB = 1 << 20
 KEY = ("payment-service", "10.0.0.1")
@@ -80,6 +80,21 @@ class Parameters(unittest.TestCase):
     def test_resource_scenarios_need_the_backoffice_not_compose(self):
         self.assertEqual([], reliability.missing(options(), "cpu-saturation"))
         self.assertEqual(["--report-url"], reliability.missing(options(report_url=None), "cpu-saturation"))
+
+
+class RequestHeaders(unittest.TestCase):
+    def sent_user_agent(self, headers=None):
+        response = mock.MagicMock(status=200)
+        response.__enter__.return_value = response
+        response.read.return_value = b"{}"
+        with mock.patch("urllib.request.urlopen", return_value=response) as urlopen:
+            status, _, _ = http_call("GET", "https://example.com/api/v1/products", headers=headers)
+        self.assertEqual(200, status)
+        return urlopen.call_args.args[0].get_header("User-agent")
+
+    def test_http_call_sets_a_user_agent_and_allows_override(self):
+        self.assertEqual(USER_AGENT, self.sent_user_agent())
+        self.assertEqual("CustomAgent/1.0", self.sent_user_agent({"User-Agent": "CustomAgent/1.0"}))
 
 
 if __name__ == "__main__":
