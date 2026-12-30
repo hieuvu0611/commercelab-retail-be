@@ -1,0 +1,52 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed-demo
+  namespace: dev
+  labels:
+    environment: dev
+    app: seed-demo-label
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app: seed-demo-label
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: seed-demo
+        image: public.ecr.aws/r2i3d9a7/commercelab/db-migrate:d1a3408
+        command: ["/bin/sh", "-c", "/app/seed && /app/seed-stock"]
+        envFrom:
+          - configMapRef:
+              name: dev-config-map
+        env:
+          - name: DATABASE_URL_PRICING
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_PRICING
+          - name: DATABASE_URL_INVENTORY
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: DATABASE_URL_INVENTORY
+          - name: MONGO_URI
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: MONGO_URI
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
