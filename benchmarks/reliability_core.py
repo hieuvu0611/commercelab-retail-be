@@ -23,6 +23,8 @@ P95_LIMIT_MS = 500.0
 ERROR_RATE_LIMIT_PCT = 1.0
 RECOVERY_LIMIT_SECONDS = 60.0
 READ_PATH = "/api/v1/products?limit=10"
+# Cloudflare rejects Python-urllib's default User-Agent with HTTP 403 (error code 1010).
+USER_AGENT = "CommerceLab-ReliabilityRunner/1.0"
 
 
 class FaultNotProven(RuntimeError):
@@ -36,7 +38,10 @@ class Unsupported(FaultNotProven):
 def http_call(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None,
               timeout: float = 10) -> tuple[int, dict[str, Any], float]:
     data = body if isinstance(body, bytes) else None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+    request = urllib.request.Request(
+        url, data=data, method=method,
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **(headers or {})},
+    )
     started = time.perf_counter()
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
