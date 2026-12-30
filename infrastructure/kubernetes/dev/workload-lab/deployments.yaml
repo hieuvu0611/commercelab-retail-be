@@ -1,0 +1,173 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workload-lab-api
+  namespace: dev
+  labels:
+    environment: dev
+    app: workload-lab-api-label
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: workload-lab-api-label
+  template:
+    metadata:
+      labels:
+        app: workload-lab-api-label
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: workload-lab-api
+        image: public.ecr.aws/r2i3d9a7/commercelab/workload-lab:dev
+        ports:
+        - containerPort: 8090
+          name: http
+        env:
+          - name: APP_ENV
+            value: "dev"
+          - name: LAB_MODE
+            value: "api"
+          - name: WORKLOAD_LAB_PORT
+            value: "8090"
+          - name: LAB_QUEUE_CAPACITY
+            value: "16"
+          - name: LAB_WORKERS
+            value: "2"
+          - name: REDPANDA_BROKERS
+            value: "redpanda.dev.svc.cluster.local:9092"
+          - name: LAB_TOPIC
+            value: "lab.heavy.jobs"
+          - name: SHUTDOWN_DRAIN_SECONDS
+            value: "5"
+          - name: INTERNAL_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: INTERNAL_SERVICE_TOKEN
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 2
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workload-lab-worker
+  namespace: dev
+  labels:
+    environment: dev
+    app: workload-lab-worker-label
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: workload-lab-worker-label
+  template:
+    metadata:
+      labels:
+        app: workload-lab-worker-label
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: workload-lab-worker
+        image: public.ecr.aws/r2i3d9a7/commercelab/workload-lab:dev
+        ports:
+        - containerPort: 8090
+          name: http
+        env:
+          - name: APP_ENV
+            value: "dev"
+          - name: LAB_MODE
+            value: "worker"
+          - name: WORKLOAD_LAB_PORT
+            value: "8090"
+          - name: LAB_QUEUE_CAPACITY
+            value: "16"
+          - name: LAB_WORKERS
+            value: "2"
+          - name: REDPANDA_BROKERS
+            value: "redpanda.dev.svc.cluster.local:9092"
+          - name: LAB_TOPIC
+            value: "lab.heavy.jobs"
+          - name: LAB_CONSUMER_GROUP
+            value: "workload-lab-worker"
+          - name: SHUTDOWN_DRAIN_SECONDS
+            value: "5"
+          - name: INTERNAL_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: dev-secrets
+                key: INTERNAL_SERVICE_TOKEN
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 2
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
