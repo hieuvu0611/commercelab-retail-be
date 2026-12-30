@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: api-gateway
-        image: public.ecr.aws/r2i3d9a7/commercelab/api-gateway:0301bc6
+        image: public.ecr.aws/r2i3d9a7/commercelab/api-gateway:d1a3408
         ports:
         - containerPort: 8080
           name: http
