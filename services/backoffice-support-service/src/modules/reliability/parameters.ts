@@ -57,6 +57,8 @@ export const SCENARIO_PARAMETERS: Readonly<Record<string, ScenarioParameters>> =
   'service-kill': { services, numbers: [] },
   'slow-dependency': { numbers: [numberParameter('delayMs', 500, 10000, 3000)] },
   'error-burst': { numbers: [numberParameter('errorPercent', 1, 100, 50)] },
+  'workload-image-burst': { numbers: [rps, faultSeconds] },
+  'workload-queue-backpressure': { numbers: [rps, faultSeconds] },
 };
 
 export function resolveParameters(scenarioId: string, requested: unknown = {}): RunParameters {

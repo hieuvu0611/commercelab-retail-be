@@ -28,6 +28,7 @@ from reliability_outages import (
 from reliability_profile import ENVIRONMENTS, refusal, service
 from reliability_release import RELEASE_SCENARIOS
 from reliability_resilience import RESILIENCE_SCENARIOS, certificate_targets, sql
+from reliability_workload import WORKLOAD_SCENARIOS
 
 STATUSES = ("PASSED", "FAILED", "ERROR", "SKIPPED")
 ROLLED_ROLES = ("gateway", "catalog")
@@ -203,6 +204,7 @@ SCENARIOS: dict[str, Callable[[Run], tuple[dict[str, float], list[dict[str, Any]
     **FAULT_SCENARIOS,
     **RESILIENCE_SCENARIOS,
     **RELEASE_SCENARIOS,
+    **WORKLOAD_SCENARIOS,
 }
 
 
@@ -261,6 +263,8 @@ def missing(options: argparse.Namespace, scenario_id: str) -> list[str]:
         absent.append("--contention-query or --kubectl")
     if scenario_id == "duplicate-webhook" and not os.environ.get("PAYMENT_WEBHOOK_SECRET"):
         absent.append("PAYMENT_WEBHOOK_SECRET")
+    if scenario_id in WORKLOAD_SCENARIOS:
+        absent += flags(options, "workload_lab_url")
     if scenario_id == "certificate-expiry" and not certificate_targets(Run(options, scenario_id)):
         absent.append("an https target or --tls-hosts")
     return absent
@@ -338,6 +342,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     option("release-env-file", help="Env file passed to deploy.sh and rollback.sh")
     option("next-migrate-command", help="Command applying only the next release's migrations")
     option("next-migrate-image", help="db-migrate image of the next release, run as a Kubernetes Job")
+    option("workload-lab-url", help="Internal URL of the isolated workload-lab API service")
+    option("workload-lab-worker-url", help="Optional internal URL of the workload-lab worker stats endpoint")
     options = parser.parse_args(argv)
     unknown = [name for name in options.scenarios if name not in (*SCENARIOS, "all")]
     if unknown:

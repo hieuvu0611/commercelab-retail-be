@@ -18,3 +18,4 @@ configMapGenerator:
       - reliability_proof.py
       - reliability_release.py
       - reliability_resilience.py
+      - reliability_workload.py
