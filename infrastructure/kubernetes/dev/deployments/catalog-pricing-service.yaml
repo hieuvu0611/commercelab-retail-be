@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: catalog-pricing-service
-        image: public.ecr.aws/r2i3d9a7/commercelab/catalog-pricing-service:0301bc6
+        image: public.ecr.aws/r2i3d9a7/commercelab/catalog-pricing-service:d1a3408
         ports:
         - containerPort: 8081
           name: http

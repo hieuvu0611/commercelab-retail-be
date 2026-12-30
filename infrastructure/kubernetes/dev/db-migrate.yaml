@@ -33,7 +33,7 @@ spec:
             drop: ["ALL"]
       containers:
       - name: db-migrate
-        image: public.ecr.aws/r2i3d9a7/commercelab/db-migrate:0301bc6
+        image: public.ecr.aws/r2i3d9a7/commercelab/db-migrate:d1a3408
         envFrom:
           - configMapRef:
               name: dev-config-map

@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: iam-auth-service
-        image: public.ecr.aws/r2i3d9a7/commercelab/iam-auth-service:0301bc6
+        image: public.ecr.aws/r2i3d9a7/commercelab/iam-auth-service:d1a3408
         ports:
         - containerPort: 8087
           name: http
