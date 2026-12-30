@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: backoffice-support-service
-        image: public.ecr.aws/r2i3d9a7/commercelab/backoffice-support-service:d1a3408
+        image: public.ecr.aws/r2i3d9a7/commercelab/backoffice-support-service:a433abf
         ports:
         - containerPort: 8088
           name: http

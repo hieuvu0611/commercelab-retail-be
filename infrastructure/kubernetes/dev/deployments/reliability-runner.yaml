@@ -101,6 +101,18 @@ spec:
                 name: dev-secrets
                 key: PAYMENT_WEBHOOK_SECRET
                 optional: true
+          - name: RELIABILITY_WORKLOAD_LAB_URL
+            valueFrom:
+              configMapKeyRef:
+                name: dev-config-map
+                key: RELIABILITY_WORKLOAD_LAB_URL
+                optional: true
+          - name: RELIABILITY_WORKLOAD_LAB_WORKER_URL
+            valueFrom:
+              configMapKeyRef:
+                name: dev-config-map
+                key: RELIABILITY_WORKLOAD_LAB_WORKER_URL
+                optional: true
         resources:
           requests:
             cpu: 50m

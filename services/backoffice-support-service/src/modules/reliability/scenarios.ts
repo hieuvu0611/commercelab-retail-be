@@ -131,4 +131,17 @@ export const RELIABILITY_SCENARIOS: readonly ReliabilityScenario[] = [
     id: 'slow-clients', category: 'SECURITY', critical: true,
     checks: [...TRAFFIC, criterion('stalledConnectionsClosed', '100 within 15 s')],
   },
+  {
+    id: 'workload-image-burst', category: 'RESOURCE', critical: false,
+    checks: [criterion('workloadCompleted', '> 0 jobs'), NO_SERVER_ERRORS, ...TRAFFIC, HEALTHY],
+  },
+  {
+    id: 'workload-queue-backpressure', category: 'RESILIENCE', critical: true,
+    checks: [
+      criterion('backpressureTriggered', '> 0 x 503'),
+      NO_SERVER_ERRORS,
+      criterion('queueDrains', '0 active/queued within 60 s'),
+      ...TRAFFIC,
+    ],
+  },
 ];

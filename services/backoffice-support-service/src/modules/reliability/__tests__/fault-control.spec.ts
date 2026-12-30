@@ -28,8 +28,15 @@ describe('run parameters', () => {
     ['spike', { rps: 1.5 }],
     ['spike', { services: ['api-gateway'] }],
     ['forged-tokens', { rps: 5 }],
+    ['workload-image-burst', { services: ['api-gateway'] }],
+    ['workload-queue-backpressure', { services: ['api-gateway'] }],
   ])('refuses %s with %j', (scenarioId, params) => {
     expect(() => resolveParameters(scenarioId, params)).toThrow(BadRequestException);
+  });
+
+  it('fills defaults for workload-lab scenarios', () => {
+    expect(resolveParameters('workload-image-burst')).toEqual({ rps: 20, durationSeconds: 20 });
+    expect(resolveParameters('workload-queue-backpressure')).toEqual({ rps: 20, durationSeconds: 20 });
   });
 
   it('takes no parameters for other scenarios', () => {
